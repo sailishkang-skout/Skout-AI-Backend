@@ -56,3 +56,22 @@ test("Caddy sends the public API to the api service without cookies or CORS", ()
   assert.match(body, /header_down -Access-Control-\*/);
   assert.match(body, /header_down -Set-Cookie/);
 });
+
+// Vercel sits in front, so the peer address Caddy sees is Vercel's. Only a caller holding the shared secret may say
+// what the client address is; everyone else is refused, or they could forge it on the direct host.
+test("Caddy only accepts the public API from the website, and forwards the client address it reports", () => {
+  const { body } = publicApiBlock();
+  assert.match(body, /@edge header X-Skout-Edge-Secret \{\$EDGE_SHARED_SECRET\}/);
+  assert.match(body, /handle @edge \{/);
+  assert.match(body, /header_up X-Forwarded-For \{header\.X-Skout-Client-Ip\}/);
+  assert.match(body, /header_up -X-Skout-Edge-Secret/);
+  assert.match(body, /header_up -X-Skout-Client-Ip/);
+  assert.match(body, /handle \{\s+respond 403\s+\}/);
+});
+
+test("the stack and the deploy workflow pass the edge secret to Caddy", () => {
+  const stack = readFileSync(path.join(root, "deploy/hetzner/swarm/stack.yml"), "utf8");
+  const workflow = readFileSync(path.join(root, ".github/workflows/deploy-hetzner.yml"), "utf8");
+  assert.match(stack, /EDGE_SHARED_SECRET: \$\{EDGE_SHARED_SECRET/);
+  assert.match(workflow, /EDGE_SHARED_SECRET: \$\{\{ secrets\.EDGE_SHARED_SECRET \}\}/);
+});
