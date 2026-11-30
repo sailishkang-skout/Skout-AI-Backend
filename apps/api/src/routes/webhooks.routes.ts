@@ -4,12 +4,13 @@ import { z } from "zod";
 import { schema } from "@skout/db";
 import { and, eq } from "drizzle-orm";
 import { WEBHOOK_EVENT_TYPES, buildWebhookService } from "../services/webhook.service.js";
+import { webhookUrlProblem } from "../services/webhook-url-guard.js";
 import { deliverOnce } from "../workers/webhook-delivery.worker.js";
 import { requireWorkspaceId } from "../utils/http.js";
-import { webhookUrlProblem } from "../utils/webhook-url.js";
 
+// The save-time URL check lives in services/webhook-url-guard.ts (PAPI-071), shared with the
+// public API; re-exported here for existing imports.
 export { webhookUrlProblem };
-
 const publicHttpsUrl = z.string().superRefine((v, ctx) => {
   const problem = webhookUrlProblem(v);
   if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
