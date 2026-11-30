@@ -14,7 +14,7 @@ import {
   type ColumnType,
 } from "./workbook-v2-column-config.js";
 import { INPUT_DATA_TYPES } from "./workbook-cell-values.js";
-import { webhookUrlProblem } from "../utils/webhook-url.js";
+import { webhookUrlProblem } from "./webhook-url-guard.js";
 
 /** WB2-013: what each column type accepts as settings, and what it may refer to. */
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
