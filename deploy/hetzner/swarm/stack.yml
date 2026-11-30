@@ -41,6 +41,8 @@ services:
       # Ops portal host. The .localhost default keeps Caddy from requesting a certificate for a host nobody set.
       OPS_HOST: ${OPS_HOST:-ops.localhost}
       ACME_EMAIL: ${ACME_EMAIL}
+      # Shared with the website (Vercel); see the public API block in the Caddyfile.
+      EDGE_SHARED_SECRET: ${EDGE_SHARED_SECRET:?EDGE_SHARED_SECRET is required}
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile

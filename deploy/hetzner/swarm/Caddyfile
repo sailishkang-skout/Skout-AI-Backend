@@ -13,12 +13,24 @@
 {$PUBLIC_HOST} {
 	# PAPI-001 / public API PRD §9.3. www.skoutai.io/api/public/* is rewritten here by the website (Vercel).
 	# Browser cookies never reach the API, and no CORS or cookie headers go back out.
+	# The peer address here is Vercel's, so the website sends the client's own address with a shared secret. Without
+	# the secret the request is refused: otherwise anyone calling this host directly could forge the address that
+	# failed-key blocking and key IP allowlists rely on.
 	handle /api/public/* {
 		request_header -Cookie
-		reverse_proxy api:3001 {
-			import proxy
-			header_down -Access-Control-*
-			header_down -Set-Cookie
+		@edge header X-Skout-Edge-Secret {$EDGE_SHARED_SECRET}
+		handle @edge {
+			reverse_proxy api:3001 {
+				import proxy
+				header_up X-Forwarded-For {header.X-Skout-Client-Ip}
+				header_up -X-Skout-Edge-Secret
+				header_up -X-Skout-Client-Ip
+				header_down -Access-Control-*
+				header_down -Set-Cookie
+			}
+		}
+		handle {
+			respond 403
 		}
 	}
 
