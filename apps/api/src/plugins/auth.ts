@@ -28,6 +28,8 @@ import {
 } from "../utils/http.js";
 import type { Env } from "../config/env.js";
 import { KEY_PREFIX as API_KEY_PREFIX, resolveApiKey, scopeAllows } from "../services/cops-api-credentials.service.js";
+import { registerPublicApiAuth } from "./public-api-auth.js";
+import { isPublicApiPath } from "../routes/public-api.routes.js";
 
 /** Constant-time string compare so secret checks don't leak timing info. */
 function timingSafeEqualStrings(a: string, b: string): boolean {
@@ -175,6 +177,8 @@ export function isPublicRoute(url: string, method?: string): boolean {
     pathname.startsWith("/api/v1/crm/hubspot/callback") ||
     pathname.startsWith("/api/v1/crm/hubspot/webhook") ||
     pathname.startsWith("/api/v1/billing/webhooks/") ||
+    // WB2-026: a workbook's inbound webhook; the route checks that webhook's own token.
+    (method === "POST" && /^\/api\/v1\/webhooks\/workbooks\/[^/]+$/.test(pathname)) ||
     // SCIM 2.0 is called by the identity provider with the workspace's SCIM token, not a staff
     // login; scim.service checks that token itself and finds the workspace from it.
     pathname.startsWith("/api/v1/scim/v2/") ||
@@ -246,6 +250,9 @@ export { computeAuthorizedParties, normalizeOrigin };
 export const authPlugin = fp(async (app) => {
   const config = app.config;
 
+  // PAPI-024: public API keys first — refused outside /api/public, the only credential inside it.
+  registerPublicApiAuth(app);
+
   const authRuntime = authRuntimeFlags({ ...config, appRole: "api" });
 
   if (authRuntime.AUTH_MODE === "custom") {
@@ -261,6 +268,8 @@ export const authPlugin = fp(async (app) => {
     app.addHook("preHandler", async (request: FastifyRequest, reply: FastifyReply) => {
       // CORS preflight (and any OPTIONS) must never require auth.
       if (request.method === "OPTIONS") return;
+      // The public API authenticates only with its own keys (registerPublicApiAuth), never as a member.
+      if (isPublicApiPath(request.url)) return;
       if (isHealthRoute(request.url) || isPublicRoute(request.url, request.method)) return;
       if (applyEmailIntelIdentity(request, config)) {
         return;
@@ -313,6 +322,10 @@ export const authPlugin = fp(async (app) => {
   app.addHook("preHandler", async (request: FastifyRequest, reply: FastifyReply) => {
     // CORS preflight (and any OPTIONS) must never require auth.
     if (request.method === "OPTIONS") {
+      return;
+    }
+    // The public API authenticates only with its own keys (registerPublicApiAuth), never as a member.
+    if (isPublicApiPath(request.url)) {
       return;
     }
     if (isHealthRoute(request.url) || isPublicRoute(request.url, request.method)) {

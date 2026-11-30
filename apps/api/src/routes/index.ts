@@ -10,6 +10,8 @@ import { crmImportRoutes } from "./crm-import.routes.js";
 import { crmNativeRoutes } from "./crm-native.routes.js";
 import { workbookColumnRoutes } from "./workbook-column.routes.js";
 import { webhookRoutes } from "./webhooks.routes.js";
+import { developerApiAddonRoutes } from "./developer-api-addon.routes.js";
+import { developerApiKeysRoutes } from "./developer-api-keys.routes.js";
 import { enrichmentRoutes } from "./enrichment.routes.js";
 import { enrichmentCaptureRoutes } from "./enrichment-capture.routes.js";
 import { enrichmentResearchRoutes } from "./enrichment-research.routes.js";
@@ -21,6 +23,7 @@ import { scrapeRoutes } from "./scrape.routes.js";
 import { signalRoutes } from "./signal.routes.js";
 import { notificationRoutes } from "./notification.routes.js";
 import { healthRoutes } from "./health.routes.js";
+import { registerPublicApi } from "../public-api/index.js";
 import { inboxRoutes } from "./inbox.routes.js";
 import { listRoutes } from "./list.routes.js";
 import { prospectRoutes } from "./prospect.routes.js";
@@ -50,6 +53,19 @@ import { alertRuleRoutes } from "./alert-rule.routes.js";
 import { tamRoutes } from "./tam.routes.js";
 import { importAdapterRoutes } from "./import-adapter.routes.js";
 import { workbookRoutes } from "./workbook.routes.js";
+import { workbookV2Routes } from "./workbook-v2.routes.js";
+import { workbookV2RowRoutes } from "./workbook-v2-rows.routes.js";
+import { workbookV2ColumnRoutes } from "./workbook-v2-columns.routes.js";
+import { workbookV2RunRoutes } from "./workbook-v2-runs.routes.js";
+import { workbookV2ActivityRoutes } from "./workbook-v2-activity.routes.js";
+import { workbookV2ImportRoutes } from "./workbook-v2-imports.routes.js";
+import { workbookV2ProspectRoutes } from "./workbook-v2-prospects.routes.js";
+import { workbookV2CrmRoutes } from "./workbook-v2-crm.routes.js";
+import { workbookV2ApolloRoutes } from "./workbook-v2-apollo.routes.js";
+import { workbookV2SheetsRoutes } from "./workbook-v2-sheets.routes.js";
+import { googleSheetsRoutes } from "./google-sheets.routes.js";
+import { workbookV2WebhookRoutes } from "./workbook-v2-webhook.routes.js";
+import { workbookWebhookInboundRoutes } from "./workbook-webhook-inbound.routes.js";
 import { reportRoutes } from "./report.routes.js";
 import { modelPerformanceRoutes } from "./model-performance.routes.js";
 import { evidenceRoutes } from "./evidence.routes.js";
@@ -110,6 +126,8 @@ import { authDiscoveryRoutes } from "./auth-discovery.routes.js";
 
 export async function registerRoutes(app: FastifyInstance) {
   await app.register(healthRoutes, { prefix: "/api/v1" });
+  // PAPI-001 / PAPI-040: customer-facing public API, kept apart from the internal /api/v1 routes.
+  await registerPublicApi(app);
   // AUTH-BE-12 — true root path, not under /api/v1 (standard .well-known convention).
   await app.register(jwksRoutes);
 
@@ -156,6 +174,8 @@ export async function registerRoutes(app: FastifyInstance) {
     await v1.register(crmImportRoutes);
     await v1.register(crmNativeRoutes);
     await v1.register(webhookRoutes);
+    await v1.register(developerApiAddonRoutes);
+    await v1.register(developerApiKeysRoutes);
     await v1.register(integrationRoutes);
     await v1.register(trackingRoutes);
     await v1.register(unsubscribeRoutes);
@@ -178,6 +198,19 @@ export async function registerRoutes(app: FastifyInstance) {
     await v1.register(importAdapterRoutes);
     await v1.register(workbookRoutes);
     await v1.register(workbookColumnRoutes);
+    await v1.register(workbookV2Routes);
+    await v1.register(workbookV2RowRoutes);
+    await v1.register(workbookV2ColumnRoutes);
+    await v1.register(workbookV2RunRoutes);
+    await v1.register(workbookV2ActivityRoutes);
+    await v1.register(workbookV2ImportRoutes);
+    await v1.register(workbookV2ProspectRoutes);
+    await v1.register(workbookV2CrmRoutes);
+    await v1.register(workbookV2ApolloRoutes);
+    await v1.register(workbookV2SheetsRoutes);
+    await v1.register(googleSheetsRoutes);
+    await v1.register(workbookV2WebhookRoutes);
+    await v1.register(workbookWebhookInboundRoutes);
     await v1.register(reportRoutes);
     await v1.register(modelPerformanceRoutes);
     await v1.register(evidenceRoutes);

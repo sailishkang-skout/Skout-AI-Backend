@@ -222,10 +222,12 @@ jobs:
           ACME_EMAIL: ${{ vars.ACME_EMAIL }}
           OPS_HOST: ${{ vars.OPS_HOST }}
           DD_API_KEY: ${{ secrets.DD_API_KEY }}
+          EDGE_SHARED_SECRET: ${{ secrets.EDGE_SHARED_SECRET }}
           OUTBOUND_REPLICAS: ${{ inputs.outbound_replicas || '0' }}
           SCRAPER_REPLICAS: ${{ inputs.scraper_replicas || '1' }}
         run: |
           set -euo pipefail
+          [ -n "$EDGE_SHARED_SECRET" ] || { echo "secrets.EDGE_SHARED_SECRET is empty" >&2; exit 1; }
           # Swarm configs are immutable, so their names carry a content hash (see swarm/stack.yml).
           CADDYFILE_HASH="$(sha256sum deploy/hetzner/swarm/Caddyfile | cut -c1-12)"
           UNESCAPE_HASH="$(sha256sum deploy/hetzner/swarm/unescape-env.sh | cut -c1-12)"
