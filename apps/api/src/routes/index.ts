@@ -116,6 +116,7 @@ import { accessRoutes } from "./access.routes.js";
 import { copsAccessRoutes } from "./cops-access.routes.js";
 import { copsApiAddonRoutes } from "./cops-api-addon.routes.js";
 import { copsApiSettingsRoutes } from "./cops-api-settings.routes.js";
+import { copsApiPricesRoutes } from "./cops-api-prices.routes.js";
 import { opsAccessGuard } from "../services/ops-access.service.js";
 import { isPublicRoute } from "../plugins/auth.js";
 import { complianceRoutes } from "./compliance.routes.js";
@@ -273,6 +274,7 @@ export async function registerRoutes(app: FastifyInstance) {
       await ops(copsAccessRoutes, { db: app.db });
       await ops(copsApiAddonRoutes, { db: app.db });
       await ops(copsApiSettingsRoutes, { db: app.db });
+      await ops(copsApiPricesRoutes, { db: app.db });
     } else {
       app.log.warn("COPS audit and outbox routes disabled because DATABASE_URL is not configured");
     }

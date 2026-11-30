@@ -9,6 +9,7 @@ import {
 import { requireAnyCopsPermission } from "../services/cops-platform.service.js";
 import { opsAccessState } from "../services/ops-access.service.js";
 import { HttpError } from "../utils/http.js";
+import { AdminConfigError } from "../services/cops-admin-config.service.js";
 
 /**
  * Gate for the CustomerOps public API routes (add-on approvals, per-workspace API settings, prices,
@@ -37,16 +38,14 @@ export function publicApiOpsGate(
         : null;
     if (state?.internalWorkspace && state.hasPermission) return;
     const requestId = resolveCorrelationId(request.headers["x-request-id"]);
-    return reply
-      .status(403)
-      .send(
-        copsErrorBody({
-          code: "FORBIDDEN",
-          message:
-            "Only Skout staff with Ops access can manage customers' API access.",
-          requestId,
-        }),
-      );
+    return reply.status(403).send(
+      copsErrorBody({
+        code: "FORBIDDEN",
+        message:
+          "Only Skout staff with Ops access can manage customers' API access.",
+        requestId,
+      }),
+    );
   };
   return [staffOnly, permissionGate];
 }
@@ -75,6 +74,18 @@ export async function copsRun<T>(
       return reply
         .status(copsErrorStatus(code))
         .send(copsErrorBody({ code, message, requestId }));
+    }
+    if (err instanceof AdminConfigError) {
+      return reply
+        .status(err.status)
+        .send(
+          copsErrorBody({
+            code: err.code,
+            message: err.message,
+            requestId,
+            details: err.details,
+          }),
+        );
     }
     throw err;
   }
