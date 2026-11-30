@@ -350,8 +350,9 @@ async function clearWaitingCells(tx: Db, workbookId: string, columnId: string, r
  * Matches rows that can't be looked up yet: an unfinished run of a column they read still has the same row to do. Rows
  * already asked, and rows that won't be looked up, wait for nothing.
  */
-function blockedRows(workbookId: string, columnId: string, settings: RunSettings, pausedOnly = false): SQL {
-  const upstream = dependsOn(columnId, settings.mapping, settings.condition ?? undefined);
+function blockedRows(workbookId: string, columnId: string, settings: RunSettings | null, pausedOnly = false): SQL {
+  // A run stored without settings has no rows of its own making, and ends without waiting for anything.
+  const upstream = settings ? dependsOn(columnId, settings.mapping, settings.condition ?? undefined) : [];
   if (!upstream.length) return sql`false`;
   return sql`(workbook_run_rows.planned_as IN ('run', 'waiting') AND workbook_run_rows.status IN ('pending', 'calling') AND EXISTS (
     SELECT 1 FROM workbook_runs u JOIN workbook_run_rows ur ON ur.run_id = u.id
@@ -457,7 +458,7 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
       await pauseRun(db, runId, owner, refused);
       return { state: "paused", reason: refused };
     }
-    const settings = claimed.settings as unknown as RunSettings;
+    const settings = claimed.settings as unknown as RunSettings | null;
     const blocked = blockedRows(claimed.workbookId, claimed.columnId, settings);
     const rows = await db
       .select()
@@ -488,7 +489,7 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
       providers.providers = deps.throttle.wrap(providers.providers, workspaceId);
       providers.verifiers = deps.throttle.wrap(providers.verifiers, workspaceId);
     }
-    const chunk: Chunk = { deps, workspaceId, runId, workbookId: claimed.workbookId, columnId: claimed.columnId, owner, settings, plan, holdId, providers };
+    const chunk: Chunk = { deps, workspaceId, runId, workbookId: claimed.workbookId, columnId: claimed.columnId, owner, settings: settings!, plan, holdId, providers };
 
     // Marks rows whose person has opted out since, and notes their cells, before anything is done for any of them.
     const { suppressed } = await rowsThatMayRun(db, workspaceId, chunk.workbookId, chunk.columnId, rows.map((r) => r.rowId));
@@ -536,7 +537,7 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
 }
 
 /** After a chunk: more rows now, rows to come back for, or the run's end. */
-async function whatNext(deps: EngineDeps, workspaceId: string, runId: string, owner: string, workbookId: string, columnId: string, settings: RunSettings): Promise<ChunkOutcome> {
+async function whatNext(deps: EngineDeps, workspaceId: string, runId: string, owner: string, workbookId: string, columnId: string, settings: RunSettings | null): Promise<ChunkOutcome> {
   const due = sql`(workbook_run_rows.not_before IS NULL OR workbook_run_rows.not_before <= now())`;
   const blocked = blockedRows(workbookId, columnId, settings);
   // One row that can go is enough to know, without looking through all that are left.

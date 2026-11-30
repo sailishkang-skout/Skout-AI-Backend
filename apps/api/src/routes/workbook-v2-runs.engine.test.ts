@@ -417,6 +417,13 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       expect(await balance(u)).toBe(100_000 - 170);
     });
 
+    it("ends a run stored without settings or rows instead of failing on it for ever", async () => {
+      const u = await user();
+      const b = await book(u, names(1));
+      const [bare] = await db.insert(workbookRuns).values({ workbookId: b.id, columnId: b.column, scope: "all", startedBy: u.userId }).returning({ id: workbookRuns.id });
+      expect(await processRunChunk(engine(), u.workspaceId, bare!.id)).toEqual({ state: "completed" });
+    });
+
     it("does nothing with another workspace's run", async () => {
       const u = await user();
       const stranger = await user();
