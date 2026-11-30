@@ -863,6 +863,11 @@ async function idSortField(cfg: OpenSearchConfig): Promise<string> {
   return field;
 }
 
+/** buildSearchQuery for a live index: a stable order has to sort on the id field that index really has. */
+async function searchBody(cfg: OpenSearchConfig, filters: SearchFilters, page: number, pageSize: number) {
+  return buildSearchQuery(filters, page, pageSize, filters.stableOrder ? await idSortField(cfg) : undefined);
+}
+
 /**
  * Walks every match of a filter set, a page at a time, ordered by prospect id. `search_after` has no 10,000-result
  * window, unlike `from`. Pass the previous answer's `next` until it is null.
