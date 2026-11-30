@@ -61,7 +61,6 @@ Same access rules as above: reading (including `rows/query`) needs `enrichment:r
 
 ```ts
 NewRow = { cells?: { [columnId]: string | number | boolean | null },   // at most 200
-           source?: { type: string, ...up to 19 text/number/boolean/null fields },  // default { type: "manual" }
            crmRef?: { provider: string, id: string } }
 Row    = { id, position, source, prospectId, crmRef, suppressed, createdAt,
            cells: { [columnId]: { value, state, confidence, creditsCharged, foundVia, verification, errorCode, updatedAt } } }
@@ -69,7 +68,7 @@ Window = { data: (Row & { index })[],
            window: { offset, limit, returned, matched, total, hasMore, nextOffset } }
 ```
 
-`position`, `prospectId`, `suppressed` and ids are set by the server; unknown fields are refused. Internal cell provenance is never returned, filtered on or searched.
+`source`, `position`, `prospectId`, `suppressed`, `createdAt` and ids are set by the server; unknown fields are refused. A row added through these routes has `source: { type: "manual" }`. Internal cell provenance is never returned, filtered on or searched.
 
 ### Writing
 - Every write is one transaction that locks the workbook, so parallel requests cannot pass the row limit, share a position or leave `rowCount` wrong. A request with any bad cell, unknown row id or too many rows changes nothing.
@@ -87,9 +86,25 @@ Window = { data: (Row & { index })[],
 - `filters`: up to 10, all must match.
   - `{ type: "value", columnId, op, value }` with `equals`, `not_equals`, `contains`, `not_contains`, `starts_with` (text ignores case), `in` (up to 100 values), `gt`/`gte`/`lt`/`lte` (a number, or an ISO date compared as text, so `2026-01-01T09:00` is after `2026-01-01`), `is_empty`, `has_value` (no `value`).
   - `{ type: "state", columnId?, states }`: that column's cell state, or any cell of the row without `columnId`.
-  - `{ type: "source", sources }`: the row's `source.type`.
+  - `{ type: "source", sources }`: the row's `source.type`, any of those listed under [Row sources](#row-sources). Any other value is refused.
 - Empty means no cell, `null` or `""`, which includes queued, running and failed cells with no value. `not_equals` and `not_contains` include empty cells.
 - `search` (up to 200 characters): substring, ignoring case, of any text, number or true/false cell value. Object and list values are not searched. `%` and `_` are ordinary characters.
+
+### Row sources
+Every row records where it came from in `source`, and when it was added in `createdAt`. The server writes both; neither changes when cells are edited, and a copied workbook keeps both. Source metadata holds no credentials.
+
+| `source.type` | Other fields |
+|---|---|
+| `manual` | |
+| `paste` | `pasteId`, one per paste |
+| `csv` | `fileName`, `importId`, `importedAt` |
+| `google_sheets` | `spreadsheetId`, `spreadsheetName`, `sheetId`, `tabName`, `sourceId`, `importId`, `importedAt`, `rowKey` (how the row is recognised again: a hash of its ID or identity columns), `sheetRow` (its row number when read) |
+| `list`, `smart_list` | `listId` and `listName`, or `smartListId` and `smartListName`; `importId`, `addedAt` |
+| `search` | `importId`, `addedAt` |
+| `hubspot`, `apollo` | `object`, `importId`, `importedAt`, and how the records were chosen; the record is in `crmRef` |
+| `webhook` | `webhookId`, `requestRef` (one per request), `receivedAt` |
+
+`salesforce` and `pipedrive` can be filtered by, but nothing imports from them yet. The filter value `unknown` matches rows whose source is missing or not in this list. Rows added before these fields existed do not have `pasteId`, `requestRef`, `rowKey` or `sheetRow`; nothing is filled in for them.
 
 Performance on 100,000 rows: [`workbooks-v2-rows-performance.md`](workbooks-v2-rows-performance.md).
 
@@ -713,7 +728,7 @@ values. Row codes: `NOT_AN_OBJECT`, `INVALID_VALUE`, `REPEATED_FIELD`, `AMBIGUOU
 ### Records
 
 - Added rows: a `rows.added` activity entry with `source: "webhook"`, `rows`, `rowCount`, `duplicates`, `skipped` and
-  `rejected`. Each row's `source` is `{ type: "webhook", webhookId, receivedAt }`.
+  `rejected`. Each row's `source` is `{ type: "webhook", webhookId, requestRef, receivedAt }`.
 - Audit log, action `workbook.webhook.*`: `created`, `token_regenerated`, `enabled`, `disabled`, `settings_changed`,
   `request_accepted` (counts), `request_rejected` (the code, for an authenticated request refused as a whole) and
   `rate_limited` (at most once a minute). Requests with a bad token are not audited.
