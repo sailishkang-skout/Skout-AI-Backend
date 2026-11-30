@@ -312,15 +312,13 @@ export async function requestAddon(
         })
         .returning();
       if (byAdmin) {
-        await tx
-          .insert(apiTermsAcceptances)
-          .values({
-            workspaceId: input.workspaceId,
-            userId: input.userId,
-            termsVersion: API_TERMS_VERSION,
-            acceptedAt: now,
-            ip: input.ip,
-          });
+        await tx.insert(apiTermsAcceptances).values({
+          workspaceId: input.workspaceId,
+          userId: input.userId,
+          termsVersion: API_TERMS_VERSION,
+          acceptedAt: now,
+          ip: input.ip,
+        });
       }
       await tx.insert(auditLogs).values({
         workspaceId: input.workspaceId,
@@ -424,15 +422,13 @@ export async function decideAsWorkspaceAdmin(
       input.workspaceId,
     );
     if (input.approve) {
-      await tx
-        .insert(apiTermsAcceptances)
-        .values({
-          workspaceId: input.workspaceId,
-          userId: input.userId,
-          termsVersion: API_TERMS_VERSION,
-          acceptedAt: now,
-          ip: input.ip,
-        });
+      await tx.insert(apiTermsAcceptances).values({
+        workspaceId: input.workspaceId,
+        userId: input.userId,
+        termsVersion: API_TERMS_VERSION,
+        acceptedAt: now,
+        ip: input.ip,
+      });
     }
     await tx.insert(auditLogs).values({
       workspaceId: input.workspaceId,
@@ -646,6 +642,90 @@ export async function disableAddon(
     });
   });
   // ADD-5 / KEY-9: every cached key of the workspace is dropped on every instance.
+  await notifyPublicKeyChange({ workspaceId: input.workspaceId });
+}
+
+/**
+ * Skout ops turn the add-on back on (PAPI-090, OPS-1), e.g. after a suspension is resolved. Only for
+ * a workspace whose Admin already accepted the current API terms; otherwise the workspace must go
+ * through the request flow, so nobody gets the API without accepting the terms.
+ */
+export async function reenableAddonByOps(
+  db: Db,
+  input: { workspaceId: string; actorId: string; reason: string },
+): Promise<void> {
+  const reason = input.reason.trim();
+  if (!reason)
+    throw new HttpError("reason_required", 422, {
+      message: "Give a reason for turning the API add-on back on.",
+    });
+  const [accepted] = await db
+    .select({ version: apiTermsAcceptances.termsVersion })
+    .from(apiTermsAcceptances)
+    .where(
+      and(
+        eq(apiTermsAcceptances.workspaceId, input.workspaceId),
+        eq(apiTermsAcceptances.termsVersion, API_TERMS_VERSION),
+      ),
+    )
+    .limit(1);
+  if (!accepted) {
+    throw new HttpError("terms_not_accepted", 409, {
+      message:
+        "This workspace hasn't accepted the current API terms. Ask a workspace admin to request the API add-on instead.",
+    });
+  }
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    const [before] = await tx
+      .select()
+      .from(workspaceApiSettings)
+      .where(eq(workspaceApiSettings.workspaceId, input.workspaceId))
+      .limit(1);
+    if (before?.addonEnabled)
+      throw new HttpError("already_enabled", 409, {
+        message: "The API add-on is already on.",
+      });
+    await tx
+      .insert(workspaceApiSettings)
+      .values({
+        workspaceId: input.workspaceId,
+        addonEnabled: true,
+        addonEnabledAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: workspaceApiSettings.workspaceId,
+        set: {
+          addonEnabled: true,
+          addonEnabledAt: now,
+          addonDisabledReason: null,
+          updatedAt: now,
+        },
+      });
+    await setAccessEntitlement(
+      tx as unknown as Db,
+      input.workspaceId,
+      true,
+      "customerops",
+    );
+    await tx.insert(auditLogs).values({
+      workspaceId: input.workspaceId,
+      actorId: null,
+      actorType: "staff",
+      actorRef: input.actorId,
+      action: "api_addon.enabled",
+      entityType: "workspace_api_settings",
+      entityId: input.workspaceId,
+      beforeState: { addon_enabled: false },
+      afterState: {
+        addon_enabled: true,
+        terms_version: API_TERMS_VERSION,
+        via: "ops_reenable",
+      },
+      reason,
+    });
+  });
   await notifyPublicKeyChange({ workspaceId: input.workspaceId });
 }
 
