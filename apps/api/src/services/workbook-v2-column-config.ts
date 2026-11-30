@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { OWN_KEY_DATA_PROVIDERS, WORKBOOK_PROVIDERS_BY_OPERATION } from "@skout/shared";
 import { schema } from "@skout/db";
 import { webhookUrlProblem } from "./webhook-url-guard.js";
 import { INPUT_DATA_TYPES, inputDataType, type InputDataType } from "./workbook-cell-values.js";
@@ -39,14 +40,9 @@ export type EnrichmentOperation = (typeof ENRICHMENT_OPERATIONS)[number];
 export type ActionOperation = (typeof ACTION_OPERATIONS)[number];
 
 /** The workspace's own provider keys that can serve an operation. Skout's managed providers are never named. */
-export const OWN_KEY_PROVIDERS: Record<EnrichmentOperation, readonly string[]> = {
-  find_email: ["hunter"],
-  verify_email: ["hunter", "millionverifier", "zerobounce", "neverbounce"],
-  find_phone: ["datagma", "kaspr", "lusha", "contactout"],
-  company_data: ["pdl"],
-  linkedin_profile: [],
-  company_domain: [],
-};
+export const OWN_KEY_PROVIDERS = Object.fromEntries(
+  ENRICHMENT_OPERATIONS.map((operation) => [operation, WORKBOOK_PROVIDERS_BY_OPERATION[operation].filter((p) => (OWN_KEY_DATA_PROVIDERS as readonly string[]).includes(p))])
+) as unknown as Record<EnrichmentOperation, readonly string[]>;
 
 export const MAX_CONFIG_BYTES = 50_000;
 

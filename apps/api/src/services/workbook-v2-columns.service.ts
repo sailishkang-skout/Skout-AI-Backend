@@ -20,6 +20,7 @@ import {
  * positions, references and cells are decided one request at a time. Column positions are always 0, 1, 2 … with frozen
  * columns first: the grid pins a leading block, so a column cannot be frozen in the middle of unfrozen ones.
  */
+import { USABLE_KEY_STATUSES } from "./enrichment/provider-connections.service.js";
 const { workbooks, workbookColumns, workbookCells, workbookViews, workspaceIntegrations, sequences, lists, crmConnections } = schema;
 
 /** Matches the number of columns the rows API reads and writes per row. */
@@ -90,7 +91,8 @@ async function targetProblems(db: Db, workspaceId: string, targets: ExternalTarg
         scopedTo(
           workspaceIntegrations,
           workspaceId,
-          eq(workspaceIntegrations.status, "active"),
+          // "unverified": connected, but of a kind whose keys can't be tested.
+          inArray(workspaceIntegrations.status, [...USABLE_KEY_STATUSES]),
           inArray(
             workspaceIntegrations.provider,
             ownKeys.map((k) => k.provider)

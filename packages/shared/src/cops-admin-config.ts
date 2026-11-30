@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DEFAULT_SLA_POLICY, slaPolicySchema } from "./cops-sla.js";
+import { WORKBOOK_PROVIDERS_BY_OPERATION, WORKBOOK_PROVIDER_OPERATIONS } from "./workbook-providers.js";
 import { esignTemplateSchema } from "./cops-esign.js";
 import { COMMERCIAL_POLICY_DEFAULTS, approvalPolicySchema, currencyPolicySchema, dunningPolicySchema, priceBookSchema, renewalPolicySchema } from "./cops-commercial-policy.js";
 
@@ -27,6 +28,8 @@ export const COPS_CONFIG_KINDS = [
   "next_action_catalog",
   // PAPI-030: global default prices for the public API, per operation (public API PRD §8, D4).
   "api_price",
+  // WB2-042: Skout's managed provider order, one key per workbook enrichment operation.
+  "workbook_waterfall",
 ] as const;
 export type CopsConfigKind = (typeof COPS_CONFIG_KINDS)[number];
 
@@ -194,6 +197,8 @@ export const COPS_CONFIG_SCHEMAS = {
       own_key_prices: z.record(z.enum(PRICE_OPERATIONS), apiPriceValueSchema).optional(),
     })
     .strict(),
+  /** Key: the operation. Which providers suit it is checked with the key (`managedOrderProblem`). */
+  workbook_waterfall: z.object({ providers: z.array(z.string().min(1).max(50)).max(20) }).strict(),
 } as const satisfies Record<CopsConfigKind, z.ZodTypeAny>;
 
 /**
@@ -218,6 +223,7 @@ export const COPS_CONFIG_DEFAULTS: Partial<Record<CopsConfigKind, Record<string,
   renewal_policy: { default: COMMERCIAL_POLICY_DEFAULTS.renewal_policy },
   sla_policy: { default: DEFAULT_SLA_POLICY },
   next_action_catalog: { default: DEFAULT_NEXT_ACTION_CATALOG },
+  workbook_waterfall: Object.fromEntries(WORKBOOK_PROVIDER_OPERATIONS.map((op) => [op, { providers: [...WORKBOOK_PROVIDERS_BY_OPERATION[op]] }])),
 };
 
 export const COPS_CONFIG_KEY = /^[a-z0-9][a-z0-9_-]{0,63}$/;

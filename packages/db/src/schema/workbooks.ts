@@ -204,6 +204,8 @@ export const workbookRuns = pgTable(
     aiActionsUsed: integer("ai_actions_used").notNull().default(0),
     /** { queued, found, not_found, skipped, error } */
     counts: jsonb("counts").$type<Record<string, number>>().notNull().default({}),
+    /** SERVER ONLY: the provider order this run was given when it started (WB2-044). Names Skout's providers. */
+    providerPlan: jsonb("provider_plan").$type<Record<string, unknown>>(),
     startedBy: uuid("started_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

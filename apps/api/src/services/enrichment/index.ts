@@ -32,7 +32,7 @@ export type { ProspectSnapshot, EnrichOptions } from "./service.js";
 // Single in-memory store shared across requests when no DB is configured.
 const memoryStore = new MemoryStore();
 
-function palConfigFromEnv(config: Env): PalConfig {
+export function palConfigFromEnv(config: Env): PalConfig {
   return {
     hunterApiKey: config.HUNTER_API_KEY,
     millionVerifierApiKey: config.MILLIONVERIFIER_API_KEY,
