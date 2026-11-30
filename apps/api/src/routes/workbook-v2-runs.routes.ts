@@ -27,6 +27,8 @@ const runBody = z
     ...choice,
     /** From the preview the person confirmed. */
     previewToken: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    /** Required when the preview says filled cells would run again. */
+    confirmOverwrite: z.boolean().optional(),
   })
   .strict()
   .refine(selected, SELECTED);

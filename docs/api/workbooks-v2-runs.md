@@ -1,6 +1,6 @@
 # Workbooks V2: running columns
 
-WB2-046, WB2-047, WB2-048, WB2-050, WB2-051. Enrichment columns only; AI, formula and action columns can't be run yet.
+WB2-046, WB2-047, WB2-048, WB2-050 to WB2-056. Enrichment columns only; AI, formula and action columns can't be run yet.
 
 > **Runs do not start in production.** Credits are reserved through `WorkbookCreditHolds`, whose only implementation is a stand-in that refuses to run in production (see [`workbooks-v2-billing.md`](workbooks-v2-billing.md)). Until the shared reservation system supports workbooks, starting or resuming a run answers `503 RUNS_UNAVAILABLE` there and the worker doesn't start. Previews work everywhere.
 
@@ -12,24 +12,27 @@ Under `/api/v1/workbooks-v2`. Reading needs `enrichment:read`; the rest need `en
 |---|---|---|---|
 | `GET /:id/columns/input-suggestions?operation=` | | `200 { data: { inputs, ambiguous } }` | |
 | `POST /:id/runs/preview` | `{ columnId, scope?, rowIds? }` | `200 { data: Preview }` | `422 COLUMN_NOT_RUNNABLE`, `INVALID_COLUMN_CONFIG` |
-| `POST /:id/runs` | the same and `previewToken` | `202 { data: Run }` | `409 PREVIEW_STALE` (with `details.preview`), `RUN_ALREADY_ACTIVE`; `422 PREVIEW_REQUIRED`, `NOTHING_TO_RUN`, `NO_PROVIDERS`; `501` AI and action columns; `503 RUNS_UNAVAILABLE` |
+| `POST /:id/runs` | the same, `previewToken` and `confirmOverwrite?` | `202 { data: Run }` | `409 PREVIEW_STALE` (with `details.preview`), `RUN_ALREADY_ACTIVE`; `422 PREVIEW_REQUIRED`, `NOTHING_TO_RUN`, `NO_PROVIDERS`, `OVERWRITE_CONFIRMATION_REQUIRED` (with `details.preview`), `DEPENDENCY_CYCLE`; `501` AI and action columns; `503 RUNS_UNAVAILABLE` |
 | `GET /:id/runs`, `GET /:id/runs/:runId` | | `200 { data }` (latest 50) | |
 | `POST /:id/runs/:runId/pause`, `resume`, `cancel` | `{}` | `200 { data: Run }` | `409 RUN_STATE_CONFLICT`; resume `503` |
+| `GET /:id/changes?cursor=&wait=` | | `200 { data: Changes }` | `403 ACCESS_REVOKED`; `429 TOO_MANY_SUBSCRIPTIONS` |
+| `GET /:id/events?cursor=` | | `200` event stream | `429 TOO_MANY_SUBSCRIPTIONS` |
 
 `scope`: `all` (default), `empty`, `failed`, `selected` (with `rowIds`, up to 10,000), `first10`.
 
 ```
 Preview = { columnId, scope,
-  rows: { selected, toRun, fromCache, rerun, skipped: { missingInput, condition, suppressed, maxCredits, alreadyFilled } },
+  rows: { selected, toRun, waiting, fromCache, rerun, skipped: { missingInput, condition, suppressed, maxCredits, alreadyFilled } },
   missingInputs: [{ reason, rows }],
   dataCredits: { max, typical, hitRate, perValue: { skout, ownKey }, available },
-  aiActions: { expected }, sourcesAvailable, previewToken }
+  aiActions: { expected }, requiresConfirmation, sourcesAvailable, previewToken }
 Run = { id, columnId, scope, status, pauseReason, rows, counts: { queued, running, found, notFound, skipped, error, cancelled },
   maxCredits, creditsUsed, createdAt, startedAt, finishedAt }
 ```
 
 - `max` is the sum, over rows that will call a provider, of the dearest price among the column's sources that its maximum credits allow. A run is stored with that maximum and never reserves past it.
 - `typical` is `max` times the share of values found in the workspace's last 30 days of this operation; `null` with fewer than 20 results.
+- Scopes are resolved by the server, in workbook order. `empty` leaves out cells holding a value (blank text is not one); `failed` is cells in the `error` state; `selected` rows must all belong to the workbook (`404` otherwise).
 - `previewToken` covers the rows chosen and their inputs, the column settings, prices and provider order. Starting recomputes it; any difference starts nothing.
 
 ## How a row is decided
@@ -41,6 +44,46 @@ Run = { id, columnId, scope, status, pauseReason, rows, counts: { queued, runnin
 5. **Maximum credits**: if no source fits, `skipped`, `max_credits`.
 
 Inputs and conditions are judged again when the row's turn comes, so a row edited after the start can only be skipped, never cost more.
+
+## Running filled cells again (WB2-053)
+
+When `rows.rerun` is above zero the start needs `confirmOverwrite: true`; without it nothing is created. A cell keeps its value until a different one is found, and only then is anything charged. No value, an error, or the same value (ignoring case and surrounding spaces; phone numbers by their digits) changes nothing and costs nothing. A cell filled after an unconfirmed start is skipped without a lookup. **Cell history is not kept**: Workbooks V2 has nowhere to record previous values, so a replaced value is gone.
+
+## Columns that read other columns (WB2-054)
+
+A column depends on the columns named by its `inputs` and `condition`.
+
+- A row whose dependency has an unfinished run (queued, running or paused) for that row is previewed as `waiting`, counted in the maximum, and shown as a `queued` cell. It runs as soon as that row of the other run is done; other rows and unrelated columns carry on. Reuse is checked at that point.
+- An input that never arrives leaves the row `needs_input`; a condition that then fails leaves it `skipped`.
+- A run with only waiting rows checks again every 2 s, or every 30 s while what it waits for is paused. Cancelling the other run lets the rows be judged on what their cells hold. Waiting is worked out from stored rows, so it survives restarts.
+- `DEPENDENCY_CYCLE`: a column depending on itself through others (the columns API also refuses to save one), or a start that an unfinished run, holding older settings, would end up waiting on.
+- Starting a column does not start the columns it reads.
+
+## Following changes (WB2-055)
+
+Start from the `cursor` that `GET /:id/rows` and `POST /:id/rows/query` return, then follow either route. Both need `enrichment:read` in the workbook's workspace.
+
+```
+Changes = { cursor, resync, cells: [{ rowId, columnId, cell | null }], runs: [Run] }
+```
+
+- `cell` has the same shape as in the rows routes (no provider names or internal data); `null` means there is no cell now. `runs` are the unfinished ones and those that ended in the last 10 minutes.
+- Pass each answer's `cursor` into the next request. A change is never skipped; applying one twice is harmless.
+- `resync: true` (more than 1,000 changes, a cursor older than 24 h, or one the server didn't write): reload the rows and continue from the new cursor.
+- Only changes made by runs are published. Edits, imports and deletions made by people are not.
+- **`/changes`** (use this by default): `wait` (0 to 25 s) holds the request until there is news. It works behind API Gateway and other buffering proxies.
+- **`/events`**: server-sent events `changes` (`id` is the cursor, so `Last-Event-ID` resumes), `reconnect` after about a minute, and `closed` (`reason: access | not_found`). Heartbeat every 10 s. Needs a proxy that does not buffer; AWS API Gateway HTTP APIs do. A browser `EventSource` cannot send an `Authorization` header, so use `fetch`.
+- Changes are looked for every 750 ms. Access (feature switch, membership, permission) is checked on arrival, before changes are handed over, and every 5 s.
+- Limits: 240 requests a minute for each token, 10 held open for each person on each API instance. Each open subscription queries the database about once a second; this has not been load tested.
+
+## Notifications (WB2-056)
+
+When a run completes or is cancelled, its starter gets one in-app notification (`type: workbook.run.finished`, `entityType: workbook_run`, `entityId: <workbookId>:<runId>`) with found, not found, skipped, errors and credits used. If the run took more than 10 minutes from its first processing to its end, an email with the same summary and a link goes too, unless their notification preference for this type (or `*`) is `in_app` or `sms`.
+
+- Sent by the worker and, for anything missed, its sweep (runs that ended in the last day). What was sent is stored on the run.
+- A failed send is tried 3 times. A process that dies while sending is not retried, so an email can be lost but not duplicated.
+- Nothing in the engine marks a run `failed` today (problems pause it); a run stored as `failed` is reported as such.
+- Slack and Teams are not used. The link opens `/app/enrichment/workbooks-v2?workbook=&run=`, but that page does not read these parameters yet.
 
 | Operation | Reused from |
 |---|---|

@@ -1,6 +1,6 @@
 /**
  * A stand-in phone provider (Lusha's address) for run tests: who is asked decides the answer. A first name starting
- * "Miss" is not found, "Err" fails, "Busy" is refused for being too fast while `busy` allows, anyone else has a number.
+ * "Miss" is not found, "Err" fails, "Timeout" never answers in time, "Busy" is refused for being too fast while `busy` allows, anyone else has a number.
  */
 export interface FakeProvider {
   /** First name and key of every call, in order. */
@@ -20,6 +20,7 @@ export function fakeFetch(provider: FakeProvider, onCall?: (name: string) => voi
     provider.calls.push({ name, key: (init.headers as Record<string, string>).api_key ?? "" });
     onCall?.(name);
     if (provider.delayMs) await new Promise((resolve) => setTimeout(resolve, provider.delayMs));
+    if (name.startsWith("timeout")) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
     if (name.startsWith("err")) return new Response("broken", { status: 500 });
     if (name.startsWith("busy") && provider.busy > 0) {
       provider.busy -= 1;

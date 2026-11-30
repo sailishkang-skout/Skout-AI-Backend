@@ -25,6 +25,10 @@ import { createIntegrationService } from "../services/integration.service.js";
 import { RUN_TEST_PROVIDERS, fakeFetch, phoneFor, type FakeProvider } from "../test/workbook-run-providers.js";
 import { handleWorkbookV2RunJob, sweepWorkbookV2Runs } from "../workers/workbook-run.worker.js";
 import { useWorkbookV2RunQueue } from "../workers/workbook-run.queue.js";
+import { CHANGE_RETENTION_MS, decodeCursor, encodeCursor, pruneCellChanges, recordCellChanges } from "../services/workbook-cell-changes.js";
+import { CHANGE_LIMIT, readChanges } from "../services/workbook-live.service.js";
+import { EMAIL_ATTEMPTS, NOTIFICATION_TYPE, notifyRunFinished, notifyUnannouncedRuns } from "../services/workbook-run-notifications.service.js";
+import { MAX_OPEN_PER_USER, liveTiming } from "./workbook-v2-live.routes.js";
 
 const reuseBroken = vi.hoisted(() => ({ on: false }));
 vi.mock("../services/enrichment/contact-data.service.js", async (original) => {
@@ -34,6 +38,17 @@ vi.mock("../services/enrichment/contact-data.service.js", async (original) => {
     return real.getReusableContacts(...args);
   } };
 });
+
+const mail = vi.hoisted(() => ({ sent: [] as Array<{ to: string; subject: string; text: string; html: string }>, answer: "send" as "send" | "fail" | "off" }));
+vi.mock("../services/mail.service.js", async (original) => ({
+  ...(await original<typeof import("../services/mail.service.js")>()),
+  sendMail: async (_config: unknown, options: { to: string; subject: string; text: string; html: string }) => {
+    if (mail.answer === "fail") throw new Error("smtp down");
+    if (mail.answer === "off") return { sent: false };
+    mail.sent.push(options);
+    return { sent: true };
+  },
+}));
 
 /** WB2-046 to WB2-051: from a preview to charged cells, through workers that stop at every awkward moment. */
 const base = loadEnv();
@@ -130,8 +145,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
     return res.json().data;
   };
   const start = async (u: User, b: Book, extra: Record<string, unknown> = {}) => {
-    const seen = await preview(u, b, extra);
-    const res = await call(u, "POST", `/${b.id}/runs`, { columnId: b.column, ...extra, previewToken: seen.previewToken });
+    const { confirmOverwrite, ...choice } = extra;
+    const seen = await preview(u, b, choice);
+    const res = await call(u, "POST", `/${b.id}/runs`, { columnId: b.column, ...choice, ...(confirmOverwrite !== undefined ? { confirmOverwrite } : {}), previewToken: seen.previewToken });
     expect(res.statusCode, res.body).toBe(202);
     return { runId: res.json().data.id as string, preview: seen };
   };
@@ -379,7 +395,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
         { workbookId: b.id, rowId: b.rows[1]!, columnId: b.column, state: "found", value: "+1000", foundVia: "skout" },
         { workbookId: b.id, rowId: b.rows[2]!, columnId: b.column, state: "found", value: "+2000", foundVia: "skout" },
       ]);
-      const { runId } = await start(u, b);
+      const { runId } = await start(u, b, { confirmOverwrite: true });
       await work(u, runId);
       expect((await cellsOf(b)).map((c) => [c!.state, c!.value])).toEqual([["found", phoneFor("Same")], ["found", phoneFor("Old")], ["found", "+2000"]]);
       expect((await ledger(u)).map((e) => e.referenceId!.split(":")[5])).toEqual([String(b.rows[1])]);
@@ -789,6 +805,628 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
   });
 
   // ── Mapping suggestions (WB2-047) ──────────────────────────────────────────
+
+  // ── Reservations (WB2-052) ─────────────────────────────────────────────────
+
+  describe("reserving and charging", () => {
+    /** The stub holds, noting what each chunk reserved, charged and gave back. */
+    function watchedHolds() {
+      const holds = newHolds();
+      const seen = { reserved: [] as number[], charged: [] as number[], released: [] as number[] };
+      const watched: WorkbookCreditHolds = {
+        ...holds,
+        reserve: async (input) => {
+          seen.reserved.push(input.amount);
+          return holds.reserve(input);
+        },
+        commit: async (holdId, input, tx) => {
+          const charge = await holds.commit(holdId, input, tx);
+          seen.charged.push(charge.charged);
+          return charge;
+        },
+        release: async (holdId) => {
+          const result = await holds.release(holdId);
+          seen.released.push(result.released);
+          return result;
+        },
+      };
+      return { holds: watched, seen };
+    }
+
+    it("reserves each chunk's most, charges found values and gives back the rest of misses, errors and timeouts", async () => {
+      const u = await user();
+      const b = await book(u, ["Ada", "Miss", "Err", "Timeout"]);
+      const { runId } = await start(u, b);
+      const { holds, seen } = watchedHolds();
+      expect(await work(u, runId, engine({ holds, rowsPerChunk: 2, concurrency: 1 }))).toEqual({ state: "completed" });
+      expect(seen).toEqual({ reserved: [20, 20], charged: [10], released: [10, 20] });
+      expect((await cellsOf(b)).map((c) => [c!.state, c!.creditsCharged])).toEqual([["found", 10], ["not_found", 0], ["error", 0], ["error", 0]]);
+      expect(await runOf(u, b, runId)).toMatchObject({ creditsUsed: 10, counts: { found: 1, notFound: 1, error: 2 } });
+      await expectChargedOnce(u, b);
+    });
+  });
+
+  // ── Scopes and running filled cells again (WB2-053) ────────────────────────
+
+  describe("scopes and re-running", () => {
+    // Letters only: the provider is asked by first name, and digits don't survive splitting a name.
+    const people = Array.from({ length: 12 }, (_, i) => `Per${String.fromCharCode(97 + i)}`);
+    /** Twelve rows: the first holds a value, the second failed, the third holds blank text. */
+    async function mixed(u: User) {
+      const b = await book(u, people);
+      await db.insert(workbookCells).values([
+        { workbookId: b.id, rowId: b.rows[0]!, columnId: b.column, state: "found", value: "+1000", foundVia: "skout" },
+        { workbookId: b.id, rowId: b.rows[1]!, columnId: b.column, state: "error", errorCode: "provider_error" },
+        { workbookId: b.id, rowId: b.rows[2]!, columnId: b.column, state: "found", value: "", foundVia: "skout" },
+      ]);
+      return b;
+    }
+
+    it.each([
+      ["all", {}, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]],
+      ["empty", {}, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]],
+      ["failed", {}, [1]],
+      ["selected", { pick: [4, 0] }, [0, 4]],
+      ["first10", {}, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]],
+    ] as Array<[string, { pick?: number[] }, number[]]>)("%s: runs exactly the rows its preview counted", async (scope, { pick }, expected) => {
+      const u = await user();
+      const b = await mixed(u);
+      const choice = { scope, ...(pick ? { rowIds: pick.map((i) => b.rows[i]!) } : {}) };
+      const { runId, preview: seen } = await start(u, b, { ...choice, confirmOverwrite: true });
+      expect(seen.rows).toMatchObject({ selected: expected.length, toRun: expected.length, rerun: expected.includes(0) ? 1 : 0 });
+      expect(seen.requiresConfirmation).toBe(expected.includes(0));
+      const planned = await db.select({ rowId: workbookRunRows.rowId }).from(workbookRunRows).where(eq(workbookRunRows.runId, runId)).orderBy(asc(workbookRunRows.seq));
+      expect(planned.map((r) => r.rowId)).toEqual(expected.map((i) => b.rows[i]));
+      await work(u, runId);
+      expect(provider.calls.map((c) => c.name).sort()).toEqual(expected.map((i) => people[i]!.toLowerCase()));
+      expect((await runOf(u, b, runId)).creditsUsed).toBe(expected.length * 10);
+      if (!expected.includes(0)) expect((await cellsOf(b))[0]!.value).toBe("+1000");
+    });
+
+    it("refuses selected rows that aren't the workbook's", async () => {
+      const u = await user();
+      const b = await book(u, names(2));
+      const other = await book(u, names(1));
+      for (const rowIds of [[b.rows[0]!, other.rows[0]!], [999_999_999]]) {
+        const res = await call(u, "POST", `/${b.id}/runs/preview`, { columnId: b.column, scope: "selected", rowIds });
+        expect(res.statusCode, res.body).toBe(404);
+        const run = await call(u, "POST", `/${b.id}/runs`, { columnId: b.column, scope: "selected", rowIds, previewToken: "0".repeat(64) });
+        expect(run.statusCode, run.body).toBe(404);
+      }
+      expect(await db.select().from(workbookRuns).where(eq(workbookRuns.workbookId, b.id))).toEqual([]);
+    });
+
+    it("asks for confirmation before running filled cells, and does nothing without it", async () => {
+      const u = await user();
+      const b = await mixed(u);
+      const seen = await preview(u, b);
+      for (const extra of [{}, { confirmOverwrite: false }]) {
+        const res = await call(u, "POST", `/${b.id}/runs`, { columnId: b.column, previewToken: seen.previewToken, ...extra });
+        expect(res.statusCode, res.body).toBe(422);
+        expect(res.json()).toMatchObject({ code: "OVERWRITE_CONFIRMATION_REQUIRED", details: { preview: { requiresConfirmation: true, rows: { rerun: 1 }, previewToken: seen.previewToken } } });
+      }
+      expect(await db.select().from(workbookRuns).where(eq(workbookRuns.workbookId, b.id))).toEqual([]);
+      expect(await ledger(u)).toEqual([]);
+      expect(provider.calls).toEqual([]);
+    });
+
+    it("keeps the old value, free, when the new one only looks different or there is none", async () => {
+      const u = await user();
+      const b = await book(u, ["Same", "Miss", "Err"]);
+      const written = phoneFor("Same").replace(/^\+1(\d{3})/, "+1 ($1) ");
+      await db.insert(workbookCells).values(
+        [written, "+2000", "+3000"].map((value, i) => ({ workbookId: b.id, rowId: b.rows[i]!, columnId: b.column, state: "found" as const, value, foundVia: "skout" as const, creditsCharged: 7 }))
+      );
+      const { runId } = await start(u, b, { confirmOverwrite: true });
+      await work(u, runId);
+      expect((await cellsOf(b)).map((c) => [c!.value, c!.state, c!.creditsCharged])).toEqual([[written, "found", 7], ["+2000", "found", 7], ["+3000", "found", 7]]);
+      expect(await ledger(u)).toEqual([]);
+      expect(await runOf(u, b, runId)).toMatchObject({ creditsUsed: 0, counts: { found: 1, notFound: 1, error: 1 } });
+    });
+
+    it("leaves a cell filled after an unconfirmed start alone, without looking it up", async () => {
+      const u = await user();
+      const b = await book(u, ["Ada", "Bo"]);
+      const { runId } = await start(u, b);
+      await db.insert(workbookCells).values({ workbookId: b.id, rowId: b.rows[0]!, columnId: b.column, state: "found", value: "+typed", foundVia: "skout" });
+      await work(u, runId);
+      expect((await cellsOf(b)).map((c) => c!.value)).toEqual(["+typed", phoneFor("Bo")]);
+      expect(provider.calls.map((c) => c.name)).toEqual(["bo"]);
+      expect(await runOf(u, b, runId)).toMatchObject({ counts: { found: 1, skipped: 1 }, creditsUsed: 10 });
+    });
+  });
+
+  // ── Columns that read other columns (WB2-054) ──────────────────────────────
+
+  describe("dependent columns", () => {
+    const settings = (id: string, config: Record<string, unknown>) => db.update(schema.workbookColumns).set({ config }).where(eq(schema.workbookColumns.id, id));
+    /** The workbook's phone column, and a second one whose company domain is what the first one finds. */
+    async function chain(u: User, rows: string[]) {
+      const b = await book(u, rows);
+      const second = await b.phone({}, "Second");
+      await settings(second, { inputs: { fullName: { columnId: b.name }, companyDomain: { columnId: b.column } } });
+      const first = await start(u, b);
+      return { b, second, first: first.runId };
+    }
+    const startSecond = async (u: User, b: Book, second: string) => start(u, { ...b, column: second });
+
+    it("waits row by row, running each row as soon as its input is there", async () => {
+      const u = await user();
+      const { b, second, first } = await chain(u, ["Ada", "Bo"]);
+      const { runId, preview: seen } = await startSecond(u, b, second);
+      expect(seen.rows).toMatchObject({ selected: 2, toRun: 0, waiting: 2 });
+      expect(seen.dataCredits.max).toBe(20);
+      expect((await cellsOf(b, second)).map((c) => c!.state)).toEqual(["queued", "queued"]);
+
+      expect(await processRunChunk(engine(), u.workspaceId, runId)).toEqual({ state: "delayed", delayMs: 2_000 });
+      expect(provider.calls).toEqual([]);
+      expect(await db.select().from(creditTransactions).where(eq(creditTransactions.workspaceId, u.workspaceId))).toHaveLength(1);
+
+      await processRunChunk(engine({ rowsPerChunk: 1 }), u.workspaceId, first);
+      // A worker started afresh carries on from what is stored.
+      expect(await processRunChunk(engine(), u.workspaceId, runId)).toEqual({ state: "delayed", delayMs: 2_000 });
+      expect((await cellsOf(b, second)).map((c) => c!.state)).toEqual(["found", "queued"]);
+      expect(provider.calls.map((c) => c.name)).toEqual(["ada", "ada"]);
+
+      expect(await work(u, first)).toEqual({ state: "completed" });
+      expect(await work(u, runId)).toEqual({ state: "completed" });
+      expect((await cellsOf(b, second)).map((c) => c!.state)).toEqual(["found", "found"]);
+      expect(await ledger(u)).toHaveLength(4);
+    });
+
+    it("marks rows whose input never arrived as needing it, and lets paused inputs hold them", async () => {
+      const u = await user();
+      const { b, second, first } = await chain(u, ["Miss", "Err", "Bo"]);
+      const { runId } = await startSecond(u, b, second);
+      await processRunChunk(engine({ rowsPerChunk: 2 }), u.workspaceId, first);
+      await call(u, "POST", `/${b.id}/runs/${first}/pause`, {});
+      expect(await work(u, runId)).toEqual({ state: "delayed", delayMs: 30_000 });
+      expect((await cellsOf(b, second)).map((c) => [c!.state, c!.errorCode])).toEqual([["needs_input", "needs_company_domain"], ["needs_input", "needs_company_domain"], ["queued", null]]);
+      await call(u, "POST", `/${b.id}/runs/${first}/cancel`, {});
+      expect(await work(u, runId)).toEqual({ state: "completed" });
+      expect((await cellsOf(b, second))[2]).toMatchObject({ state: "needs_input" });
+      expect(provider.calls.map((c) => c.name).sort()).toEqual(["err", "miss"]);
+      expect(await ledger(u)).toEqual([]);
+    });
+
+    it("waits for a column its condition reads, and judges the condition afterwards", async () => {
+      const u = await user();
+      const b = await book(u, ["Ada", "Miss"]);
+      const second = await b.phone({}, "Second");
+      await settings(second, { inputs: { fullName: { columnId: b.name }, companyDomain: { columnId: b.domain } }, condition: { match: "all", rules: [{ columnId: b.column, op: "has_value" }] } });
+      const first = await start(u, b);
+      const { runId } = await startSecond(u, b, second);
+      expect(await work(u, runId)).toMatchObject({ state: "delayed" });
+      await work(u, first.runId);
+      await work(u, runId);
+      expect((await cellsOf(b, second)).map((c) => [c!.state, c!.errorCode])).toEqual([["found", null], ["skipped", "condition"]]);
+    });
+
+    it("doesn't hold up columns that read nothing of each other", async () => {
+      const u = await user();
+      const b = await book(u, names(2));
+      const other = await b.phone({}, "Other");
+      await start(u, b);
+      const { runId, preview: seen } = await startSecond(u, b, other);
+      expect(seen.rows).toMatchObject({ toRun: 2, waiting: 0 });
+      expect(await work(u, runId)).toEqual({ state: "completed" });
+    });
+
+    it("refuses columns that depend on themselves through each other", async () => {
+      const u = await user();
+      const b = await book(u, names(1));
+      const second = await b.phone({}, "Second");
+      await settings(second, { inputs: { fullName: { columnId: b.name }, companyDomain: { columnId: b.column } } });
+      await settings(b.column, { inputs: { fullName: { columnId: b.name }, companyDomain: { columnId: second } } });
+      for (const [path, body] of [["runs/preview", {}], ["runs", { previewToken: "0".repeat(64) }]] as const) {
+        const res = await call(u, "POST", `/${b.id}/${path}`, { columnId: b.column, ...body });
+        expect(res.statusCode, res.body).toBe(422);
+        expect(res.json()).toMatchObject({ code: "DEPENDENCY_CYCLE" });
+        expect(res.json().message).toContain('"Phone" depends on its own result');
+      }
+    });
+
+    it("refuses a run that an unfinished one would end up waiting on, after settings changed", async () => {
+      const u = await user();
+      const b = await book(u, names(1));
+      const second = await b.phone({}, "Second");
+      await settings(second, { inputs: { fullName: { columnId: b.name }, companyDomain: { columnId: b.column } } });
+      await db.insert(workbookCells).values({ workbookId: b.id, rowId: b.rows[0]!, columnId: b.column, state: "found", value: "acme.com", foundVia: "skout" });
+      const { runId } = await startSecond(u, b, second);
+      // The second column no longer reads the first, and the first now reads it; the running run still reads the first.
+      await settings(second, { inputs: { fullName: { columnId: b.name }, companyDomain: { columnId: b.domain } } });
+      await settings(b.column, { inputs: { fullName: { columnId: b.name }, companyDomain: { columnId: second } } });
+      const seen = await preview(u, b);
+      const res = await call(u, "POST", `/${b.id}/runs`, { columnId: b.column, previewToken: seen.previewToken });
+      expect(res.statusCode, res.body).toBe(422);
+      expect(res.json()).toMatchObject({ code: "DEPENDENCY_CYCLE", details: { runId } });
+      // With that run gone nothing waits on anything; there is just no input to read yet.
+      await call(u, "POST", `/${b.id}/runs/${runId}/cancel`, {});
+      const after = await call(u, "POST", `/${b.id}/runs`, { columnId: b.column, previewToken: (await preview(u, b)).previewToken });
+      expect(after.json().code).toBe("NOTHING_TO_RUN");
+    });
+  });
+
+  // ── Following a run (WB2-055) ──────────────────────────────────────────────
+
+  describe("following a run", () => {
+    const usual = { ...liveTiming };
+    beforeAll(() => void Object.assign(liveTiming, { checkMs: 25, accessMs: 50, streamMs: 400 }));
+    afterAll(() => void Object.assign(liveTiming, usual));
+
+    const rowsOf = async (u: User, b: Book) => (await call(u, "GET", `/${b.id}/rows`)).json();
+    const changes = async (u: User, b: Book, cursor?: string, wait = 0) => {
+      const res = await call(u, "GET", `/${b.id}/changes?wait=${wait}${cursor ? `&cursor=${cursor}` : ""}`);
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json().data as { cursor: string; resync: boolean; cells: Array<{ rowId: number; columnId: string; cell: Record<string, unknown> | null }>; runs: Array<Record<string, unknown>> };
+    };
+    const streamed = (body: string) =>
+      body.split("\n\n").flatMap((block) => {
+        const name = /^event: (.*)$/m.exec(block)?.[1];
+        return name ? [{ name, id: /^id: (.*)$/m.exec(block)?.[1], data: JSON.parse(/^data: (.*)$/m.exec(block)![1]!) }] : [];
+      });
+
+    it("gives the cells a run changed, as the rows endpoint gives them, from the rows' cursor", async () => {
+      const u = await user();
+      const b = await book(u, ["Ada", "Miss", "Bo"]);
+      const before = (await rowsOf(u, b)).cursor as string;
+      const { runId } = await start(u, b);
+      const queuedRun = await changes(u, b, before);
+      expect(queuedRun).toMatchObject({ resync: false, cells: [], runs: [{ id: runId, status: "queued" }] });
+      await work(u, runId);
+
+      const after = await changes(u, b, queuedRun.cursor);
+      const rows = (await rowsOf(u, b)).data as Array<{ id: number; cells: Record<string, unknown> }>;
+      expect(after.resync).toBe(false);
+      expect(after.cells.map((c) => c.rowId).sort()).toEqual([...b.rows].sort());
+      for (const c of after.cells) {
+        expect(c.columnId).toBe(b.column);
+        expect(c.cell).toEqual(rows.find((r) => r.id === c.rowId)!.cells[b.column]);
+      }
+      expect(after.runs).toMatchObject([{ id: runId, status: "completed", creditsUsed: 20 }]);
+      const text = JSON.stringify(after).toLowerCase();
+      for (const secret of ["lusha", "platform-lusha-key", "provenance", "providerplan", "settings", "attempts"]) expect(text).not.toContain(secret);
+
+      // Asking again from the same place gives the same cells; from the new place, nothing.
+      expect((await changes(u, b, queuedRun.cursor)).cells).toEqual(after.cells);
+      expect(await changes(u, b, after.cursor)).toMatchObject({ resync: false, cells: [] });
+    });
+
+    it("says what is no longer there", async () => {
+      const u = await user();
+      const b = await book(u, names(2));
+      const before = (await rowsOf(u, b)).cursor as string;
+      const { runId } = await start(u, b);
+      await processRunChunk(engine({ hooks: { afterAnswer: async () => void (await call(u, "POST", `/${b.id}/runs/${runId}/cancel`, {})) }, concurrency: 1 }), u.workspaceId, runId);
+      const seen = await changes(u, b, before);
+      expect(seen.cells).toEqual([{ rowId: b.rows[0], columnId: b.column, cell: null }]);
+    });
+
+    it("never misses a change committed after the browser looked, however long its transaction was open", async () => {
+      const u = await user();
+      const b = await book(u, names(2));
+      const first = (await rowsOf(u, b)).cursor as string;
+      let release!: () => void;
+      let written!: () => void;
+      const mayCommit = new Promise<void>((resolve) => (release = resolve));
+      const hasWritten = new Promise<void>((resolve) => (written = resolve));
+      const slow = db.transaction(async (tx) => {
+        await recordCellChanges(tx as unknown as typeof db, b.id, b.column, [b.rows[0]!]);
+        written();
+        await mayCommit;
+      });
+      await hasWritten;
+      // A later transaction commits first, and the browser reads past it.
+      await db.transaction((tx) => recordCellChanges(tx as unknown as typeof db, b.id, b.column, [b.rows[1]!]));
+      const between = await changes(u, b, first);
+      expect(between.cells.map((c) => c.rowId)).toEqual([b.rows[1]]);
+      release();
+      await slow;
+      expect((await changes(u, b, between.cursor)).cells.map((c) => c.rowId)).toEqual([b.rows[0]]);
+    });
+
+    it("holds a request until there is news, and delivers it within two seconds", async () => {
+      Object.assign(liveTiming, { checkMs: usual.checkMs });
+      try {
+        const u = await user();
+        const b = await book(u, ["Ada"]);
+        const { runId } = await start(u, b);
+        const from = (await changes(u, b, (await rowsOf(u, b)).cursor)).cursor;
+        const quiet = Date.now();
+        expect((await changes(u, b, from, 1)).cells).toEqual([]);
+        expect(Date.now() - quiet).toBeGreaterThanOrEqual(950);
+
+        const waiting = changes(u, b, from, 20).then((seen) => ({ seen, at: Date.now() }));
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await work(u, runId);
+        const done = Date.now();
+        const { seen, at } = await waiting;
+        expect(at - done).toBeLessThan(2_000);
+        expect(seen.runs[0]).toMatchObject({ id: runId });
+      } finally {
+        Object.assign(liveTiming, { checkMs: 25 });
+      }
+    });
+
+    it("batches many changes into one answer, and asks for a reload when there are too many or the cursor is no good", async () => {
+      const u = await user();
+      const b = await book(u, names(CHANGE_LIMIT + 1));
+      const from = (await rowsOf(u, b)).cursor as string;
+      await recordCellChanges(db, b.id, b.column, b.rows.slice(0, CHANGE_LIMIT));
+      const batch = await changes(u, b, from);
+      expect([batch.resync, batch.cells.length]).toEqual([false, CHANGE_LIMIT]);
+      await recordCellChanges(db, b.id, b.column, [b.rows[CHANGE_LIMIT]!]);
+      expect(await changes(u, b, from)).toMatchObject({ resync: true, cells: [] });
+
+      const cursor = decodeCursor(batch.cursor)!;
+      const stale = encodeCursor({ ...cursor, at: Date.now() - CHANGE_RETENTION_MS - 1 });
+      const ahead = encodeCursor({ ...cursor, snapshot: "999999999999:999999999999:" });
+      const forged = Buffer.from(JSON.stringify(["5:1:", Date.now(), ""])).toString("base64url");
+      for (const bad of [stale, ahead, forged, "nonsense"]) expect(await changes(u, b, bad), bad).toMatchObject({ resync: true, cells: [] });
+      // What it hands back carries on.
+      expect(await changes(u, b, (await changes(u, b, "nonsense")).cursor)).toMatchObject({ resync: false });
+
+      await db.update(schema.workbookCellChanges).set({ changedAt: daysAgo(2) }).where(eq(schema.workbookCellChanges.workbookId, b.id));
+      await pruneCellChanges(db);
+      expect(await db.select().from(schema.workbookCellChanges).where(eq(schema.workbookCellChanges.workbookId, b.id))).toEqual([]);
+    }, 60_000);
+
+    it("answers only people who may see the workbook", async () => {
+      const u = await user();
+      const stranger = await user();
+      const b = await book(u, names(1));
+      const own = await book(stranger, names(1));
+      const cursor = (await rowsOf(u, b)).cursor as string;
+      await recordCellChanges(db, b.id, b.column, [b.rows[0]!]);
+      for (const path of ["changes", "events"]) {
+        const other = await call(stranger, "GET", `/${b.id}/${path}?cursor=${cursor}`);
+        expect([other.statusCode, other.json().code]).toEqual([404, "NOT_FOUND"]);
+        const claimed = await app.inject({ method: "GET", url: `/api/v1/workbooks-v2/${b.id}/${path}`, headers: { ...stranger.headers, "x-workspace-id": u.workspaceId } });
+        expect(claimed.statusCode).toBe(403);
+      }
+      // Another workspace's cursor shows nothing of this one.
+      expect((await changes(stranger, own, cursor)).cells).toEqual([]);
+
+      await db.delete(workspaceMemberRoles).where(and(eq(workspaceMemberRoles.workspaceId, u.workspaceId), eq(workspaceMemberRoles.userId, u.userId)));
+      invalidateWorkspaceAccess(u.workspaceId);
+      for (const path of ["changes", "events"]) expect((await call(u, "GET", `/${b.id}/${path}`)).statusCode).toBe(403);
+    });
+
+    it.each(["role", "feature"] as const)("cuts off a held request and an open stream when the %s goes", async (lost) => {
+      Object.assign(liveTiming, { streamMs: 10_000 });
+      try {
+        const u = await user();
+        const b = await book(u, names(1));
+        const cursor = (await rowsOf(u, b)).cursor as string;
+        const from = (await changes(u, b, cursor)).cursor;
+        const polling = call(u, "GET", `/${b.id}/changes?wait=20&cursor=${from}`);
+        const streaming = call(u, "GET", `/${b.id}/events?cursor=${from}`);
+        const answers = Promise.all([polling, streaming]);
+        // Both are open and quiet before the access goes.
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        if (lost === "role") await db.delete(workspaceMemberRoles).where(and(eq(workspaceMemberRoles.workspaceId, u.workspaceId), eq(workspaceMemberRoles.userId, u.userId)));
+        else await db.update(entitlements).set({ value: false }).where(and(eq(entitlements.workspaceId, u.workspaceId), eq(entitlements.key, "feature.workbooks_v2")));
+        await recordCellChanges(db, b.id, b.column, [b.rows[0]!]);
+        const [poll, stream] = await answers;
+        expect([poll.statusCode, poll.json().code]).toEqual([403, "ACCESS_REVOKED"]);
+        const events = streamed(stream.body);
+        expect(events.at(-1)).toMatchObject({ name: "closed", data: { reason: "access" } });
+        expect(events.flatMap((e) => (e.name === "changes" ? e.data.cells : []))).toEqual([]);
+      } finally {
+        Object.assign(liveTiming, { streamMs: 400 });
+      }
+    });
+
+    it("streams changes as events, and carries on from where a reconnecting browser got to", async () => {
+      const u = await user();
+      const b = await book(u, ["Ada"]);
+      const cursor = (await rowsOf(u, b)).cursor as string;
+      const { runId } = await start(u, b);
+      // Open long enough for a slow machine to finish the run while it is.
+      Object.assign(liveTiming, { streamMs: 4_000 });
+      const answer = call(u, "GET", `/${b.id}/events?cursor=${cursor}`).then((res) => res);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      await work(u, runId);
+      const res = await answer;
+      Object.assign(liveTiming, { streamMs: 400 });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["content-type"]).toContain("text/event-stream");
+      expect(res.headers["cache-control"]).toContain("no-store");
+      expect(res.headers["x-content-type-options"]).toBe("nosniff");
+      const events = streamed(res.body);
+      expect(events.at(-1)!.name).toBe("reconnect");
+      const batches = events.filter((e) => e.name === "changes");
+      expect(batches.flatMap((e) => e.data.cells).at(-1)).toMatchObject({ rowId: b.rows[0], cell: { state: "found", value: phoneFor("Ada") } });
+      expect(batches.every((e) => e.id === e.data.cursor)).toBe(true);
+      expect(res.body.toLowerCase()).not.toContain("lusha");
+
+      // Reconnecting with the last id gets what happened since, and nothing before it.
+      await recordCellChanges(db, b.id, b.column, [b.rows[0]!]);
+      const again = await app.inject({ method: "GET", url: `/api/v1/workbooks-v2/${b.id}/events?cursor=${cursor}`, headers: { ...u.headers, "last-event-id": batches.at(-1)!.id! } });
+      const resumed = streamed(again.body).filter((e) => e.name === "changes");
+      expect(resumed[0]!.data.cells).toHaveLength(1);
+      expect(resumed.flatMap((e) => e.data.cells)).toHaveLength(1);
+    });
+
+    it("limits what one person holds open, frees it on disconnect and lets the server close", async () => {
+      Object.assign(liveTiming, { streamMs: 60_000 });
+      const server = await buildApp(config);
+      try {
+        const u = await user();
+        const b = await book(u, names(1));
+        const base = `${await server.listen({ port: 0, host: "127.0.0.1" })}/api/v1/workbooks-v2/${b.id}`;
+        // The stub on globalThis stands in for providers; this reaches the real server.
+        vi.unstubAllGlobals();
+        const get = (path: string, signal?: AbortSignal) => fetch(`${base}/${path}`, { headers: u.headers, signal });
+        const aborts = Array.from({ length: MAX_OPEN_PER_USER }, () => new AbortController());
+        const streams = await Promise.all(aborts.map((a) => get("events", a.signal)));
+        expect(streams.map((s) => s.status)).toEqual(Array(MAX_OPEN_PER_USER).fill(200));
+        const refused = await get("events");
+        expect([refused.status, ((await refused.json()) as { code: string }).code]).toEqual([429, "TOO_MANY_SUBSCRIPTIONS"]);
+        for (const a of aborts) a.abort();
+        await vi.waitFor(async () => expect((await get("changes")).status).toBe(200), { timeout: 5_000 });
+        const from = ((await (await get("changes")).json()) as { data: { cursor: string } }).data.cursor;
+        const held = [get(`changes?wait=25&cursor=${from}`), get(`events?cursor=${from}`).then((r) => r.text())];
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        const closing = Date.now();
+        await server.close();
+        await Promise.all(held);
+        expect(Date.now() - closing).toBeLessThan(5_000);
+      } finally {
+        await server.close();
+        Object.assign(liveTiming, { streamMs: 400 });
+      }
+    }, 30_000);
+
+    it("reads a workbook only through its own workspace", async () => {
+      const u = await user();
+      const stranger = await user();
+      const b = await book(u, names(1));
+      await expect(readChanges(db, stranger.workspaceId, b.id)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    });
+  });
+
+  // ── Notifications (WB2-056) ────────────────────────────────────────────────
+
+  describe("telling the person who started a run", () => {
+    beforeEach(() => {
+      mail.sent.length = 0;
+      mail.answer = "send";
+    });
+    const told = (runId: string) => db.select().from(schema.notifications).where(eq(schema.notifications.sourceEventId, runId));
+    const stateOf = async (runId: string) => (await db.select().from(workbookRuns).where(eq(workbookRuns.id, runId)))[0]!;
+    const finishJob = (u: User, runId: string, deps = engine()) => handleWorkbookV2RunJob(deps, queue, { runId, workspaceId: u.workspaceId });
+    /** A finished run that, as far as stored times say, took `minutes`. */
+    async function finished(minutes: number, rows: Array<RowSpec | string> = ["Ada", "Miss", "Err", { name: "NoDomain" }]) {
+      const u = await user();
+      const b = await book(u, rows);
+      const { runId } = await start(u, b);
+      await processRunChunk(engine({ rowsPerChunk: 1 }), u.workspaceId, runId);
+      await db.update(workbookRuns).set({ startedAt: new Date(Date.now() - minutes * 60_000) }).where(eq(workbookRuns.id, runId));
+      return { u, b, runId };
+    }
+
+    it("notifies in the app with the stored summary and a link, without email for a short run", async () => {
+      const { u, b, runId } = await finished(1);
+      await finishJob(u, runId);
+      const sent = await told(runId);
+      expect(sent).toMatchObject([
+        { workspaceId: u.workspaceId, userId: u.userId, type: NOTIFICATION_TYPE, entityType: "workbook_run", entityId: `${b.id}:${runId}`, title: "Run finished: Runs · Phone", body: "Found 1, not found 1, skipped 1, errors 1. Credits used: 10." },
+      ]);
+      expect(mail.sent).toEqual([]);
+      expect(await stateOf(runId)).toMatchObject({ emailState: "not_needed" });
+      const listed = await app.inject({ method: "GET", url: "/api/v1/notifications", headers: u.headers });
+      expect(listed.body).toContain(`${b.id}:${runId}`);
+      expect(JSON.stringify(sent).toLowerCase()).not.toContain("lusha");
+    });
+
+    it("also emails after more than ten minutes, once, whatever is delivered again", async () => {
+      const { u, b, runId } = await finished(11);
+      await Promise.all([finishJob(u, runId), finishJob(u, runId)]);
+      await finishJob(u, runId);
+      await Promise.all([notifyRunFinished(db, config, u.workspaceId, runId), sweepWorkbookV2Runs(engine(), queue)]);
+      expect(await told(runId)).toHaveLength(1);
+      const mine = mail.sent.filter((m) => m.text.includes(runId));
+      expect(mine).toHaveLength(1);
+      expect(mine[0]).toMatchObject({ to: u.headers["x-stub-user-email"], subject: "Run finished: Runs · Phone" });
+      expect(mine[0]!.text).toContain("Found 1, not found 1, skipped 1, errors 1. Credits used: 10.");
+      expect(mine[0]!.text).toContain(`/app/enrichment/workbooks-v2?workbook=${b.id}&run=${runId}`);
+      expect(`${mine[0]!.text}${mine[0]!.html}`.toLowerCase()).not.toContain("lusha");
+      expect(await stateOf(runId)).toMatchObject({ emailState: "sent", emailAttempts: 1 });
+    });
+
+    it("sends no email at exactly ten minutes or less, and none to someone who chose not to have it", async () => {
+      const short = await finished(9);
+      await finishJob(short.u, short.runId);
+      const quiet = await finished(30);
+      await db.insert(schema.notificationPreferences).values({ workspaceId: quiet.u.workspaceId, userId: quiet.u.userId, type: "*", channel: "in_app" });
+      await finishJob(quiet.u, quiet.runId);
+      expect(mail.sent).toEqual([]);
+      expect(await told(quiet.runId)).toHaveLength(1);
+      expect(await stateOf(quiet.runId)).toMatchObject({ emailState: "not_needed" });
+
+      const wanted = await finished(30);
+      await db.insert(schema.notificationPreferences).values([
+        { workspaceId: wanted.u.workspaceId, userId: wanted.u.userId, type: "*", channel: "in_app" },
+        { workspaceId: wanted.u.workspaceId, userId: wanted.u.userId, type: NOTIFICATION_TYPE, channel: "both" },
+      ]);
+      await finishJob(wanted.u, wanted.runId);
+      expect(mail.sent).toHaveLength(1);
+    });
+
+    it("tries a failed email again, a few times, without repeating the notification", async () => {
+      const { u, runId } = await finished(11);
+      mail.answer = "fail";
+      await finishJob(u, runId);
+      expect(await stateOf(runId)).toMatchObject({ emailState: "retry", emailAttempts: 1 });
+      mail.answer = "send";
+      await notifyUnannouncedRuns(db, config, 10_000);
+      await notifyUnannouncedRuns(db, config, 10_000);
+      expect(mail.sent.filter((m) => m.text.includes(runId))).toHaveLength(1);
+      expect(await told(runId)).toHaveLength(1);
+
+      const down = await finished(11);
+      mail.answer = "fail";
+      await work(down.u, down.runId);
+      for (let i = 0; i < EMAIL_ATTEMPTS + 2; i += 1) await notifyRunFinished(db, config, down.u.workspaceId, down.runId);
+      expect(await stateOf(down.runId)).toMatchObject({ emailState: "failed", emailAttempts: EMAIL_ATTEMPTS });
+    });
+
+    it("records that email isn't set up, and never resends one that may have gone", async () => {
+      const off = await finished(11);
+      mail.answer = "off";
+      await finishJob(off.u, off.runId);
+      expect(await stateOf(off.runId)).toMatchObject({ emailState: "unavailable" });
+
+      const crashed = await finished(11);
+      mail.answer = "send";
+      await work(crashed.u, crashed.runId);
+      // A process that died between claiming the email and recording that it went.
+      await db.update(workbookRuns).set({ notifiedAt: new Date(), emailState: "sending", emailAttempts: 1 }).where(eq(workbookRuns.id, crashed.runId));
+      await notifyUnannouncedRuns(db, config, 10_000);
+      expect(mail.sent.filter((m) => m.text.includes(crashed.runId))).toEqual([]);
+    });
+
+    it("catches up after a restart on runs whose notification never went", async () => {
+      const { u, runId } = await finished(11);
+      await work(u, runId);
+      expect(await told(runId)).toEqual([]);
+      await sweepWorkbookV2Runs(engine(), queue);
+      expect(await told(runId)).toHaveLength(1);
+      expect(mail.sent.filter((m) => m.text.includes(runId))).toHaveLength(1);
+    });
+
+    it("tells of a cancelled run and a failed one as they stand, and of nothing unfinished", async () => {
+      const cancelled = await finished(1);
+      await notifyRunFinished(db, config, cancelled.u.workspaceId, cancelled.runId);
+      expect(await told(cancelled.runId)).toEqual([]);
+      queued.length = 0;
+      await call(cancelled.u, "POST", `/${cancelled.b.id}/runs/${cancelled.runId}/cancel`, {});
+      expect(queued).toMatchObject([{ runId: cancelled.runId }]);
+      expect(await finishJob(cancelled.u, cancelled.runId)).toEqual({ state: "stopped" });
+      expect(await told(cancelled.runId)).toMatchObject([{ title: "Run cancelled: Runs · Phone", body: "Found 1, not found 0, skipped 0, errors 0, not run 3. Credits used: 10." }]);
+
+      // Nothing sets "failed" yet; a run stored that way is reported as such.
+      const failed = await finished(1);
+      await db.update(workbookRuns).set({ status: "failed", pauseReason: "internal detail", finishedAt: new Date() }).where(eq(workbookRuns.id, failed.runId));
+      await finishJob(failed.u, failed.runId);
+      const [message] = await told(failed.runId);
+      expect(message!.title).toBe("Run failed: Runs · Phone");
+      expect(JSON.stringify(message)).not.toContain("internal detail");
+    });
+
+    it("tells nobody who has left, and nothing across workspaces", async () => {
+      const left = await finished(11);
+      const stranger = await user();
+      await work(left.u, left.runId);
+      await notifyRunFinished(db, config, stranger.workspaceId, left.runId);
+      expect(await told(left.runId)).toEqual([]);
+      await db.delete(workspaceMembers).where(and(eq(workspaceMembers.workspaceId, left.u.workspaceId), eq(workspaceMembers.userId, left.u.userId)));
+      await notifyRunFinished(db, config, left.u.workspaceId, left.runId);
+      expect(await told(left.runId)).toEqual([]);
+      expect(mail.sent).toEqual([]);
+    });
+  });
 
   it("suggests a mapping from the workbook's columns", async () => {
     const u = await user();

@@ -631,7 +631,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 rows routes", () => {
     it("returns an empty window for a workbook with no rows", async () => {
       const empty = await book(u);
       const body = (await call(u, "GET", `/${empty.id}/rows`)).json();
-      expect(body).toEqual({ data: [], window: { offset: 0, limit: 200, returned: 0, matched: 0, total: 0, hasMore: false, nextOffset: null } });
+      expect(body).toEqual({ data: [], window: { offset: 0, limit: 200, returned: 0, matched: 0, total: 0, hasMore: false, nextOffset: null }, cursor: expect.any(String) });
     });
 
     it("returns only the requested columns' cells", async () => {
