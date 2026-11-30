@@ -74,7 +74,8 @@ export function webhookUrlProblem(raw: string): string | null {
   }
   if (u.protocol !== "https:") return "Must start with https://";
   if (u.username || u.password) return "Must not contain a username or password";
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  // A trailing dot names the same host ("localhost." is localhost), so it is removed before any check.
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (isIP(host)) return isPrivateAddress(host) ? "Must be a public address, not a private IP" : null;
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || !host.includes(".")) {
     return "Must be a public address, not a local or internal one";
