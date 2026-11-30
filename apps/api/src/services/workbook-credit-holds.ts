@@ -24,8 +24,11 @@ export interface WorkbookCreditHolds {
    * Refuses with CREDIT_LIMIT_REACHED or INSUFFICIENT_CREDITS, holding nothing: the run pauses.
    */
   reserve(input: ReserveInput): Promise<WorkbookHold>;
-  /** Charges one found cell against the hold. Called once for each; a repeat charges nothing. */
-  commit(holdId: string, input: { rowId: number; result: Pick<ColumnResult, "operation" | "status" | "credits"> }): Promise<CellCharge>;
+  /**
+   * Charges one found cell against the hold. Called once for each; a repeat charges nothing. With `tx`, the charge is
+   * part of the caller's transaction, so a cell is never charged without being stored, or stored without being charged.
+   */
+  commit(holdId: string, input: { rowId: number; result: Pick<ColumnResult, "operation" | "status" | "credits"> }, tx?: Db): Promise<CellCharge>;
   /** Releases what is left of a hold: the chunk is done, or the run was paused or cancelled. Safe to repeat. */
   release(holdId: string): Promise<{ released: number }>;
   /** Releases holds past their expiry, except those of runs still in progress. */
@@ -131,13 +134,14 @@ export function createStubWorkbookCreditHolds(db: Db, options: { nodeEnv: string
       });
     },
 
-    async commit(holdId, { rowId, result }) {
+    async commit(holdId, { rowId, result }, tx) {
+      const at = tx ?? db;
       const hold = find(holdId);
       if (hold.settled) throw new WorkbookV2Error("HOLD_RELEASED", 409, "This credit hold was already released");
       const owed = result.status === "found" ? result.credits : 0;
       if (owed > hold.remaining) {
         // Unless this very cell was charged already, the chunk never reserved this much.
-        const referenceId = await findCellCharge(db, hold.workspaceId, hold.runId, rowId);
+        const referenceId = await findCellCharge(at, hold.workspaceId, hold.runId, rowId);
         if (referenceId) return { charged: 0, replayed: true, referenceId };
         throw new WorkbookV2Error("CHARGE_OVER_HOLD", 409, `The charge of ${owed} is more than the ${hold.remaining} credits still held.`);
       }
@@ -145,7 +149,7 @@ export function createStubWorkbookCreditHolds(db: Db, options: { nodeEnv: string
       hold.remaining -= owed;
       try {
         const others = outstanding(hold.workspaceId, hold.userId, hold.holdId);
-        const charge = await chargeWorkbookCell(db, { workspaceId: hold.workspaceId, runId: hold.runId, rowId, result, held: others });
+        const charge = await chargeWorkbookCell(at, { workspaceId: hold.workspaceId, runId: hold.runId, rowId, result, held: others });
         hold.remaining += owed - charge.charged;
         return charge;
       } catch (error) {
@@ -176,4 +180,17 @@ export function createStubWorkbookCreditHolds(db: Db, options: { nodeEnv: string
       return out;
     },
   };
+}
+
+const shared = new WeakMap<Db, WorkbookCreditHolds>();
+
+/**
+ * The reservations runs use, or null where there are none yet: in production, until the shared reservation system
+ * supports workbooks (see above). Runs can't start there.
+ */
+export function workbookCreditHolds(db: Db, nodeEnv: string): WorkbookCreditHolds | null {
+  if (nodeEnv === "production") return null;
+  let holds = shared.get(db);
+  if (!holds) shared.set(db, (holds = createStubWorkbookCreditHolds(db, { nodeEnv })));
+  return holds;
 }

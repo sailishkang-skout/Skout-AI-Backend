@@ -1,13 +1,72 @@
-import { Worker } from "bullmq";
+import { Queue, Worker } from "bullmq";
 import { createDb } from "@skout/db";
 import { createLogger, withSpan } from "@skout/observability";
 import type { Env } from "../config/env.js";
 import { loadEnv } from "../config/env.js";
 import { isRedisAvailable, redisBullMqConnection } from "../lib/redis.js";
 import { runWorkbookRunJob } from "../services/workbook-run.runner.js";
-import { WORKBOOK_RUN_QUEUE, type WorkbookRunJobPayload } from "./workbook-run.queue.js";
+import { workbookCreditHolds } from "../services/workbook-credit-holds.js";
+import { createProviderThrottle } from "../services/workbook-provider-throttle.js";
+import { abandonedRuns, processRunChunk, type EngineDeps, type RunQueue } from "../services/workbook-run-engine.js";
+import { WORKBOOK_RUN_QUEUE, WORKBOOK_V2_RUN_QUEUE, closeWorkbookV2RunQueue, workbookV2RunQueue, type WorkbookRunJobPayload } from "./workbook-run.queue.js";
 
 const log = createLogger("workbook-run.worker");
+
+const SWEEP_QUEUE = "skout-workbook-v2-run-sweep";
+const SWEEP_EVERY_MS = 60_000;
+
+/** One Workbooks V2 job: a chunk of its run, then whatever comes next. */
+export async function handleWorkbookV2RunJob(deps: EngineDeps, queue: RunQueue, job: WorkbookRunJobPayload) {
+  const outcome = await processRunChunk(deps, job.workspaceId, job.runId);
+  if (outcome.state === "more") await queue.enqueue(job);
+  if (outcome.state === "delayed") await queue.enqueue(job, outcome.delayMs);
+  return outcome;
+}
+
+/** Queues again every run nobody is working on, and frees expired holds of runs that stopped. */
+export async function sweepWorkbookV2Runs(deps: Pick<EngineDeps, "db" | "holds">, queue: RunQueue) {
+  const abandoned = await abandonedRuns(deps.db);
+  for (const job of abandoned) await queue.enqueue(job);
+  await deps.holds.releaseExpired();
+  return abandoned.length;
+}
+
+async function startWorkbookV2RunWorker(config: Env, db: ReturnType<typeof createDb>["db"]): Promise<() => Promise<void>> {
+  const holds = workbookCreditHolds(db, config.NODE_ENV);
+  if (!holds) {
+    log.warn("Workbooks V2 run worker not started — the shared credit reservation system doesn't support workbooks yet (WB2-030)");
+    return async () => {};
+  }
+  const connection = redisBullMqConnection(config.REDIS_URL);
+  const queue = workbookV2RunQueue(config);
+  const deps: EngineDeps = { db, config, holds, throttle: await createProviderThrottle(config) };
+  const worker = new Worker<WorkbookRunJobPayload>(
+    WORKBOOK_V2_RUN_QUEUE,
+    async (job) => {
+      await withSpan("workbook-v2-run.worker.process", () => handleWorkbookV2RunJob(deps, queue, job.data));
+    },
+    { connection, concurrency: 2 }
+  );
+  worker.on("failed", (job, err) => log.error("Workbooks V2 run job failed", err, { runId: job?.data?.runId, workspaceId: job?.data?.workspaceId }));
+  const sweepQueue = new Queue(SWEEP_QUEUE, { connection });
+  await sweepQueue.upsertJobScheduler("workbook-v2-run-sweep-all", { every: SWEEP_EVERY_MS }, { name: "sweep", data: {}, opts: { removeOnComplete: 10, removeOnFail: 10 } });
+  const sweeper = new Worker(
+    SWEEP_QUEUE,
+    async () => {
+      const requeued = await withSpan("workbook-v2-run.sweep", () => sweepWorkbookV2Runs(deps, queue));
+      if (requeued) log.info("Workbooks V2 run sweep", { requeued });
+    },
+    { connection, concurrency: 1 }
+  );
+  sweeper.on("failed", (_job, err) => log.error("Workbooks V2 run sweep failed", err));
+  log.info("Workbooks V2 run worker started", { queue: WORKBOOK_V2_RUN_QUEUE });
+  return async () => {
+    await worker.close();
+    await sweeper.close();
+    await sweepQueue.close();
+    await closeWorkbookV2RunQueue();
+  };
+}
 
 export async function startWorkbookRunWorker(config: Env): Promise<() => Promise<void>> {
   if (!config.DATABASE_URL) {
@@ -45,8 +104,10 @@ export async function startWorkbookRunWorker(config: Env): Promise<() => Promise
   });
 
   log.info("Workbook run worker started", { queue: WORKBOOK_RUN_QUEUE });
+  const stopV2 = await startWorkbookV2RunWorker(config, db);
 
   return async () => {
+    await stopV2();
     await worker.close();
     await sql.end();
   };

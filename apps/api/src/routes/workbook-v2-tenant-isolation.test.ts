@@ -174,6 +174,20 @@ const confirmRequest = (workbook: string, importId: string, columnId: string): R
 function notFoundCases(): Case[] {
   const cases: Case[] = [];
   const on = (route: string, name: string, send: Case["send"], own?: number) => cases.push({ route, name, send, own });
+  on("POST /workbooks-v2/:id/runs/preview", "preview a run of their column", (_, t) => ({ method: "POST", path: `/${t.workbook}/runs/preview`, body: { columnId: t.enrichment } }));
+  on("POST /workbooks-v2/:id/runs/preview", "preview their column through my workbook", (m, t) => ({ method: "POST", path: `/${m.workbook}/runs/preview`, body: { columnId: t.enrichment } }));
+  on("GET /workbooks-v2/:id/runs", "list their runs", (_, t) => ({ method: "GET", path: `/${t.workbook}/runs` }));
+  on("HEAD /workbooks-v2/:id/runs", "list their runs", (_, t) => ({ method: "HEAD", path: `/${t.workbook}/runs` }));
+  on("GET /workbooks-v2/:id/runs/:runId", "read their run", (_, t) => ({ method: "GET", path: `/${t.workbook}/runs/${t.run}` }));
+  on("GET /workbooks-v2/:id/runs/:runId", "read their run through my workbook", (m, t) => ({ method: "GET", path: `/${m.workbook}/runs/${t.run}` }));
+  on("HEAD /workbooks-v2/:id/runs/:runId", "read their run", (_, t) => ({ method: "HEAD", path: `/${t.workbook}/runs/${t.run}` }));
+  for (const action of ["pause", "resume", "cancel"]) {
+    // The owner's run here has finished, so there is nothing to pause, resume or cancel (409).
+    on(`POST /workbooks-v2/:id/runs/:runId/${action}`, `${action} their run`, (_, t) => ({ method: "POST", path: `/${t.workbook}/runs/${t.run}/${action}`, body: {} }), 409);
+    on(`POST /workbooks-v2/:id/runs/:runId/${action}`, `${action} their run through my workbook`, (m, t) => ({ method: "POST", path: `/${m.workbook}/runs/${t.run}/${action}`, body: {} }), 409);
+  }
+  on("GET /workbooks-v2/:id/columns/input-suggestions", "see their column names", (_, t) => ({ method: "GET", path: `/${t.workbook}/columns/input-suggestions?operation=find_email` }));
+  on("HEAD /workbooks-v2/:id/columns/input-suggestions", "see their column names", (_, t) => ({ method: "HEAD", path: `/${t.workbook}/columns/input-suggestions?operation=find_email` }));
   const [GET, PATCH, DEL] = ["GET /workbooks-v2/:id", "PATCH /workbooks-v2/:id", "DELETE /workbooks-v2/:id"];
   on("PUT /workbooks-v2/credit-limits/members/:userId", "limit their member", (_, t) => ({ method: "PUT", path: `/credit-limits/members/${t.user}`, body: { monthlyLimit: 0 } }));
 
@@ -321,18 +335,19 @@ function notFoundCases(): Case[] {
   on(prospectRoute, "add their prospect to their workbook", (_, t) => addRequest(t.workbook, { type: "search" }, { prospectIds: [t.prospect] }));
   on(prospectRoute, "add my prospect to their workbook", (m, t) => addRequest(t.workbook, { type: "search" }, { prospectIds: [m.prospect] }));
 
-  // Runs and CRM pushes: there is no engine yet, so an owner's valid request answers 501.
+  // An owner's valid request: an enrichment run asks for a preview first (422); a CRM push has no engine yet (501).
   for (const [route, path, column] of [
     ["POST /workbooks-v2/:id/runs", "runs", "enrichment"],
     ["POST /workbooks-v2/:id/crm-push", "crm-push", "crm"],
   ] as const) {
     const run = (workbook: string, body: Record<string, unknown>): Req => ({ method: "POST", path: `/${workbook}/${path}`, body });
-    on(route, "start on their column", (_, t) => run(t.workbook, { columnId: t[column] }), 501);
-    on(route, "start on their selected rows", (_, t) => run(t.workbook, { columnId: t[column], scope: "selected", rowIds: [t.row1] }), 501);
-    on(route, "start in their workbook on my column", (m, t) => run(t.workbook, { columnId: m[column] }), 501);
-    on(route, "start on their column through my workbook", (m, t) => run(m.workbook, { columnId: t[column] }), 501);
-    on(route, "start on my column with their rows", (m, t) => run(m.workbook, { columnId: m[column], scope: "selected", rowIds: [t.row1, t.row2] }), 501);
-    on(route, "slip their row in among mine", (m, t) => run(m.workbook, { columnId: m[column], scope: "selected", rowIds: [m.row1, t.row2] }), 501);
+    const own = path === "runs" ? 422 : 501;
+    on(route, "start on their column", (_, t) => run(t.workbook, { columnId: t[column] }), own);
+    on(route, "start on their selected rows", (_, t) => run(t.workbook, { columnId: t[column], scope: "selected", rowIds: [t.row1] }), own);
+    on(route, "start in their workbook on my column", (m, t) => run(t.workbook, { columnId: m[column] }), own);
+    on(route, "start on their column through my workbook", (m, t) => run(m.workbook, { columnId: t[column] }), own);
+    on(route, "start on my column with their rows", (m, t) => run(m.workbook, { columnId: m[column], scope: "selected", rowIds: [t.row1, t.row2] }), own);
+    on(route, "slip their row in among mine", (m, t) => run(m.workbook, { columnId: m[column], scope: "selected", rowIds: [m.row1, t.row2] }), own);
   }
 
   // Fastify answers HEAD for every GET, through the same handler.
@@ -408,6 +423,7 @@ function referenceCases(): Array<Case & { status: number; code: string }> {
 
 /** Naming a workspace in a request is never honoured: the field is refused outright. */
 const workspaceClaims: Case[] = [
+  { route: "POST /workbooks-v2/:id/runs/preview", name: "preview as their workspace", send: (m, t) => ({ method: "POST", path: `/${m.workbook}/runs/preview`, body: { columnId: m.enrichment, workspaceId: t.workspace } }) },
   { route: "PUT /workbooks-v2/credit-limits/workspace", name: "limit their workspace", send: (_, t) => ({ method: "PUT", path: "/credit-limits/workspace", body: { monthlyLimit: 0, workspaceId: t.workspace } }) },
   { route: "POST /workbooks-v2", name: "create in their workspace", send: (_, t) => ({ method: "POST", path: "", body: { name: "planted", workspaceId: t.workspace } }) },
   { route: "PATCH /workbooks-v2/:id", name: "move my workbook to their workspace", send: (m, t) => ({ method: "PATCH", path: `/${m.workbook}`, body: { name: "x", workspaceId: t.workspace } }) },

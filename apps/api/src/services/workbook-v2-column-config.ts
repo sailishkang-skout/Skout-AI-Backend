@@ -93,9 +93,12 @@ const conditionRule = z.union([
   rule(z.enum(["gt", "gte", "lt", "lte"]), { value: z.union([z.number().finite(), z.string().regex(isoDate, "an ISO date")]) }),
   rule(z.enum(["in", "not_in"]), { value: z.array(scalar).min(1).max(100) }),
 ]);
-/** "Only run if" (PRD WF-7), built from a picker. */
-const condition = z.object({ match: z.enum(["all", "any"]).default("all"), rules: z.array(conditionRule).min(1).max(10) }).strict();
-type Condition = z.infer<typeof condition>;
+const match = z.enum(["all", "any"]).default("all");
+/** A bracketed group inside a condition: "all" is AND, "any" is OR. Groups do not nest further. */
+const conditionGroup = z.object({ match, rules: z.array(conditionRule).min(1).max(10) }).strict();
+/** "Only run if" (PRD WF-7), built from a picker: rules and groups of rules, all or any of which must hold. */
+const condition = z.object({ match, rules: z.array(z.union([conditionRule, conditionGroup])).min(1).max(10) }).strict();
+export type Condition = z.infer<typeof condition>;
 
 const unique = (values: readonly unknown[]) => new Set(values).size === values.length;
 
@@ -390,12 +393,11 @@ const actionConfigs = {
 // ── Parsing ───────────────────────────────────────────────────────────────────
 
 function conditionReferences(value: Condition | undefined, path: string): ColumnReference[] {
-  return (value?.rules ?? []).map((r, i) => ({
-    path: `${path}.rules.${i}`,
-    columnId: r.columnId,
-    field: r.field,
-    rule: { op: r.op, value: "value" in r ? r.value : undefined },
-  }));
+  return (value?.rules ?? []).flatMap((r, i): ColumnReference[] =>
+    "rules" in r
+      ? conditionReferences(r as Condition, `${path}.rules.${i}`)
+      : [{ path: `${path}.rules.${i}`, columnId: r.columnId, field: r.field, rule: { op: r.op, value: "value" in r ? r.value : undefined } }]
+  );
 }
 
 const containsNul = (value: unknown): boolean =>

@@ -3,6 +3,7 @@ import { schema, type Db } from "@skout/db";
 import { WorkbookV2Error, findLiveWorkbook, getWorkspaceRowLimit, lockLiveWorkbook, type WorkbookActor } from "./workbook-v2.service.js";
 import { inputDataType, normalizeInputValue, type NormalizedCell } from "./workbook-cell-values.js";
 import { publicCellProvenance } from "./workbook-cell-provenance.js";
+import { cellReason } from "./workbook-inputs.js";
 import { recordWorkbookActivity } from "./workbook-activity-log.js";
 import { queryRowIds, type RowQuery } from "./workbook-rows.query.js";
 import { markRowSuppression } from "./workbook-suppression.service.js";
@@ -38,6 +39,8 @@ export interface CellDto {
   foundVia: string | null;
   verification: string | null;
   errorCode: string | null;
+  /** Why a cell did not run, in words, e.g. "Needs: company domain". */
+  reason?: string;
   updatedAt: string;
 }
 
@@ -112,6 +115,7 @@ async function loadRows(db: Db, workbookId: string, ids: number[], columnIds?: s
       confidence: c.confidence,
       creditsCharged: c.creditsCharged,
       ...publicCellProvenance(c),
+      ...cellReason(c.errorCode),
       updatedAt: c.updatedAt.toISOString(),
     };
   }
