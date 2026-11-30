@@ -470,6 +470,28 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       await expectChargedOnce(u, b);
     });
 
+    it("without a queue, refuses to resume a paused run, and answers other states as they are", async () => {
+      const u = await user();
+      const b = await book(u, names(2));
+      const { runId } = await start(u, b);
+      const resume = () => call(u, "POST", `/${b.id}/runs/${runId}/resume`, {});
+      useWorkbookV2RunQueue({ ...queue, ready: async () => false });
+      try {
+        // Queued already: nothing to do.
+        expect((await resume()).statusCode).toBe(200);
+        await call(u, "POST", `/${b.id}/runs/${runId}/pause`, {});
+        expect((await resume()).json().code).toBe("RUNS_UNAVAILABLE");
+        expect((await runOf(u, b, runId)).status).toBe("paused");
+        // Cancelling needs no queue.
+        expect((await call(u, "POST", `/${b.id}/runs/${runId}/cancel`, {})).statusCode).toBe(200);
+        expect((await resume()).json().code).toBe("RUN_STATE_CONFLICT");
+        const seen = await preview(u, b);
+        expect((await call(u, "POST", `/${b.id}/runs`, { columnId: b.column, previewToken: seen.previewToken })).json().code).toBe("RUNS_UNAVAILABLE");
+      } finally {
+        useWorkbookV2RunQueue(queue);
+      }
+    });
+
     it("keeps finished cells on cancel, releases the rest and charges nothing more", async () => {
       const u = await user();
       const b = await book(u, names(6));

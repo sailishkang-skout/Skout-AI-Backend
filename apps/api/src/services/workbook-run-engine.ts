@@ -216,9 +216,9 @@ export type RunAction = "pause" | "resume" | "cancel";
 
 /** Pause, resume or cancel. Finished cells are always kept. */
 export async function controlRun(db: Db, deps: { queue: RunQueue; holds: WorkbookCreditHolds | null }, actor: WorkbookActor, workbookId: string, runId: string, action: RunAction): Promise<RunDto> {
-  // What isn't there is not found, whatever else is true.
-  await getRun(db, actor.workspaceId, workbookId, runId);
-  if (action === "resume" && (!deps.holds || !(await deps.queue.ready()))) throw unavailable();
+  // What isn't there is not found, and a run in the wrong state is a conflict, whether or not runs are available.
+  const { status } = await getRun(db, actor.workspaceId, workbookId, runId);
+  if (action === "resume" && status === "paused" && (!deps.holds || !(await deps.queue.ready()))) throw unavailable();
   await db.transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
     const [run] = await tx
