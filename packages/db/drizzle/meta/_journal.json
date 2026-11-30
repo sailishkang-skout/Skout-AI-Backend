@@ -1254,6 +1254,62 @@
       "when": 1798388800000,
       "tag": "0096_add_scim_api_token",
       "breakpoints": true
+    },
+    {
+      "idx": 179,
+      "version": "7",
+      "when": 1798390000000,
+      "tag": "0170_workbook_v2_workbooks",
+      "breakpoints": true
+    },
+    {
+      "idx": 180,
+      "version": "7",
+      "when": 1798390100000,
+      "tag": "0171_workbook_v2_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 181,
+      "version": "7",
+      "when": 1798390200000,
+      "tag": "0172_workbook_v2_rows",
+      "breakpoints": true
+    },
+    {
+      "idx": 182,
+      "version": "7",
+      "when": 1798390300000,
+      "tag": "0173_workbook_v2_cells",
+      "breakpoints": true
+    },
+    {
+      "idx": 183,
+      "version": "7",
+      "when": 1798390400000,
+      "tag": "0174_workbook_v2_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 184,
+      "version": "7",
+      "when": 1798390500000,
+      "tag": "0175_workbook_v2_imports",
+      "breakpoints": true
+    },
+    {
+      "idx": 185,
+      "version": "7",
+      "when": 1798390600000,
+      "tag": "0176_workbook_v2_views",
+      "breakpoints": true
+    },
+    {
+      "idx": 186,
+      "version": "7",
+      "when": 1798390700000,
+      "tag": "0177_workbook_v2_webhooks",
+      "breakpoints": true
     }
   ]
 }
