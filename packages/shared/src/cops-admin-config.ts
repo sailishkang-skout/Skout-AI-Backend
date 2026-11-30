@@ -51,6 +51,16 @@ export const API_PRICE_OPERATIONS = [
 ] as const;
 export type ApiPriceOperation = (typeof API_PRICE_OPERATIONS)[number];
 
+/**
+ * Operations only workbooks bill (WB2-031). Kept apart from the public API's list, so what the public API reports does
+ * not change; both are priced by the same resolver.
+ */
+export const WORKBOOK_ONLY_PRICE_OPERATIONS = ["people.linkedin_profile", "companies.domain_from_name"] as const;
+
+/** Every operation the shared price config holds a price for. */
+export const PRICE_OPERATIONS = [...API_PRICE_OPERATIONS, ...WORKBOOK_ONLY_PRICE_OPERATIONS] as const;
+export type PriceOperation = (typeof PRICE_OPERATIONS)[number];
+
 /** A price in whole credits (the ledger stores integers). */
 export const apiPriceValueSchema = z.number().int().min(0).max(100_000);
 
@@ -177,7 +187,13 @@ export const COPS_CONFIG_SCHEMAS = {
   sla_policy: slaPolicySchema,
   next_action_catalog: nextActionCatalogSchema,
   /** Key "default": operations not listed keep the code default. */
-  api_price: z.object({ prices: z.record(z.enum(API_PRICE_OPERATIONS), apiPriceValueSchema) }).strict(),
+  api_price: z
+    .object({
+      prices: z.record(z.enum(PRICE_OPERATIONS), apiPriceValueSchema),
+      /** What a value found with the customer's own provider key costs; left out: 75% of the price, rounded up. */
+      own_key_prices: z.record(z.enum(PRICE_OPERATIONS), apiPriceValueSchema).optional(),
+    })
+    .strict(),
 } as const satisfies Record<CopsConfigKind, z.ZodTypeAny>;
 
 /**

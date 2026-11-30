@@ -55,6 +55,7 @@ import { importAdapterRoutes } from "./import-adapter.routes.js";
 import { workbookRoutes } from "./workbook.routes.js";
 import { workbookV2Routes } from "./workbook-v2.routes.js";
 import { workbookV2RowRoutes } from "./workbook-v2-rows.routes.js";
+import { workbookV2CreditLimitRoutes } from "./workbook-v2-credit-limits.routes.js";
 import { workbookV2ColumnRoutes } from "./workbook-v2-columns.routes.js";
 import { workbookV2RunRoutes } from "./workbook-v2-runs.routes.js";
 import { workbookV2ActivityRoutes } from "./workbook-v2-activity.routes.js";
@@ -200,6 +201,7 @@ export async function registerRoutes(app: FastifyInstance) {
     await v1.register(workbookColumnRoutes);
     await v1.register(workbookV2Routes);
     await v1.register(workbookV2RowRoutes);
+    await v1.register(workbookV2CreditLimitRoutes);
     await v1.register(workbookV2ColumnRoutes);
     await v1.register(workbookV2RunRoutes);
     await v1.register(workbookV2ActivityRoutes);
