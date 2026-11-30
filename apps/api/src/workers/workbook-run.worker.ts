@@ -38,7 +38,7 @@ export async function handleWorkbookV2RunJob(deps: EngineDeps, queue: RunQueue, 
 export async function sweepWorkbookV2Runs(deps: Pick<EngineDeps, "db" | "holds" | "config">, queue: RunQueue) {
   const abandoned = await abandonedRuns(deps.db);
   for (const job of abandoned) await queue.enqueue(job);
-  await deps.holds.releaseExpired();
+  await deps.holds?.releaseExpired();
   await notifyUnannouncedRuns(deps.db, deps.config);
   await pruneCellChanges(deps.db);
   return abandoned.length;
@@ -47,8 +47,7 @@ export async function sweepWorkbookV2Runs(deps: Pick<EngineDeps, "db" | "holds" 
 async function startWorkbookV2RunWorker(config: Env, db: ReturnType<typeof createDb>["db"]): Promise<() => Promise<void>> {
   const holds = workbookCreditHolds(db, config.NODE_ENV);
   if (!holds) {
-    log.warn("Workbooks V2 run worker not started — the shared credit reservation system doesn't support workbooks yet (WB2-030)");
-    return async () => {};
+    log.warn("Workbooks V2 enrichment runs are paused — the shared credit reservation system doesn't support workbooks yet (WB2-030); AI and action runs work");
   }
   const connection = redisBullMqConnection(config.REDIS_URL);
   const queue = workbookV2RunQueue(config);

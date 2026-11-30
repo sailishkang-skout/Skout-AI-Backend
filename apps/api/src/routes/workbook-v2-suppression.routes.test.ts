@@ -481,7 +481,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 suppression", () => {
         const res = await call(u, "POST", `/${b.id}/runs`, body);
         expect([res.statusCode, res.json().code], body.scope).toEqual([422, "PREVIEW_REQUIRED"]);
       }
-      expect((await call(u, "POST", `/${b.id}/crm-push`, { columnId: b.col.push_to_crm })).statusCode).toBe(501);
+      expect((await call(u, "POST", `/${b.id}/crm-push`, { columnId: b.col.push_to_crm })).json().code).toBe("PREVIEW_REQUIRED");
       expect([await spent(u, b), await db.select().from(workbookCells).where(eq(workbookCells.workbookId, b.id))]).toEqual(before);
     });
 

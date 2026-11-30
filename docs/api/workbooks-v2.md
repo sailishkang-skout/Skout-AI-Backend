@@ -163,7 +163,7 @@ Unknown keys are refused, so settings of one type never pass as another's.
 
 **`ai`** (no operation): `{ prompt (1–8000), output, webResearch = false, template?, condition? }`. `output` is `{ type: "text" | "number" | "yes_no" }`, `{ type: "category", options: [2–50] }` or `{ type: "fields", fields: [{ name, type: "text"|"number"|"yes_no", description? }] }`. `template`: `first_line`, `icp_fit`, `summarise_company`, `classify_industry`, `tech_stack` (a label; the prompt is what is stored).
 
-**`formula`** (no operation): `{ fn, … }`. Text in a formula is data; nothing is evaluated as code.
+**`formula`** (no operation): `{ fn, … }`. Text in a formula is data; nothing is evaluated as code. Results are stored for every row; see [formulas](workbooks-v2-columns-run.md#formulas).
 
 | `fn` | Settings |
 |---|---|
@@ -183,8 +183,8 @@ Unknown keys are refused, so settings of one type never pass as another's.
 
 | `operation` | Settings |
 |---|---|
-| `add_to_sequence` | `sequenceId` (this workspace's), `emailColumn` |
-| `add_to_list` | `listId` (this workspace's) |
+| `add_to_sequence` | `sequenceId` (this workspace's), `emailColumn`, `inputs?` |
+| `add_to_list` | `listId` (this workspace's), `inputs?` (`email`, `linkedinUrl`, `fullName` or `firstName`+`lastName`, `companyName`, `companyDomain`) |
 | `push_to_crm` | `provider`: `hubspot`\|`salesforce`\|`pipedrive` (connected), `object`: `contact`\|`company`, `mapping: [{ crmField, columnId, field? }]` |
 | `send_to_webhook` | `url` (public HTTPS, no credentials), `columns: [reference]` |
 
@@ -194,7 +194,7 @@ Whatever runs these later must still enforce what saving cannot: webhook address
 
 Previewing, starting and controlling enrichment runs: [`workbooks-v2-runs.md`](workbooks-v2-runs.md). All of it needs `enrichment.run`; reading runs needs `enrichment:read`.
 
-`POST /:id/crm-push` (`{ columnId, scope = "all", rowIds? }`, `columnId` a `push_to_crm` action column) and starting an AI or action column **have no engine yet**: a permitted, valid request answers `501 NOT_IMPLEMENTED` and nothing is written, sent or charged. Other answers: `403` without the permission (checked before anything else), `404` for a workbook or column outside the workspace or a selected row that is not in the workbook, `422 VALIDATION_FAILED`, `422 COLUMN_NOT_RUNNABLE` (input and formula columns are not run; `crm-push` on another column).
+`POST /:id/crm-push` starts a Push to CRM column's run, and AI and action columns run like enrichment ones: see [`workbooks-v2-columns-run.md`](workbooks-v2-columns-run.md). Sending to a webhook still answers `501 NOT_IMPLEMENTED`. Other answers: `403` without the permission (checked before anything else), `404` for a workbook or column outside the workspace or a selected row that is not in the workbook, `422 VALIDATION_FAILED`, `422 COLUMN_NOT_RUNNABLE` (input and formula columns are not run; `crm-push` on another column).
 
 ### For whoever adds another column type to the engine
 - Keep `enrichment.run` and the checks in `findRunTarget` in front of it. `workbook-v2-permissions.routes.test.ts` fails until each new V2 route is classified.
@@ -368,7 +368,7 @@ is one request.
   `details.columns[]` of `{ columnId, dataType, values, invalid, looksLike }`.
 - A value a cell cannot hold (over 10,000 characters, or containing NUL) is not stored; the cell keeps what it had.
 - Past the row limit nothing is pasted (`422 ROW_LIMIT_EXCEEDED`).
-- The paste is one transaction. It starts no enrichment, AI, formula or action work.
+- The paste is one transaction. It starts no enrichment, AI or action work; formula columns are worked out again, free.
 - Rows are not deduplicated (only imports are).
 
 The answer:
@@ -642,7 +642,7 @@ Calendar and mailbox app would disconnect those too.
 ## Inbound webhook
 
 An outside system adds rows to one workbook by posting JSON to that workbook's webhook (WB2-026, PRD ROW-7 and SEC-5).
-Receiving rows only adds them: no enrichment, formula, AI or action column runs, and nothing is charged (D6).
+Receiving rows only adds them: no enrichment, AI or action column runs, and nothing is charged (D6). Formula columns are worked out for them, free.
 
 ### Managing it
 

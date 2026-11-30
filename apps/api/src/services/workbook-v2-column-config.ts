@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { OWN_KEY_DATA_PROVIDERS, WORKBOOK_PROVIDERS_BY_OPERATION } from "@skout/shared";
+import { FORMULA_ERRORS, OWN_KEY_DATA_PROVIDERS, WORKBOOK_PROVIDERS_BY_OPERATION, compilePattern } from "@skout/shared";
 import { schema } from "@skout/db";
 import { webhookUrlProblem } from "./webhook-url-guard.js";
 import { INPUT_DATA_TYPES, inputDataType, type InputDataType } from "./workbook-cell-values.js";
@@ -286,20 +286,6 @@ const formulaConfig = z.discriminatedUnion("fn", [
   formula("regex_extract", { source: ref, pattern: z.string().min(1).max(200), ignoreCase: z.boolean().default(false), group: z.number().int().min(0).max(20).default(0) }),
 ]);
 
-/** Capture groups in a pattern that already compiles, counted from its text so the pattern is never run. */
-export function captureGroups(pattern: string): number {
-  let groups = 0;
-  let inClass = false;
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i];
-    if (c === "\\") i++;
-    else if (inClass) inClass = c !== "]";
-    else if (c === "[") inClass = true;
-    else if (c === "(" && (pattern[i + 1] !== "?" || (pattern[i + 2] === "<" && pattern[i + 3] !== "=" && pattern[i + 3] !== "!"))) groups++;
-  }
-  return groups;
-}
-
 function formulaReferences(config: z.infer<typeof formulaConfig>): { references: ColumnReference[]; problems: ConfigProblem[] } {
   const references: ColumnReference[] = [];
   const problems: ConfigProblem[] = [];
@@ -323,12 +309,13 @@ function formulaReferences(config: z.infer<typeof formulaConfig>): { references:
       break;
     case "regex_extract": {
       add("source", config.source, textual);
-      try {
-        new RegExp(config.pattern, config.ignoreCase ? "i" : "");
-        const groups = captureGroups(config.pattern);
-        if (config.group > groups) problems.push({ path: "group", message: `The pattern has ${groups} capture group${groups === 1 ? "" : "s"}` });
-      } catch {
-        problems.push({ path: "pattern", message: "Not a valid regular expression" });
+      // Compiled by the formula engine's own matcher, which runs it later; the JavaScript engine never sees it.
+      const compiled = compilePattern(config.pattern, config.ignoreCase);
+      if (!compiled.ok) {
+        problems.push({ path: "pattern", message: compiled.error === "pattern_too_complex" ? FORMULA_ERRORS.pattern_too_complex : "Not a pattern formulas support: no backreferences, lookarounds or other extensions" });
+      } else if (config.group > compiled.pattern.groups) {
+        const groups = compiled.pattern.groups;
+        problems.push({ path: "group", message: `The pattern has ${groups} capture group${groups === 1 ? "" : "s"}` });
       }
       break;
     }
@@ -356,9 +343,14 @@ function formulaReferences(config: z.infer<typeof formulaConfig>): { references:
 // ── Action / export ───────────────────────────────────────────────────────────
 
 const actionShared = { condition: condition.optional() };
+/** Which columns say who a row's person is. Without them, columns are recognised by name and type (WB2-062, WB2-063). */
+const identityInputs = z
+  .object({ ...nameRoles, email: ref.optional(), linkedinUrl: ref.optional(), companyName: ref.optional(), companyDomain: ref.optional() })
+  .strict()
+  .optional();
 const actionConfigs = {
-  add_to_sequence: z.object({ sequenceId: uuid, emailColumn: ref, ...actionShared }).strict(),
-  add_to_list: z.object({ listId: uuid, ...actionShared }).strict(),
+  add_to_sequence: z.object({ sequenceId: uuid, emailColumn: ref, inputs: identityInputs, ...actionShared }).strict(),
+  add_to_list: z.object({ listId: uuid, inputs: identityInputs, ...actionShared }).strict(),
   push_to_crm: z
     .object({
       provider: z.enum(CRM_PROVIDERS),
@@ -485,11 +477,13 @@ export function parseColumnConfig(type: ColumnType, operation: string | null | u
       listId?: string;
       provider?: string;
       emailColumn?: Ref;
+      inputs?: Inputs;
       mapping?: Array<Ref & { crmField: string }>;
       columns?: Ref[];
     };
     const references: ColumnReference[] = [
       ...(data.emailColumn ? [{ path: "emailColumn", ...data.emailColumn, accepts: ROLE_ACCEPTS.email }] : []),
+      ...Object.entries(data.inputs ?? {}).flatMap(([role, r2]) => (r2 ? [{ path: `inputs.${role}`, columnId: r2.columnId, field: r2.field, accepts: ROLE_ACCEPTS[role] }] : [])),
       ...(data.mapping ?? []).map((m, i) => ({ path: `mapping.${i}`, columnId: m.columnId, field: m.field })),
       ...(data.columns ?? []).map((c, i) => ({ path: `columns.${i}`, ...c })),
       ...conditionReferences(data.condition, "condition"),

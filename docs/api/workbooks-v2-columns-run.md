@@ -1,0 +1,87 @@
+# Workbooks V2: AI columns, formulas and actions
+
+WB2-060 to WB2-064. Runs work as described in [`workbooks-v2-runs.md`](workbooks-v2-runs.md) (preview, start with its token, pause, resume, cancel, waiting on other columns, live updates, notifications). Everything runs only when a person starts it; adding rows starts nothing. AI and action columns reserve and charge **no Data Credits**, so unlike enrichment runs they also work where the credit reservation system doesn't support workbooks yet.
+
+## Routes added or changed
+
+Under `/api/v1/workbooks-v2`.
+
+| Method and path | Needs | Answer |
+|---|---|---|
+| `GET /:id/ai-templates` | `enrichment:read` | the five templates, with the workbook's columns filled into their slots |
+| `POST /:id/ai-test` `{ columnId \| config, rowIds? }` | `enrichment.run` | answers for up to 3 rows; 20 calls a minute |
+| `GET /:id/crm-targets/:provider/:object` | `enrichment.run` | writable CRM fields and the required ones |
+| `POST /:id/runs/preview`, `POST /:id/runs` | `enrichment.run` | now for AI and action columns too |
+| `POST /:id/crm-push` | `enrichment.run` | the same as `POST /:id/runs`, for a Push to CRM column (was `501`) |
+
+Preview adds `aiActions: { expected, available, premium: { expected, available } }` and, for actions, `actionTarget`. Run adds `aiActionsUsed`. Start errors added: `422 ACTION_UNAVAILABLE`, `CRM_CONNECTION_REQUIRED`, `CRM_PROVIDER_UNAVAILABLE`, `INVALID_CRM_MAPPING`, `AI_ALLOWANCE_REQUIRED`; `503 AI_UNAVAILABLE`. Sending to a webhook is still `501`.
+
+## AI columns
+
+- Settings: `{ prompt, output, webResearch, template?, condition? }`. The prompt refers to columns by `{{<columnId>}}` or `{{<columnId>.<field>}}`, inserted by a column picker; templates arrive with them filled in.
+- A row needs a value in every referenced column (`needs_input`), must meet the condition and must not be suppressed.
+- Values go to the model inside `<value>` tags, with the instruction to treat them (and web content) as data. This lowers, and does not remove, the risk that text in a cell steers the answer.
+- The answer must match `output`: non-empty text up to 10,000 characters; a finite number; yes or no; one of the options; or every named field with its type. A fields answer is stored as one object in the column's cell, read elsewhere with `field`.
+- Anything else is a cell error (`ai_invalid_output`); a request that fails is retried twice if it is a timeout, 429 or 5xx, then `ai_failed`. A refusal of Skout's access (401, 402, 403) pauses the run.
+- Model: OpenRouter, `AI_MODEL` (default `openai/gpt-4o-mini`).
+- **Web research** adds OpenRouter's web search (`plugins: [{ id: "web", max_results: 5 }]`). The cell says `verification: "web_research"` with `details.sources`; other answers say `model_only`. The row's values in the prompt reach the search provider, and each search costs extra at OpenRouter.
+
+### Allowance
+
+- One **AI action** per row answered, from `limits.ai_actions_monthly`. A researched answer also uses one **premium AI action** from `limits.premium_ai_actions_monthly`, which is **0 unless set for the workspace**, so research is off until then. CustomerOps sets it like other entitlements.
+- Counted once per row when it is first asked, however often it is retried, and **given back** unless a valid answer is stored: failure, invalid answer, cancel, suppression or deleted row. An answer equal to the cell's current value on a confirmed re-run is charged.
+- A run pauses with the reason when the month's allowance runs out.
+- Not given back: rows in flight when their column is deleted (at most 5).
+
+### Test on 3 rows
+
+The first three rows (workbook order, among the first 2,000) that have their inputs, meet the condition and are not suppressed. It writes no cell, creates no run, starts nothing downstream, and uses allowance only for valid answers. Each request must answer within 25 s.
+
+## Formulas
+
+`packages/shared/src/workbook-formula.ts`, copied unchanged into the frontend; both run `workbook-formula.vectors.json`, which carries the file's hash.
+
+- Functions: `extract_domain`, `split_name`, `join`, `change_case`, `trim_clean`, `find_replace`, `if_then_else`, `number_format`, `date_part` (weekday 1 = Monday), `first_non_empty`, `regex_extract`. Settings are data; nothing is evaluated as code.
+- Limits: 10,000 characters a value; pattern 200 characters, counts to 100, 2,000 compiled instructions, 1,000,000 matcher steps a cell. **The time limit is a step budget**, so the browser and server stop at the same point.
+- Patterns run on the engine's own matcher, linear in pattern × text. **Not supported: backreferences, lookarounds, flags other than ignore-case, `\p{…}`.** Saving such a pattern is now refused. Capture groups inside a repeated group can differ from JavaScript's.
+- Errors are cells in `error` state with `formula_<code>` and a `reason`.
+- The server stores results for every row, in the transaction that changes an input: rows added, edited, pasted or imported, run results, column changes, erasure. Adding or changing a formula column works through all rows in that request (100,000 rows with two formulas: 4.7 s on a 2-CPU database).
+- A run of a column that reads a formula waits for the runs of whatever the formula reads.
+- **Old `derived` columns:** `derivedTemplateToJoin` converts a template to a join. A join skips an empty column; the old column failed the row. Archived workbooks are untouched; converting them (MIG-1 to MIG-3) is not part of this.
+
+## Actions
+
+One row at a time. Each row ends as done (`found`, with a value saying what happened), `skipped` or `needs_input` with a reason, or `error`. In run counts, `found` means done. A re-run needs no confirmation and does not undo a done cell; a later skip or error leaves it. Each thing done writes an audit entry (`workbook.action.*`). An unexpected failure on one row is retried, then recorded on that row; the others carry on.
+
+### Add to sequence
+
+Settings `{ sequenceId, emailColumn, condition? }`. Needs `sequences:send` too. The sequence must be active and have steps (otherwise the start is refused or the run pauses).
+
+| Row | Result |
+|---|---|
+| no email / not an address | `needs_email` / `invalid_email` |
+| ever enrolled in this sequence, under any record of the address | `already_enrolled` |
+| suppressed, opted out or marked do-not-contact | `suppressed` |
+| address hard-bounced, or failing the send-eligibility check | `hard_bounce`, `ineligible` |
+| **no email consent on record** | `no_consent`: the contact gate (`canContact`, outreach), as for other sends |
+| the workspace's subscription bill is unpaid | the run pauses |
+| Skout holds the linked person under another address and none fits | `email_mismatch` |
+| otherwise | enrolled through the existing sequence service |
+
+The enrolment, the row link and the row's result are one transaction; the first step is queued just before it commits. The "prospect.enrolled" webhook is sent after, best effort.
+
+### Add to Skout list
+
+Settings `{ listId, inputs?, condition? }` (identity columns default to those named or typed as email, name, company or LinkedIn). An existing prospect is used when the row is linked to one, or its LinkedIn profile or email is known; otherwise one is created with an id derived from the profile or address, so repeats can't duplicate it. Existing prospects' details are not changed. `already_in_list` is a skip. A name alone is `needs_identity`. A workbook links a prospect to one row; a second row for the same person names it in the cell only.
+
+### Push to CRM
+
+**HubSpot only.** Salesforce and Pipedrive have no connector in Skout: their columns can't be run (`CRM_PROVIDER_UNAVAILABLE`).
+
+- Settings `{ provider, object, mapping, condition? }`. The mapping must include `email` (contacts) or `domain` (companies), and name writable fields.
+- A row imported from the same HubSpot account and object updates that record; if it is gone, `crm_record_missing` (no replacement is made).
+- Other rows: the record this workspace last pushed for the key, else HubSpot's search (several matches: `ambiguous_match`), else a new record.
+- The key is claimed before creating. If the answer is lost, later tries search; while the record isn't visible they report `creation_unconfirmed` for 15 minutes rather than create again.
+- Empty values are not sent, so a push never blanks a field.
+- 429 and 5xx are retried; 401 marks the connection for reconnection and pauses; 403 pauses; other refusals are `crm_rejected`. HubSpot's messages are never stored or shown.
+- **Companies need the `crm.objects.companies.write` scope**: add it to the HubSpot app, set `HUBSPOT_COMPANY_WRITE_SCOPES=true`, and reconnect.

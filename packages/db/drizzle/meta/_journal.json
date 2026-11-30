@@ -1387,6 +1387,13 @@
       "when": 1799192000000,
       "tag": "0189_workbook_v2_run_updates",
       "breakpoints": true
+    },
+    {
+      "idx": 199,
+      "version": "7",
+      "when": 1799292000000,
+      "tag": "0190_workbook_v2_ai_actions",
+      "breakpoints": true
     }
   ]
 }

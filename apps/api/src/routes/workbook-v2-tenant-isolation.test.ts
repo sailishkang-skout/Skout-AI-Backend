@@ -187,6 +187,11 @@ function notFoundCases(): Case[] {
     on(`POST /workbooks-v2/:id/runs/:runId/${action}`, `${action} their run`, (_, t) => ({ method: "POST", path: `/${t.workbook}/runs/${t.run}/${action}`, body: {} }), 409);
     on(`POST /workbooks-v2/:id/runs/:runId/${action}`, `${action} their run through my workbook`, (m, t) => ({ method: "POST", path: `/${m.workbook}/runs/${t.run}/${action}`, body: {} }), 409);
   }
+  on("GET /workbooks-v2/:id/ai-templates", "read templates over their columns", (_, t) => ({ method: "GET", path: `/${t.workbook}/ai-templates` }));
+  // The owner is told that no AI access, or no CRM connection, is set up here.
+  on("POST /workbooks-v2/:id/ai-test", "test an AI column on their rows", (_, t) => ({ method: "POST", path: `/${t.workbook}/ai-test`, body: { config: { prompt: "x", output: { type: "text" } } } }), 503);
+  on("POST /workbooks-v2/:id/ai-test", "test on their rows through my workbook", (m, t) => ({ method: "POST", path: `/${m.workbook}/ai-test`, body: { config: { prompt: "x", output: { type: "text" } }, rowIds: [t.row1] } }), 503);
+  on("GET /workbooks-v2/:id/crm-targets/:provider/:object", "read CRM fields for their workbook", (_, t) => ({ method: "GET", path: `/${t.workbook}/crm-targets/hubspot/contact` }), 422);
   on("GET /workbooks-v2/:id/changes", "follow their workbook", (_, t) => ({ method: "GET", path: `/${t.workbook}/changes` }));
   on("GET /workbooks-v2/:id/events", "stream their workbook", (_, t) => ({ method: "GET", path: `/${t.workbook}/events` }));
   on("GET /workbooks-v2/:id/columns/input-suggestions", "see their column names", (_, t) => ({ method: "GET", path: `/${t.workbook}/columns/input-suggestions?operation=find_email` }));
@@ -338,13 +343,13 @@ function notFoundCases(): Case[] {
   on(prospectRoute, "add their prospect to their workbook", (_, t) => addRequest(t.workbook, { type: "search" }, { prospectIds: [t.prospect] }));
   on(prospectRoute, "add my prospect to their workbook", (m, t) => addRequest(t.workbook, { type: "search" }, { prospectIds: [m.prospect] }));
 
-  // An owner's valid request: an enrichment run asks for a preview first (422); a CRM push has no engine yet (501).
+  // An owner's valid request, short of a preview, asks for one first (422).
   for (const [route, path, column] of [
     ["POST /workbooks-v2/:id/runs", "runs", "enrichment"],
     ["POST /workbooks-v2/:id/crm-push", "crm-push", "crm"],
   ] as const) {
     const run = (workbook: string, body: Record<string, unknown>): Req => ({ method: "POST", path: `/${workbook}/${path}`, body });
-    const own = path === "runs" ? 422 : 501;
+    const own = 422;
     on(route, "start on their column", (_, t) => run(t.workbook, { columnId: t[column] }), own);
     on(route, "start on their selected rows", (_, t) => run(t.workbook, { columnId: t[column], scope: "selected", rowIds: [t.row1] }), own);
     on(route, "start in their workbook on my column", (m, t) => run(t.workbook, { columnId: m[column] }), own);

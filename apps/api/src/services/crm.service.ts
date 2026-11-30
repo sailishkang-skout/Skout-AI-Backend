@@ -203,6 +203,7 @@ export class CrmService {
         redirectUri: this.redirectUri,
         state,
         companyScopes: this.config.HUBSPOT_COMPANY_SCOPES === "true",
+        companyWriteScope: this.config.HUBSPOT_COMPANY_WRITE_SCOPES === "true",
       }),
     };
   }

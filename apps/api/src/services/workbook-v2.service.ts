@@ -35,6 +35,12 @@ export type WorkbookV2ErrorCode =
   | "PREVIEW_STALE"
   | "OVERWRITE_CONFIRMATION_REQUIRED"
   | "DEPENDENCY_CYCLE"
+  | "ACTION_UNAVAILABLE"
+  | "CRM_CONNECTION_REQUIRED"
+  | "CRM_PROVIDER_UNAVAILABLE"
+  | "INVALID_CRM_MAPPING"
+  | "AI_UNAVAILABLE"
+  | "AI_ALLOWANCE_REQUIRED"
   | "TOO_MANY_SUBSCRIPTIONS"
   | "ACCESS_REVOKED"
   | "NOTHING_TO_RUN"
@@ -420,8 +426,8 @@ async function copyRowsAndCells(tx: Db, sourceId: string, targetId: string, colu
       FROM row_map m JOIN workbook_rows r ON r.id = m.old_id AND r.workbook_id = ${sourceId}
     ),
     column_map (old_id, new_id) AS (VALUES ${columnMap})
-    INSERT INTO workbook_cells (workbook_id, row_id, column_id, value, state, confidence, credits_charged, found_via, verification, internal_provenance, error_code, updated_at)
-    SELECT ${targetId}::uuid, m.new_id, cm.new_id, c.value, c.state, c.confidence, 0, c.found_via, c.verification, c.internal_provenance, c.error_code, c.updated_at
+    INSERT INTO workbook_cells (workbook_id, row_id, column_id, value, state, confidence, credits_charged, found_via, verification, internal_provenance, error_code, details, updated_at)
+    SELECT ${targetId}::uuid, m.new_id, cm.new_id, c.value, c.state, c.confidence, 0, c.found_via, c.verification, c.internal_provenance, c.error_code, c.details, c.updated_at
     FROM workbook_cells c
     JOIN row_map m ON m.old_id = c.row_id
     JOIN column_map cm ON cm.old_id = c.column_id

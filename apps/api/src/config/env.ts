@@ -309,6 +309,8 @@ const envSchema = z
      * HubSpot app lists crm.objects.companies.read and crm.schemas.companies.read as optional scopes.
      */
     HUBSPOT_COMPANY_SCOPES: z.enum(["true", "false"]).optional(),
+    /** Ask HubSpot to let Workbooks push companies (WB2-064). Set only once the app lists the scope. */
+    HUBSPOT_COMPANY_WRITE_SCOPES: z.enum(["true", "false"]).optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
     /**

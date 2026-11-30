@@ -261,13 +261,14 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       expect(next.dataCredits).toMatchObject({ max: 200, hitRate: 0.75, typical: 150 });
     });
 
-    it("counts AI actions apart from Data Credits, and doesn't start AI runs", async () => {
+    it("counts AI actions apart from Data Credits", async () => {
       const u = await user();
       const b = await book(u, names(4));
       const ai = (await call(u, "POST", `/${b.id}/columns`, { name: "AI", type: "ai", config: { prompt: "Say hello", output: { type: "text" } } })).json().data.id;
       const res = await call(u, "POST", `/${b.id}/runs/preview`, { columnId: ai });
       expect(res.json().data).toMatchObject({ rows: { toRun: 4 }, dataCredits: { max: 0, perValue: null }, aiActions: { expected: 4 } });
-      expect((await call(u, "POST", `/${b.id}/runs`, { columnId: ai, previewToken: res.json().data.previewToken })).statusCode).toBe(501);
+      // This server has no AI access set up.
+      expect((await call(u, "POST", `/${b.id}/runs`, { columnId: ai, previewToken: res.json().data.previewToken })).json().code).toBe("AI_UNAVAILABLE");
     });
   });
 

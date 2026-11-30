@@ -33,7 +33,8 @@ describe("input mapping (WB2-047)", () => {
     expect(resolve("linkedin_profile", {})).toEqual({ ok: false, code: "needs_linkedin_url_or_name_and_company" });
     expect(cellReason("needs_company_domain")).toEqual({ reason: "Needs: company domain" });
     expect(cellReason("condition")).toEqual({ reason: "Skipped: condition" });
-    expect(cellReason("suppressed")).toEqual({});
+    expect(cellReason("suppressed")).toEqual({ reason: "Skipped: suppressed or opted out" });
+    expect(cellReason("provider_error")).toEqual({});
     for (const code of Object.keys(MISSING_INPUT_REASONS)) expect(code).toMatch(/^[a-z][a-z0-9_]{0,59}$/);
   });
 
