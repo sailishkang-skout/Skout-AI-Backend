@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { schema } from "@skout/db";
-import { webhookUrlProblem } from "../utils/webhook-url.js";
+import { webhookUrlProblem } from "./webhook-url-guard.js";
 import { INPUT_DATA_TYPES, inputDataType, type InputDataType } from "./workbook-cell-values.js";
 
 /**
