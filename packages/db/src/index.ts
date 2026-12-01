@@ -30,6 +30,18 @@ export {
   type CreditTransactionRow,
 } from "./credit-ledger.js";
 export {
+  reconcileWorkbookCredits,
+  summariseWorkbooks,
+  workbookFindingKey,
+  STALLED_RUN_MS,
+  WORKBOOK_PROBLEMS,
+  type OpenWorkbookHold,
+  type WorkbookDailySummary,
+  type WorkbookFinding,
+  type WorkbookProblem,
+  type WorkbookReconciliation,
+} from "./workbook-reconciliation.js";
+export {
   maintainPublicApiTables,
   API_REQUEST_LOG_RETENTION_DAYS,
   API_IDEMPOTENCY_RETENTION_HOURS,

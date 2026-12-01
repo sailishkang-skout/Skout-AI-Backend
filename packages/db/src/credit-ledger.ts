@@ -1,5 +1,6 @@
 import { and, desc, eq, gt, ne, sql } from "drizzle-orm";
 import type { Db } from "./client.js";
+import { reconcileWorkbookCredits, summariseWorkbooks, type OpenWorkbookHold, type WorkbookDailySummary, type WorkbookFinding } from "./workbook-reconciliation.js";
 import { creditBalances, creditHolds, creditReconciliationRuns, creditTransactions } from "./schema/credits.js";
 
 /**
@@ -310,8 +311,8 @@ export async function reconcileApiCredits(db: Db, opts: { workspaceId?: string; 
 
 export async function reconcileCreditLedger(
   db: Db,
-  opts: { workspaceId?: string; record?: boolean; triggeredBy?: string; now?: Date } = {}
-): Promise<{ runId: string | null; walletsChecked: number; mismatches: CreditMismatch[]; apiMismatches: ApiCreditMismatch[] }> {
+  opts: { workspaceId?: string; record?: boolean; triggeredBy?: string; now?: Date; openWorkbookHolds?: OpenWorkbookHold[] | null } = {}
+): Promise<{ runId: string | null; walletsChecked: number; mismatches: CreditMismatch[]; apiMismatches: ApiCreditMismatch[]; workbookFindings: WorkbookFinding[]; workbookSummary: WorkbookDailySummary }> {
   const scope = opts.workspaceId ? sql`where w.workspace_id = ${opts.workspaceId}` : sql``;
   const rows = (await db.execute(sql`
     with wallet_ids as (
@@ -339,6 +340,17 @@ export async function reconcileCreditLedger(
 
   const apiMismatches = await reconcileApiCredits(db, { workspaceId: opts.workspaceId, now: opts.now });
 
+  const workbook = await reconcileWorkbookCredits(db, { workspaceId: opts.workspaceId, now: opts.now, openHolds: opts.openWorkbookHolds });
+  // Compared with the last platform-wide run, so each day says what is new, what is still open and what was resolved.
+  const [last] = await db
+    .select({ mismatches: creditReconciliationRuns.mismatches })
+    .from(creditReconciliationRuns)
+    .where(sql`${creditReconciliationRuns.summary} is not null`)
+    .orderBy(desc(creditReconciliationRuns.startedAt))
+    .limit(1);
+  const previous = ((last?.mismatches ?? []) as Array<Partial<WorkbookFinding>>).filter((m): m is WorkbookFinding => m.source === "workbook" && (!opts.workspaceId || m.workspace_id === opts.workspaceId));
+  const workbookSummary = summariseWorkbooks(workbook, previous, opts.now);
+
   let runId: string | null = null;
   if (opts.record) {
     const [run] = await db
@@ -346,14 +358,15 @@ export async function reconcileCreditLedger(
       .values({
         finishedAt: new Date(),
         walletsChecked: rows.length,
-        mismatchCount: mismatches.length + apiMismatches.length,
-        mismatches: [...mismatches, ...apiMismatches],
+        mismatchCount: mismatches.length + apiMismatches.length + workbookSummary.open,
+        mismatches: [...mismatches, ...apiMismatches, ...workbook.findings],
+        summary: workbookSummary,
         triggeredBy: opts.triggeredBy ?? "schedule",
       })
       .returning({ id: creditReconciliationRuns.id });
     runId = run?.id ?? null;
   }
-  return { runId, walletsChecked: rows.length, mismatches, apiMismatches };
+  return { runId, walletsChecked: rows.length, mismatches, apiMismatches, workbookFindings: workbook.findings, workbookSummary };
 }
 
 export async function latestReconciliationRuns(db: Db, limit = 10) {
