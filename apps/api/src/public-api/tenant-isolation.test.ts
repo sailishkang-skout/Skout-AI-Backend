@@ -1,3 +1,14 @@
+/**
+ * Section 7.1 / Section 5 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
+ * docs/adr/0003-read-model-exceptions.md.
+ *   - Tables touched directly: companies, enrichment_identities, and company_job_roles (owned by
+ *     apps/crm), test setup only: inserts captured companies, LinkedIn identities and jobs for
+ *     workspace A/B isolation assertions, deleted with the workspaces afterwards.
+ *   - Owning service: apps/crm
+ *   - Reason: PAPI-111 cross-workspace isolation suite; the public API reads these CRM captures
+ *     through apps/api test fixtures and must prove tenant filters against the real read paths.
+ *   - Review date: 2026-12-01
+ */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import Fastify, { type FastifyInstance } from "fastify";
