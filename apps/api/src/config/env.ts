@@ -568,6 +568,10 @@ const envSchema = z
     // PAPI-013: what each data-provider call costs Skout, in USD millionths, keyed "provider:operation",
     // e.g. {"wiza:search":{"perCall":0,"perUnit":20000}}. Unset entries record cost_micros = null.
     PROVIDER_UNIT_COSTS_JSON: z.string().optional(),
+    /** Workbooks V2 runs: calls a minute allowed to each provider credential (WB2-050). */
+    WORKBOOK_PROVIDER_RATE_PER_MINUTE: z.coerce.number().int().min(1).default(300),
+    /** JSON overrides by provider id, e.g. {"hunter":15}. */
+    WORKBOOK_PROVIDER_RATE_LIMITS: z.string().optional(),
   })
   .superRefine((data, ctx) => {
     // PAPI-002: never run the public API without a real pepper. Base64 of 32 bytes is 44 characters.

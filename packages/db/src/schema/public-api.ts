@@ -236,7 +236,7 @@ export const API_ADDON_REQUEST_STATUSES = [
 export type ApiAddonRequestStatus = (typeof API_ADDON_REQUEST_STATUSES)[number];
 
 /**
- * Asking for the API add-on (migration 0185). Any member asks; a workspace Admin approves and accepts
+ * Asking for the API add-on (migration 0195). Any member asks; a workspace Admin approves and accepts
  * the terms (`pending_workspace_admin` → `pending_ops`); Skout ops approve, which enables the add-on.
  * At most one open (`pending_*`) request per workspace, enforced by a partial unique index.
  */

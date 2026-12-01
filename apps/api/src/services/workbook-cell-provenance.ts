@@ -43,13 +43,15 @@ export interface CellRecordFromResult {
 /** What the run engine stores for a cell from the waterfall's answer. */
 export function cellFromResult(result: ColumnResult, now = new Date()): CellRecordFromResult {
   const found = result.status === "found";
+  // A phone column holds one number, as other columns and filters read it; both are kept with the provenance.
+  const phone = result.operation === "find_phone" && result.value && typeof result.value === "object" ? (result.value as { mobile?: string; direct?: string }) : null;
   return {
     state: result.status,
-    value: result.value ?? null,
+    value: phone ? (phone.mobile ?? phone.direct ?? null) : (result.value ?? null),
     confidence: result.confidence ?? null,
     verification: result.verification?.status ?? null,
     foundVia: found ? (result.credentialSource === "workspace" ? `own_key:${result.provider}` : "skout") : null,
     errorCode: found ? null : (result.reason ?? null),
-    internalProvenance: { provider: result.provider ?? null, source: result.credentialSource ?? null, retrievedAt: now.toISOString(), attempts: result.attempts },
+    internalProvenance: { provider: result.provider ?? null, source: result.credentialSource ?? null, retrievedAt: now.toISOString(), ...(phone ? { numbers: phone } : {}), attempts: result.attempts },
   };
 }

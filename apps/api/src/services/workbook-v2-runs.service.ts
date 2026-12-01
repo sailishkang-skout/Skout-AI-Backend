@@ -4,9 +4,8 @@ import { WorkbookV2Error, findLiveWorkbook } from "./workbook-v2.service.js";
 import { SUPPRESSED_REASON, markRowSuppression } from "./workbook-suppression.service.js";
 
 /**
- * Starting a column run or a CRM push (WB2-014). Only the checks exist: there is no execution engine yet (WB2-050),
- * so a permitted, well-formed request is answered "not implemented". Nothing is written, queued, sent or charged.
- * Whoever builds the engine replaces `notImplemented` and keeps the checks before it.
+ * What every column run or CRM push passes first (WB2-014). Enrichment columns are run by `workbook-run-engine.ts`;
+ * AI and action columns and CRM pushes have no engine yet and are answered "not implemented".
  *
  * **Suppressed rows (WB2-027, PRD SEC-8).** Every column type that runs (enrichment, AI, action, CRM push), every run
  * scope, retry and resumed job goes through both of these:

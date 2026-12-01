@@ -1,0 +1,303 @@
+import { createHash } from "node:crypto";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { schema, type Db } from "@skout/db";
+import { createLogger } from "@skout/observability";
+import type { CredentialSource } from "@skout/pal";
+import type { Env } from "../config/env.js";
+import { availableCredits } from "./api-credits.service.js";
+import { ApiPricingService } from "./api-pricing.service.js";
+import { maxCreditsForCell, workbookCellPrice, type CellPrice } from "./workbook-billing.service.js";
+import { conditionHolds } from "./workbook-conditions.js";
+import { MISSING_INPUT_REASONS, resolveInputs, type InputMapping, type MissingInputCode, type ReadCell } from "./workbook-inputs.js";
+import { findReusable, type Reused, type ReuseRule, type ReuseRow } from "./workbook-reuse.service.js";
+import { optedOutRows } from "./workbook-suppression.service.js";
+import { parseColumnConfig, type Condition, type EnrichmentOperation } from "./workbook-v2-column-config.js";
+import { findRunTarget } from "./workbook-v2-runs.service.js";
+import { WorkbookV2Error } from "./workbook-v2.service.js";
+import { assembleProviderPlan, type ProviderPlan } from "./workbook-waterfall.service.js";
+
+/**
+ * What a run would do, row by row, and what it could cost (WB2-051; Workbooks PRD RUN-2, RUN-3). The preview and the
+ * start of a run are the same walk over the rows, so what is confirmed is what runs. Writes nothing, reserves nothing
+ * and calls no provider. Rows are read in windows, never the whole workbook at once.
+ *
+ * A row is decided in this order: missing input, condition not met, suppressed person, a stored value to reuse, then
+ * whether any source fits the column's maximum credits.
+ */
+const { workbookColumns, workbookCells } = schema;
+const log = createLogger("workbook-run-planner");
+export const PLAN_WINDOW = 500;
+/** Fewer attempts than this in the last 30 days say too little about how often a value is found. */
+const MIN_HISTORY = 20;
+
+export type RunScope = (typeof schema.WORKBOOK_RUN_SCOPES)[number];
+export type PlannedAs = "run" | "reuse" | "missing_input" | "condition" | "suppressed" | "max_credits";
+
+export interface PlannedRow {
+  rowId: number;
+  plannedAs: PlannedAs;
+  /** The most this row may cost. Only a "run" row can cost anything. */
+  maxCredits: number;
+  /** Why it won't run. */
+  code?: string;
+  reuse?: Reused;
+  /** It already holds a value in this column, which a run replaces only with a found one. */
+  rerun: boolean;
+}
+
+/** SERVER ONLY (the provider order names Skout's providers). */
+export interface RunContext {
+  workspaceId: string;
+  workbookId: string;
+  column: { id: string; type: string; operation: string | null };
+  operation: EnrichmentOperation | null;
+  mapping: InputMapping;
+  condition?: Condition;
+  rule: ReuseRule;
+  plan: ProviderPlan | null;
+  price: CellPrice | null;
+}
+
+export async function loadRunContext(db: Db, config: Env, workspaceId: string, workbookId: string, columnId: string, rowIds?: number[]): Promise<RunContext> {
+  const column = await findRunTarget(db, workspaceId, workbookId, columnId, "run", rowIds);
+  const [stored] = await db
+    .select({ config: workbookColumns.config })
+    .from(workbookColumns)
+    .where(and(eq(workbookColumns.workbookId, workbookId), eq(workbookColumns.id, columnId)));
+  if (column.type !== "enrichment" && column.type !== "ai") {
+    throw new WorkbookV2Error("COLUMN_NOT_RUNNABLE", 422, "Previews cover enrichment and AI columns.", { columnId: column.id, type: column.type });
+  }
+  // The settings as saved were checked then; a column whose settings no longer parse is not run.
+  const parsed = parseColumnConfig(column.type, column.operation, stored!.config);
+  if (!parsed.ok) throw new WorkbookV2Error("INVALID_COLUMN_CONFIG", 422, "This column's settings need fixing before it can run.", { problems: parsed.problems });
+  const settings = parsed.config as { inputs?: InputMapping; condition?: Condition; quality?: Record<string, unknown>; fields?: string[] };
+  const base = { workspaceId, workbookId, column, condition: settings.condition };
+  if (column.type === "ai") return { ...base, operation: null, mapping: {}, rule: {}, plan: null, price: null };
+  const operation = column.operation as EnrichmentOperation;
+  const plan = await assembleProviderPlan(db, config, workspaceId, { operation, config: parsed.config });
+  const pricing = new ApiPricingService(db, { INTERNAL_WORKSPACE_ID: config.INTERNAL_WORKSPACE_ID, searchCreditCost: config.SEARCH_CREDIT_COST });
+  return {
+    ...base,
+    operation,
+    mapping: settings.inputs ?? {},
+    rule: { ...(settings.quality as ReuseRule | undefined), ...(settings.fields ? { fields: settings.fields } : {}) },
+    plan,
+    price: await workbookCellPrice(pricing, workspaceId, operation),
+  };
+}
+
+/** The columns a row's decision reads: the inputs, whatever the condition names, and the column itself. */
+export function columnsRead(columnId: string, mapping: InputMapping, condition?: Condition): string[] {
+  const named = (node: unknown): string[] => {
+    const n = node as { columnId?: string; rules?: unknown[] };
+    return n.rules ? n.rules.flatMap(named) : n.columnId ? [n.columnId] : [];
+  };
+  return [...new Set([columnId, ...Object.values(mapping).map((r) => r.columnId), ...(condition ? named(condition) : [])])];
+}
+
+export async function readCells(db: Db, workbookId: string, rowIds: number[], columnIds: string[]): Promise<Map<number, Map<string, ReadCell>>> {
+  const out = new Map<number, Map<string, ReadCell>>(rowIds.map((id) => [id, new Map()]));
+  if (!rowIds.length) return out;
+  const cells = await db
+    .select({ rowId: workbookCells.rowId, columnId: workbookCells.columnId, value: workbookCells.value, state: workbookCells.state, errorCode: workbookCells.errorCode })
+    .from(workbookCells)
+    .where(and(eq(workbookCells.workbookId, workbookId), inArray(workbookCells.rowId, rowIds), inArray(workbookCells.columnId, columnIds)));
+  for (const c of cells) out.get(c.rowId)?.set(c.columnId, c);
+  return out;
+}
+
+export const hasValue = (cell: ReadCell | undefined) => cell !== undefined && cell.value !== null && cell.value !== "";
+
+interface WindowRow {
+  id: number;
+  prospectId: string | null;
+}
+
+const filled = (columnId: string) =>
+  sql`EXISTS (SELECT 1 FROM workbook_cells c WHERE c.workbook_id = r.workbook_id AND c.row_id = r.id AND c.column_id = ${columnId}::uuid AND c.value IS NOT NULL AND c.value <> 'null'::jsonb AND c.value <> '""'::jsonb)`;
+const failed = (columnId: string) =>
+  sql`EXISTS (SELECT 1 FROM workbook_cells c WHERE c.workbook_id = r.workbook_id AND c.row_id = r.id AND c.column_id = ${columnId}::uuid AND c.state = 'error')`;
+
+function scopeFilter(columnId: string, scope: RunScope, rowIds?: number[]): SQL {
+  if (scope === "empty") return sql`AND NOT ${filled(columnId)}`;
+  if (scope === "failed") return sql`AND ${failed(columnId)}`;
+  if (scope === "selected") return sql`AND r.id IN (SELECT x::bigint FROM jsonb_array_elements_text(${JSON.stringify(rowIds ?? [])}::text::jsonb) AS x)`;
+  return sql``;
+}
+
+/** The scope's rows in workbook order, a window at a time. */
+async function* scopeRows(db: Db, workbookId: string, columnId: string, scope: RunScope, rowIds?: number[]): AsyncGenerator<WindowRow[]> {
+  let after = { position: -1, id: 0 };
+  let left = scope === "first10" ? 10 : Number.POSITIVE_INFINITY;
+  while (left > 0) {
+    const found = (await db.execute(sql`
+      SELECT r.id, r.position, r.prospect_id FROM workbook_rows r
+      WHERE r.workbook_id = ${workbookId}::uuid AND (r.position, r.id) > (${after.position}, ${after.id}) ${scopeFilter(columnId, scope, rowIds)}
+      ORDER BY r.position, r.id LIMIT ${Math.min(PLAN_WINDOW, left)}`)) as unknown as Array<{ id: string | number; position: number; prospect_id: string | null }>;
+    if (!found.length) return;
+    const last = found[found.length - 1]!;
+    after = { position: Number(last.position), id: Number(last.id) };
+    left -= found.length;
+    yield found.map((r) => ({ id: Number(r.id), prospectId: r.prospect_id }));
+    if (found.length < PLAN_WINDOW) return;
+  }
+}
+
+/** Rows the scope leaves out because they already hold a value. */
+async function countFilledOutside(db: Db, workbookId: string, columnId: string, scope: RunScope): Promise<number> {
+  if (scope !== "empty" && scope !== "failed") return 0;
+  const except = scope === "failed" ? sql`AND NOT ${failed(columnId)}` : sql``;
+  const [found] = (await db.execute(sql`SELECT count(*)::int AS n FROM workbook_rows r WHERE r.workbook_id = ${workbookId}::uuid AND ${filled(columnId)} ${except}`)) as unknown as Array<{ n: number }>;
+  return Number(found!.n);
+}
+
+export interface PlanTotals {
+  selected: number;
+  toRun: number;
+  fromCache: number;
+  rerun: number;
+  skipped: { missingInput: number; condition: number; suppressed: number; maxCredits: number; alreadyFilled: number };
+  missingInputs: Array<{ reason: string; rows: number }>;
+  maxCredits: number;
+  /** Changes when anything that decides what runs or what it can cost changes. */
+  token: string;
+}
+
+/** Walks the scope, handing each window's decisions to `each`, and adds them up. */
+export async function planRows(db: Db, context: RunContext, scope: RunScope, rowIds: number[] | undefined, each?: (rows: PlannedRow[]) => Promise<void>): Promise<PlanTotals> {
+  const { workspaceId, workbookId, column, operation, mapping, condition, plan, price } = context;
+  const cap = plan?.maxCredits ?? null;
+  const sources: CredentialSource[] = [...new Set((plan?.steps ?? []).map((s) => s.source))];
+  const affordable = !price || !sources.length || sources.some((s) => cap === null || price[s] <= cap);
+  const rowMax = price ? maxCreditsForCell(price, sources, cap ?? undefined) : 0;
+
+  const hash = createHash("sha256");
+  hash.update(JSON.stringify([workbookId, column.id, operation, scope, mapping, condition ?? null, context.rule, cap, price, plan?.steps ?? null, plan?.verifiers ?? null]));
+  const totals: Omit<PlanTotals, "token" | "missingInputs"> = {
+    selected: 0,
+    toRun: 0,
+    fromCache: 0,
+    rerun: 0,
+    skipped: { missingInput: 0, condition: 0, suppressed: 0, maxCredits: 0, alreadyFilled: await countFilledOutside(db, workbookId, column.id, scope) },
+    maxCredits: 0,
+  };
+  const missing = new Map<MissingInputCode, number>();
+  const columns = columnsRead(column.id, mapping, condition);
+
+  for await (const window of scopeRows(db, workbookId, column.id, scope, rowIds)) {
+    const ids = window.map((r) => r.id);
+    const cells = await readCells(db, workbookId, ids, columns);
+    const decided = window.map((row) => {
+      const own = cells.get(row.id)!;
+      const planned: PlannedRow = { rowId: row.id, plannedAs: "run", maxCredits: 0, rerun: hasValue(own.get(column.id)) };
+      const resolved = operation ? resolveInputs(operation, mapping, own) : null;
+      if (resolved && !resolved.ok) Object.assign(planned, { plannedAs: "missing_input", code: resolved.code });
+      else if (!conditionHolds(condition, own)) Object.assign(planned, { plannedAs: "condition", code: "condition" });
+      return { row, planned, inputs: resolved?.ok ? resolved.inputs : undefined };
+    });
+    const out = await optedOutRows(db, workspaceId, workbookId, ids);
+    for (const { planned } of decided) {
+      if (planned.plannedAs === "run" && out.has(planned.rowId)) Object.assign(planned, { plannedAs: "suppressed", code: "suppressed" });
+    }
+    if (operation) {
+      const lookups: ReuseRow[] = decided.flatMap(({ row, planned, inputs }) =>
+        planned.plannedAs === "run" && row.prospectId && inputs ? [{ rowId: row.id, prospectId: row.prospectId, inputs }] : []
+      );
+      let reused = new Map<number, Reused>();
+      if (lookups.length) {
+        try {
+          // Its own savepoint: a failed lookup must not spoil the caller's transaction.
+          reused = await db.transaction((tx) => findReusable(tx as unknown as Db, { workspaceId, operation, rule: context.rule, rows: lookups }));
+        } catch (error) {
+          log.warn("reuse lookup failed; the rows run as usual", { workbookId, error: error instanceof Error ? error.name : "unknown" });
+        }
+      }
+      for (const { planned } of decided) {
+        const found = reused.get(planned.rowId);
+        if (found) Object.assign(planned, { plannedAs: "reuse", reuse: found });
+        else if (planned.plannedAs === "run") {
+          if (affordable) planned.maxCredits = rowMax;
+          else Object.assign(planned, { plannedAs: "max_credits", code: "max_credits" });
+        }
+      }
+    }
+    for (const { planned, inputs } of decided) {
+      totals.selected += 1;
+      totals.maxCredits += planned.maxCredits;
+      if (planned.plannedAs === "run") totals.toRun += 1;
+      else if (planned.plannedAs === "reuse") totals.fromCache += 1;
+      else if (planned.plannedAs === "missing_input") {
+        totals.skipped.missingInput += 1;
+        missing.set(planned.code as MissingInputCode, (missing.get(planned.code as MissingInputCode) ?? 0) + 1);
+      } else if (planned.plannedAs === "condition") totals.skipped.condition += 1;
+      else if (planned.plannedAs === "suppressed") totals.skipped.suppressed += 1;
+      else totals.skipped.maxCredits += 1;
+      if (planned.rerun && (planned.plannedAs === "run" || planned.plannedAs === "reuse")) totals.rerun += 1;
+      hash.update(JSON.stringify([planned.rowId, planned.plannedAs, planned.maxCredits, planned.rerun, planned.code ?? null, inputs ?? null, planned.reuse?.value ?? null]));
+    }
+    if (each) await each(decided.map((d) => d.planned));
+  }
+  hash.update(JSON.stringify(totals));
+  return { ...totals, missingInputs: [...missing].map(([code, rows]) => ({ reason: MISSING_INPUT_REASONS[code], rows })), token: hash.digest("hex") };
+}
+
+/** How often the workspace's last 30 days of this operation found a value, or null with too little to go on. */
+export async function recentHitRate(db: Db, workspaceId: string, operation: string): Promise<number | null> {
+  const [found] = (await db.execute(sql`
+    SELECT count(*)::int AS tried, (count(*) FILTER (WHERE x.outcome = 'found'))::int AS found
+    FROM workbook_run_rows x
+    JOIN workbook_runs u ON u.id = x.run_id
+    JOIN workbooks w ON w.id = u.workbook_id
+    WHERE w.workspace_id = ${workspaceId}::uuid AND u.settings ->> 'operation' = ${operation}
+      AND x.planned_as = 'run' AND x.outcome IN ('found', 'not_found', 'error') AND x.updated_at >= now() - interval '30 days'`)) as unknown as Array<{ tried: number; found: number }>;
+  const tried = Number(found!.tried);
+  return tried >= MIN_HISTORY ? Number(found!.found) / tried : null;
+}
+
+export interface RunPreview {
+  columnId: string;
+  scope: RunScope;
+  rows: Omit<PlanTotals, "token" | "missingInputs" | "maxCredits">;
+  missingInputs: PlanTotals["missingInputs"];
+  /** Data Credits, from the wallet. Charged only for values found by a provider. */
+  dataCredits: {
+    max: number;
+    /** An estimate from recent results; null when there is too little history to make one. */
+    typical: number | null;
+    hitRate: number | null;
+    perValue: { skout: number; ownKey: number } | null;
+    available: number;
+  };
+  /** AI actions come from the plan's allowance, not Data Credits. */
+  aiActions: { expected: number };
+  /** False when no source is set up for this column, so nothing could be looked up. */
+  sourcesAvailable: boolean;
+  /** Send this to start exactly this run. */
+  previewToken: string;
+}
+
+export async function describePlan(db: Db, context: RunContext, scope: RunScope, totals: PlanTotals): Promise<RunPreview> {
+  const { token, missingInputs, maxCredits, ...rows } = totals;
+  const hitRate = context.operation ? await recentHitRate(db, context.workspaceId, context.operation) : null;
+  return {
+    columnId: context.column.id,
+    scope,
+    rows,
+    missingInputs,
+    dataCredits: {
+      max: maxCredits,
+      typical: maxCredits === 0 ? 0 : hitRate === null ? null : Math.min(maxCredits, Math.round(maxCredits * hitRate)),
+      hitRate,
+      perValue: context.price ? { skout: context.price.platform, ownKey: context.price.workspace } : null,
+      available: Math.max(0, (await availableCredits(db, context.workspaceId)).available),
+    },
+    aiActions: { expected: context.column.type === "ai" ? rows.toRun : 0 },
+    sourcesAvailable: context.column.type === "ai" || Boolean(context.plan?.steps.length),
+    previewToken: token,
+  };
+}
+
+export async function previewRun(db: Db, config: Env, workspaceId: string, workbookId: string, input: { columnId: string; scope: RunScope; rowIds?: number[] }): Promise<RunPreview> {
+  const context = await loadRunContext(db, config, workspaceId, workbookId, input.columnId, input.rowIds);
+  return describePlan(db, context, input.scope, await planRows(db, context, input.scope, input.rowIds));
+}
