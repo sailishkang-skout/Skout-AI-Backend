@@ -20,6 +20,7 @@ import type { z } from "zod";
 import { getWorkspaceIcp, getWorkspaceIcpVersion } from "./icp.service.js";
 import { createSearchService } from "./search.service.js";
 import { startWorkbookRun } from "./workbook-run.service.js";
+import { ARCHIVED_CODE, ARCHIVED_MESSAGE, WorkbookArchivedError } from "./legacy-workbook-access.js";
 import { getWorkbook } from "./workbook.service.js";
 import { aiService } from "./ai.service.js";
 import { computeSignalStackScore, listSignalsForEntity, signalStackWeightsFromEnv } from "./signal.service.js";
@@ -1107,6 +1108,7 @@ export function createWorkspaceToolRunner(
           message: `Enrichment run started — processing ${run.totalRows} row(s).`,
         };
       } catch (err) {
+        if (err instanceof WorkbookArchivedError) return { error: ARCHIVED_CODE, message: ARCHIVED_MESSAGE };
         return { error: err instanceof Error ? err.message : "failed_to_start_run" };
       }
     },

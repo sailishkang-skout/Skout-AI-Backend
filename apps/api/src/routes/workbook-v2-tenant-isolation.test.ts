@@ -13,6 +13,7 @@ import { buildApp } from "../app.js";
 import { isPublicRoute } from "../plugins/auth.js";
 import { importStorage, reportKey, uploadKey, withTempFile } from "../services/workbook-import-storage.js";
 import { liveTiming } from "./workbook-v2-live.routes.js";
+import { useLegacyConversionQueue } from "../workers/legacy-workbook-conversion.queue.js";
 
 /**
  * WB2-015, PRD SEC-1: nobody can see or touch another workspace's workbooks through any Workbooks V2 route.
@@ -109,6 +110,8 @@ interface Ids {
   prospect: string;
   view: string;
   export: string;
+  /** An old workbook, now archived. */
+  legacy: string;
   webhook: string;
   /** An entry in the workbook's activity log. */
   activity: string;
@@ -131,7 +134,7 @@ function ghostIds(): Ids {
   const id = () => randomUUID();
   return {
     workspace: id(), user: id(), workbook: id(), deleted: id(), input: id(), spare: id(), formula: id(), enrichment: id(), ai: id(), action: id(), crm: id(),
-    row1: row, row2: row + 1, row3: row + 2, sequence: id(), list: id(), run: id(), import: id(), waiting: id(), smartList: id(), prospect: id(), view: id(), export: id(), webhook: id(), activity: id(), sheetSource: id(),
+    row1: row, row2: row + 1, row3: row + 2, sequence: id(), list: id(), run: id(), import: id(), waiting: id(), smartList: id(), prospect: id(), view: id(), export: id(), legacy: id(), webhook: id(), activity: id(), sheetSource: id(),
     duplicateKey: id(), rowKey: id(), bulkKey: id(), columnKey: id(), pasteKey: id(),
   };
 }
@@ -195,6 +198,11 @@ function notFoundCases(): Case[] {
   on("POST /workbooks-v2/:id/ai-test", "test on their rows through my workbook", (m, t) => ({ method: "POST", path: `/${m.workbook}/ai-test`, body: { config: { prompt: "x", output: { type: "text" } }, rowIds: [t.row1] } }), 503);
   on("GET /workbooks-v2/:id/crm-targets/:provider/:object", "read CRM fields for their workbook", (_, t) => ({ method: "GET", path: `/${t.workbook}/crm-targets/hubspot/contact` }), 422);
   on("POST /workbooks-v2/:id/exports", "export their workbook", (_, t) => ({ method: "POST", path: `/${t.workbook}/exports`, body: { scope: "all", columnIds: [t.spare] } }));
+  for (const method of ["GET", "HEAD"] as const) {
+    on(`${method} /workbooks-v2/archive/:legacyId`, "read their archived workbook", (_, t) => ({ method, path: `/archive/${t.legacy}` }));
+    on(`${method} /workbooks-v2/archive/:legacyId/export`, "export their archived workbook", (_, t) => ({ method, path: `/archive/${t.legacy}/export` }));
+  }
+  on("POST /workbooks-v2/archive/:legacyId/convert", "convert their archived workbook", (_, t) => ({ method: "POST", path: `/archive/${t.legacy}/convert`, body: {} }), 202);
   on("GET /workbooks-v2/:id/exports", "list their exports", (_, t) => ({ method: "GET", path: `/${t.workbook}/exports` }));
   on("GET /workbooks-v2/:id/exports/:exportId", "read their export", (_, t) => ({ method: "GET", path: `/${t.workbook}/exports/${t.export}` }));
   on("GET /workbooks-v2/:id/exports/:exportId", "read their export through my workbook", (m, t) => ({ method: "GET", path: `/${m.workbook}/exports/${t.export}` }));
@@ -483,6 +491,8 @@ const collectionCases: Case[] = [
   { route: "HEAD /workbooks-v2", name: "list", send: () => ({ method: "HEAD", path: "" }) },
   { route: "GET /workbooks-v2/data-sources", name: "list own data sources", send: () => ({ method: "GET", path: "/data-sources" }) },
   { route: "HEAD /workbooks-v2/data-sources", name: "list own data sources", send: () => ({ method: "HEAD", path: "/data-sources" }) },
+  { route: "GET /workbooks-v2/archive", name: "list archived", send: () => ({ method: "GET", path: "/archive" }) },
+  { route: "HEAD /workbooks-v2/archive", name: "list archived", send: () => ({ method: "HEAD", path: "/archive" }) },
   { route: "POST /workbooks-v2", name: "create", send: () => ({ method: "POST", path: "", body: { name: "new" } }) },
   { route: "GET /workbooks-v2/credit-limits", name: "read spending limits", send: () => ({ method: "GET", path: "/credit-limits" }) },
   { route: "HEAD /workbooks-v2/credit-limits", name: "read spending limits", send: () => ({ method: "HEAD", path: "/credit-limits" }) },
@@ -562,6 +572,7 @@ describe.skipIf(!hasDatabase && !mustRun)("Workbooks V2 tenant isolation", () =>
     await db.insert(crmConnections).values({ workspaceId: ids.workspace, provider: "hubspot", externalAccountId: marker });
     await db.insert(workspaceIntegrations).values({ workspaceId: ids.workspace, provider: "hunter", encryptedApiKey: marker, keyHint: marker });
 
+    await db.insert(schema.enrichmentWorkbooks).values({ id: ids.legacy, workspaceId: ids.workspace, name: `${marker} legacy`, fields: ["email"] });
     await db.insert(workbooks).values([
       { id: ids.workbook, workspaceId: ids.workspace, name: `${marker} workbook`, createdBy: userId, rowCount: 3 },
       { id: ids.deleted, workspaceId: ids.workspace, name: `${marker} deleted`, createdBy: userId, deletedAt: new Date() },
@@ -727,6 +738,7 @@ describe.skipIf(!hasDatabase && !mustRun)("Workbooks V2 tenant isolation", () =>
     }
     // The global setup registers the test token verifier before each test; this hook runs before the first one.
     ensureTestAuthHarness();
+    useLegacyConversionQueue({ ready: async () => true, enqueue: async () => {} });
     A = await tenant("A");
     B = await tenant("B");
     // Sign both in once, and let B use its idempotency keys, before anything is compared.
@@ -741,6 +753,7 @@ describe.skipIf(!hasDatabase && !mustRun)("Workbooks V2 tenant isolation", () =>
   }, 120_000);
 
   afterAll(async () => {
+    useLegacyConversionQueue(null);
     if (created.length) {
       // Deleting a workbook takes its columns, rows, cells, runs, imports, views and webhooks with it.
       await db.delete(workbooks).where(inArray(workbooks.workspaceId, created));

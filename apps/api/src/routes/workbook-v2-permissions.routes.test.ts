@@ -10,6 +10,7 @@ import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
 import { useWorkbookV2RunQueue } from "../workers/workbook-run.queue.js";
+import { useLegacyConversionQueue } from "../workers/legacy-workbook-conversion.queue.js";
 import { liveTiming } from "./workbook-v2-live.routes.js";
 
 /** WB2-014: `enrichment.run` decides who may run columns and push to a CRM. Editing does not need it. */
@@ -34,6 +35,10 @@ const ROUTES: Record<string, Access> = {
   "GET /workbooks-v2/:id": "view",
   "GET /workbooks-v2/deleted": "edit",
   "GET /workbooks-v2/data-sources": "view",
+  "GET /workbooks-v2/archive": "view",
+  "GET /workbooks-v2/archive/:legacyId": "view",
+  "GET /workbooks-v2/archive/:legacyId/export": "edit",
+  "POST /workbooks-v2/archive/:legacyId/convert": "edit",
   "POST /workbooks-v2/:id/exports": "edit",
   "GET /workbooks-v2/:id/exports": "edit",
   "GET /workbooks-v2/:id/exports/:exportId": "edit",
@@ -215,7 +220,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     };
     return { done, waiting: await make("a\n1\n"), unwanted: await make("a\n1\n"), list: list!.id, smartList: smart!.id, pulled: await sheet(), forgotten: await sheet() };
   }
-  type Imports = Awaited<ReturnType<typeof importsFor>> & { export?: string };
+  type Imports = Awaited<ReturnType<typeof importsFor>> & { export?: string; legacy?: string };
+  /** An old workbook of the workspace, archived because Workbooks V2 is on. */
+  const legacyOf = async (workspaceId: string) => (await db.insert(schema.enrichmentWorkbooks).values({ workspaceId, name: "Old", fields: ["email"] }).returning())[0]!.id;
 
   interface Book {
     id: string;
@@ -304,6 +311,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     importDir = await mkdtemp(path.join(os.tmpdir(), "wb2-perm-imports-"));
     process.env.WORKBOOK_IMPORTS_LOCAL_DIR = importDir;
     useWorkbookV2RunQueue({ ready: async () => true, enqueue: async () => {} });
+    useLegacyConversionQueue({ ready: async () => true, enqueue: async () => {} });
     app = await buildApp({ ...base, CLERK_SECRET_KEY: undefined, LOG_LEVEL: "fatal", OPENSEARCH_URL: undefined, EARLY_ACCESS_GATE_ENABLED: "true", RATE_LIMIT_MAX: 10_000, PLATFORM_ADMIN_EMAILS: [], EXPORTS_BUCKET: undefined });
   });
   afterAll(async () => {
@@ -526,6 +534,10 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     function requests(b: Book, imports: Imports, memberId: string): Array<[string, Method, string, unknown?]> {
       return [
         ["GET /workbooks-v2/status", "GET", "/status"],
+        ["GET /workbooks-v2/archive", "GET", "/archive"],
+        ["GET /workbooks-v2/archive/:legacyId", "GET", `/archive/${imports.legacy}`],
+        ["GET /workbooks-v2/archive/:legacyId/export", "GET", `/archive/${imports.legacy}/export`],
+        ["POST /workbooks-v2/archive/:legacyId/convert", "POST", `/archive/${imports.legacy}/convert`, {}],
         ["GET /workbooks-v2", "GET", ""],
         ["GET /workbooks-v2/:id", "GET", `/${b.id}`],
         ["GET /workbooks-v2/:id/rows", "GET", `/${b.id}/rows`],
@@ -607,7 +619,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
       const results: Record<string, number> = {};
       // An export is its requester's alone, so the person being tried has one of their own.
       const [made] = await db.insert(workbookExports).values({ workbookId: b.id, createdBy: u.userId, status: "ready", delivery: "download", request: { scope: "all", columnIds: [b.input] }, rowsTotal: 2 }).returning({ id: workbookExports.id });
-      for (const [route, method, path, body] of requests(b, { ...(await importsFor(owner, b)), export: made!.id }, u.userId)) {
+      const legacy = await legacyOf(owner.workspaceId);
+      for (const [route, method, path, body] of requests(b, { ...(await importsFor(owner, b)), export: made!.id, legacy }, u.userId)) {
         // The reorder list depends on what exists by then.
         const payload = route.endsWith("/columns/reorder") ? { columnIds: (await db.select().from(workbookColumns).where(eq(workbookColumns.workbookId, b.id))).sort((a, z) => a.position - z.position).map((c) => c.id) } : body;
         results[route] = (route === "POST /workbooks-v2/:id/imports" ? await uploadCsv(u, b.id, "a\n1\n") : await call(u, method, path, payload)).statusCode;

@@ -12,6 +12,7 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
+    "legacy-workbooks:retirement": "node dist/legacy-workbook-retirement.js",
     "lint": "eslint src",
     "openapi": "tsx scripts/generate-openapi.ts",
     "openapi:check": "tsx scripts/generate-openapi.ts --check",
