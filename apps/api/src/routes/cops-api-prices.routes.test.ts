@@ -272,4 +272,33 @@ maybe("PAPI-091 CustomerOps API price management", () => {
       reason: "Design partner",
     });
   });
+
+  it("keeps workbook prices when an API price changes, and doesn't let this screen edit them", async () => {
+    const { userId } = await membership(STAFF);
+    await freshPrices().setGlobalPrices(
+      { workspaceId: staffWs, userId, requestId: randomUUID() },
+      { "people.linkedin_profile": 7 } as Record<string, number>,
+      "workbook prices",
+      { "contacts.phone_find": 4 },
+    );
+    const res = await call(STAFF, "PUT", "/cops/api-prices", {
+      prices: { "contacts.phone_find": 13 },
+      reason: "API price only",
+    });
+    expect(res.statusCode).toBe(200);
+    const prices = freshPrices();
+    expect(
+      (await prices.priceFor(customerWs, "people.linkedin_profile")).credits,
+    ).toBe(7);
+    expect(
+      (await prices.ownKeyPriceFor(customerWs, "contacts.phone_find")).credits,
+    ).toBe(4);
+    const refused = await call(
+      STAFF,
+      "PUT",
+      `/cops/workspaces/${customerWs}/api-prices/people.linkedin_profile`,
+      { credits: 1, reason: "not an API price" },
+    );
+    expect(refused.statusCode).toBe(404);
+  });
 });

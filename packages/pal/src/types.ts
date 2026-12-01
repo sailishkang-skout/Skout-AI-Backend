@@ -75,6 +75,10 @@ export interface CompanyData {
   hqCountry?: string;
   hqCity?: string;
   foundedDate?: string;
+  /** Returned by providers that have them; Workbooks V2 company columns can show these. */
+  revenueBand?: string;
+  linkedinUrl?: string;
+  description?: string;
 }
 
 export interface FirmographicsProvider {
@@ -139,6 +143,35 @@ export interface PhoneProvider {
     linkedinUrl?: string,
     email?: string
   ): Promise<PhoneData | null>;
+}
+
+// --- Person profile and company domain (Workbooks V2 columns) ----------------
+
+export interface PersonLookup {
+  fullName?: string;
+  companyName?: string;
+  companyDomain?: string;
+  linkedinUrl?: string;
+}
+
+export interface PersonProfile {
+  title?: string;
+  seniority?: string;
+  location?: string;
+  currentCompany?: string;
+  startDate?: string;
+}
+
+/** No adapter implements this yet. */
+export interface PersonProfileProvider {
+  readonly name: string;
+  fetchProfile(person: PersonLookup): Promise<PersonProfile | null>;
+}
+
+/** No adapter implements this yet. */
+export interface CompanyDomainProvider {
+  readonly name: string;
+  findDomain(companyName: string): Promise<string | null>;
 }
 
 export interface ProviderRegistry {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { count, eq, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { loadWorkspaceAccess } from "@skout/auth";
@@ -245,7 +246,8 @@ export async function receiveRows(
       if (result.errors.length < MAX_REPORTED) result.errors.push({ row, code, message });
     };
     const ignored = new Set<string>();
-    const source = { type: "webhook", webhookId: hook.webhookId, receivedAt: new Date().toISOString() };
+    // `requestRef` is made here: `requestId` can come from the caller's X-Request-Id header.
+    const source = { type: "webhook", webhookId: hook.webhookId, requestRef: randomUUID(), receivedAt: new Date().toISOString() };
     const accepted: NewRow[] = [];
     rows.forEach((raw, index) => {
       const row = index + 1;

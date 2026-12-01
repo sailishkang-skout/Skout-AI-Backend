@@ -1,6 +1,11 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
-import { API_PRICE_OPERATIONS, type ApiPriceOperation } from "@skout/shared";
+import {
+  API_PRICE_OPERATIONS,
+  WORKBOOK_ONLY_PRICE_OPERATIONS,
+  type ApiPriceOperation,
+  type PriceOperation,
+} from "@skout/shared";
 import { HttpError } from "../utils/http.js";
 import {
   listConfigVersions,
@@ -74,6 +79,19 @@ function savedPrices(value: unknown): Prices {
       ?.prices ?? {};
   const out: Prices = {};
   for (const op of API_PRICE_OPERATIONS)
+    if (typeof prices[op] === "number") out[op] = prices[op] as number;
+  return out;
+}
+
+/** Workbook prices live in the same config. This screen doesn't edit them, so a save must keep them. */
+function savedWorkbookPrices(
+  value: unknown,
+): Partial<Record<PriceOperation, number>> {
+  const prices =
+    (value as { prices?: Record<string, unknown> } | null | undefined)
+      ?.prices ?? {};
+  const out: Partial<Record<PriceOperation, number>> = {};
+  for (const op of WORKBOOK_ONLY_PRICE_OPERATIONS)
     if (typeof prices[op] === "number") out[op] = prices[op] as number;
   return out;
 }
@@ -164,7 +182,14 @@ export async function updateGlobalPrices(
     if (credits === null) delete next[op];
     else next[op] = credits;
   }
-  await pricing.setGlobalPrices(ctx, next as Record<string, number>, why);
+  await pricing.setGlobalPrices(
+    ctx,
+    { ...savedWorkbookPrices(latest?.value), ...next } as Record<
+      string,
+      number
+    >,
+    why,
+  );
   return globalPricesView(db, cfg);
 }
 

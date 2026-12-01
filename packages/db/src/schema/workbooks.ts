@@ -204,6 +204,8 @@ export const workbookRuns = pgTable(
     aiActionsUsed: integer("ai_actions_used").notNull().default(0),
     /** { queued, found, not_found, skipped, error } */
     counts: jsonb("counts").$type<Record<string, number>>().notNull().default({}),
+    /** SERVER ONLY: the provider order this run was given when it started (WB2-044). Names Skout's providers. */
+    providerPlan: jsonb("provider_plan").$type<Record<string, unknown>>(),
     startedBy: uuid("started_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -420,3 +422,27 @@ export const publicWorkbookCellColumns = {
 export type WorkbookCellRecord = typeof workbookCells.$inferSelect;
 /** A cell as it may leave the server. */
 export type PublicWorkbookCell = Omit<WorkbookCellRecord, "internalProvenance">;
+
+/**
+ * Monthly limits on what workbooks may spend (WB2-033, PRD RUN-8), set by a workspace admin. A row without a user is
+ * the whole workspace's limit; otherwise one member's. No row: no limit.
+ */
+export const workbookCreditLimits = pgTable(
+  "workbook_credit_limits",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    /** Data Credits per UTC calendar month. */
+    monthlyLimit: integer("monthly_limit").notNull(),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("workbook_credit_limits_workspace_key").on(t.workspaceId).where(sql`${t.userId} IS NULL`),
+    uniqueIndex("workbook_credit_limits_member_key").on(t.workspaceId, t.userId).where(sql`${t.userId} IS NOT NULL`),
+    check("workbook_credit_limits_amount_check", sql`${t.monthlyLimit} >= 0`),
+  ]
+);

@@ -486,7 +486,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 inbound webhook", () => {
 
       const rows = await rowsOf(hook.workbookId);
       for (const row of rows) {
-        expect(row.source).toEqual({ type: "webhook", webhookId: hook.id, receivedAt: expect.any(String) });
+        expect(row.source).toEqual({ type: "webhook", webhookId: hook.id, requestRef: expect.any(String), receivedAt: expect.any(String) });
         expect(Date.parse((row.source as { receivedAt: string }).receivedAt)).toBeGreaterThanOrEqual(started - 1000);
         expect(row.prospectId).toBeNull();
       }

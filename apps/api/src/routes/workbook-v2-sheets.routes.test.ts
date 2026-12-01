@@ -727,7 +727,13 @@ describe.skipIf(!hasDatabase)("Workbooks V2 Google Sheets import", () => {
       sourceId: source!.id,
       importId: done.id,
       importedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
+      rowKey: expect.stringMatching(/^row:[0-9a-f]{64}:1$/),
+      sheetRow: 2,
     });
+    // Each row's own identity is the one the tab remembers it by, with its row in the sheet.
+    const keys = await db.select().from(workbookSheetKeys).where(eq(workbookSheetKeys.sourceId, source!.id));
+    expect(rows.map((r) => r.from.rowKey).sort()).toEqual(keys.map((k) => k.key).sort());
+    expect(rows.map((r) => r.from.sheetRow)).toEqual([2, 3, 4]);
     expect(await rowCount(b.id)).toBe(3);
     expect(await sources(u, b.id)).toMatchObject([{ id: source!.id, tabName: "Leads", idColumn: null, rows: 3, lastPulledAt: expect.any(String), runningImportId: null }]);
     expect(await db.select().from(workbookSheetKeys).where(eq(workbookSheetKeys.sourceId, source!.id))).toHaveLength(3);
@@ -884,8 +890,14 @@ describe.skipIf(!hasDatabase)("Workbooks V2 Google Sheets import", () => {
         ["Repeat", "new@x.com", "", ""],
         personRow(1),
       ]);
+      const before = await stored(b.id);
       const done = await pulled(u, b.id);
       expect(done.counts).toMatchObject({ imported: 1, alreadyImported: 2, skipped: 1, duplicates: 1 });
+      const after = await stored(b.id);
+      // Rows already there keep where they came from; the new one has its own identity and place in the sheet.
+      expect(after.slice(0, 3)).toEqual(before);
+      expect(after[3]!.from).toMatchObject({ rowKey: expect.stringMatching(/^id:[0-9a-f]{64}$/), sheetRow: 2, importId: done.id });
+      expect(new Set(after.map((r) => r.from.rowKey)).size).toBe(4);
       expect(await names(b.id)).toEqual(["Person 1", "Person 2", "Person 3", "New"]);
       const lines = await report(u, b.id, done.id);
       expect(lines.find((l) => l.startsWith('"4"'))).toContain("ID column “Email” is empty");

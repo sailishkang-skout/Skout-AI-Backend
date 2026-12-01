@@ -23,6 +23,10 @@ const { auditLogs, users, workbooks, workbookRuns, workbookColumns } = schema;
 export const workbookRunLedgerReference = (workbookId: string, runId: string, rowId?: number) =>
   `workbook:${workbookId.toLowerCase()}:run:${runId.toLowerCase()}${rowId === undefined ? "" : `:row:${rowId}`}`;
 
+/** The reference of one cell's charge (PRD BILL-4): the run's reference with its row, then the column. */
+export const workbookCellLedgerReference = (workbookId: string, runId: string, rowId: number, columnId: string) =>
+  `${workbookRunLedgerReference(workbookId, runId, rowId)}:column:${columnId.toLowerCase()}`;
+
 /** Net credits the ledger shows each run charged: its entries, less refunds and other corrections of them. */
 export async function chargedCredits(db: Db, workspaceId: string, workbookId: string, runIds: string[]): Promise<Map<string, number>> {
   if (!runIds.length) return new Map();

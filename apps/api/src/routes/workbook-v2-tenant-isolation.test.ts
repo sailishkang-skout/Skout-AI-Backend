@@ -66,7 +66,7 @@ const {
   prospectActivations,
 } = schema;
 
-type Method = "GET" | "HEAD" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 interface Req {
   method: Method;
   /** After /api/v1/workbooks-v2. */
@@ -80,6 +80,8 @@ interface Req {
 /** Every id a request can name, for one workspace. */
 interface Ids {
   workspace: string;
+  /** Its owner. */
+  user: string;
   workbook: string;
   /** A soft-deleted workbook. */
   deleted: string;
@@ -125,7 +127,7 @@ function ghostIds(): Ids {
   const row = 7_000_000_000_000 + Math.floor(Math.random() * 1_000_000_000_000);
   const id = () => randomUUID();
   return {
-    workspace: id(), workbook: id(), deleted: id(), input: id(), spare: id(), formula: id(), enrichment: id(), ai: id(), action: id(), crm: id(),
+    workspace: id(), user: id(), workbook: id(), deleted: id(), input: id(), spare: id(), formula: id(), enrichment: id(), ai: id(), action: id(), crm: id(),
     row1: row, row2: row + 1, row3: row + 2, sequence: id(), list: id(), run: id(), import: id(), waiting: id(), smartList: id(), prospect: id(), view: id(), webhook: id(), activity: id(), sheetSource: id(),
     duplicateKey: id(), rowKey: id(), bulkKey: id(), columnKey: id(), pasteKey: id(),
   };
@@ -173,6 +175,7 @@ function notFoundCases(): Case[] {
   const cases: Case[] = [];
   const on = (route: string, name: string, send: Case["send"], own?: number) => cases.push({ route, name, send, own });
   const [GET, PATCH, DEL] = ["GET /workbooks-v2/:id", "PATCH /workbooks-v2/:id", "DELETE /workbooks-v2/:id"];
+  on("PUT /workbooks-v2/credit-limits/members/:userId", "limit their member", (_, t) => ({ method: "PUT", path: `/credit-limits/members/${t.user}`, body: { monthlyLimit: 0 } }));
 
   on(GET!, "open their workbook", (_, t) => ({ method: "GET", path: `/${t.workbook}` }));
   on(PATCH!, "rename their workbook", (_, t) => ({ method: "PATCH", path: `/${t.workbook}`, body: { name: "taken over" } }));
@@ -405,6 +408,7 @@ function referenceCases(): Array<Case & { status: number; code: string }> {
 
 /** Naming a workspace in a request is never honoured: the field is refused outright. */
 const workspaceClaims: Case[] = [
+  { route: "PUT /workbooks-v2/credit-limits/workspace", name: "limit their workspace", send: (_, t) => ({ method: "PUT", path: "/credit-limits/workspace", body: { monthlyLimit: 0, workspaceId: t.workspace } }) },
   { route: "POST /workbooks-v2", name: "create in their workspace", send: (_, t) => ({ method: "POST", path: "", body: { name: "planted", workspaceId: t.workspace } }) },
   { route: "PATCH /workbooks-v2/:id", name: "move my workbook to their workspace", send: (m, t) => ({ method: "PATCH", path: `/${m.workbook}`, body: { name: "x", workspaceId: t.workspace } }) },
   { route: "POST /workbooks-v2/:id/duplicate", name: "copy my workbook into their workspace", send: (m, t) => ({ method: "POST", path: `/${m.workbook}/duplicate`, body: { includeRows: true, workspaceId: t.workspace } }) },
@@ -436,6 +440,9 @@ const collectionCases: Case[] = [
   { route: "GET /workbooks-v2", name: "list", send: () => ({ method: "GET", path: "" }) },
   { route: "HEAD /workbooks-v2", name: "list", send: () => ({ method: "HEAD", path: "" }) },
   { route: "POST /workbooks-v2", name: "create", send: () => ({ method: "POST", path: "", body: { name: "new" } }) },
+  { route: "GET /workbooks-v2/credit-limits", name: "read spending limits", send: () => ({ method: "GET", path: "/credit-limits" }) },
+  { route: "HEAD /workbooks-v2/credit-limits", name: "read spending limits", send: () => ({ method: "HEAD", path: "/credit-limits" }) },
+  { route: "PUT /workbooks-v2/credit-limits/workspace", name: "set the workspace limit", send: () => ({ method: "PUT", path: "/credit-limits/workspace", body: { monthlyLimit: null } }) },
 ];
 
 const NOT_FOUND = notFoundCases();
@@ -493,7 +500,7 @@ describe.skipIf(!hasDatabase && !mustRun)("Workbooks V2 tenant isolation", () =>
   async function tenant(name: string): Promise<Tenant> {
     const marker = `zz${name}${run}${randomUUID().slice(0, 6)}`;
     const ids = ghostIds();
-    const userId = randomUUID();
+    const userId = ids.user;
     const email = `${marker.toLowerCase()}@example.com`;
     await db.insert(workspaces).values({ id: ids.workspace, name: marker, slug: marker.toLowerCase(), accessStatus: "active" });
     created.push(ids.workspace);

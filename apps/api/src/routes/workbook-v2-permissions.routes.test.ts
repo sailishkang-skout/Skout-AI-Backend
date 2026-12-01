@@ -18,8 +18,9 @@ const MISSING = "00000000-0000-4000-8000-0000000000ff";
 const RUN = "enrichment.run";
 const { entitlements, workbooks, workbookColumns, workbookCells, workbookRuns, permissions, roles, rolePermissions, workspaceMemberRoles, workspaceMembers, creditBalances, creditTransactions } = schema;
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
-type Access = "view" | "edit" | "run";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+/** "admin": workspace settings, for those who may manage the workspace (WB2-033). */
+type Access = "view" | "edit" | "run" | "admin";
 
 /**
  * Every Workbooks V2 route and what it takes to call it. A new route fails the first test until it is listed here,
@@ -76,6 +77,9 @@ const ROUTES: Record<string, Access> = {
   "DELETE /workbooks-v2/:id/columns/:columnId": "edit",
   "POST /workbooks-v2/:id/runs": "run",
   "POST /workbooks-v2/:id/crm-push": "run",
+  "GET /workbooks-v2/credit-limits": "admin",
+  "PUT /workbooks-v2/credit-limits/workspace": "admin",
+  "PUT /workbooks-v2/credit-limits/members/:userId": "admin",
 };
 
 describe("Workbooks V2 route inventory", () => {
@@ -484,7 +488,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
 
   describe("viewing and editing without enrichment.run", () => {
     /** One working request for every route, in an order that keeps each one possible. */
-    function requests(b: Book, imports: Imports): Array<[string, Method, string, unknown?]> {
+    function requests(b: Book, imports: Imports, memberId: string): Array<[string, Method, string, unknown?]> {
       return [
         ["GET /workbooks-v2/status", "GET", "/status"],
         ["GET /workbooks-v2", "GET", ""],
@@ -535,12 +539,15 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
         ["POST /workbooks-v2/:id/restore", "POST", `/${b.id}/restore`],
         ["POST /workbooks-v2/:id/runs", "POST", `/${b.id}/runs`, { columnId: b.enrichment }],
         ["POST /workbooks-v2/:id/crm-push", "POST", `/${b.id}/crm-push`, { columnId: b.crm }],
+        ["GET /workbooks-v2/credit-limits", "GET", "/credit-limits"],
+        ["PUT /workbooks-v2/credit-limits/workspace", "PUT", "/credit-limits/workspace", { monthlyLimit: null }],
+        ["PUT /workbooks-v2/credit-limits/members/:userId", "PUT", `/credit-limits/members/${memberId}`, { monthlyLimit: null }],
       ];
     }
 
     async function sweep(owner: User, u: User, b: Book) {
       const results: Record<string, number> = {};
-      for (const [route, method, path, body] of requests(b, await importsFor(owner, b))) {
+      for (const [route, method, path, body] of requests(b, await importsFor(owner, b), u.userId)) {
         // The reorder list depends on what exists by then.
         const payload = route.endsWith("/columns/reorder") ? { columnIds: (await db.select().from(workbookColumns).where(eq(workbookColumns.workbookId, b.id))).sort((a, z) => a.position - z.position).map((c) => c.id) } : body;
         results[route] = (route === "POST /workbooks-v2/:id/imports" ? await uploadCsv(u, b.id, "a\n1\n") : await call(u, method, path, payload)).statusCode;
@@ -557,7 +564,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     it("sends one request to every route", async () => {
       const owner = await user();
       const b = await book(owner);
-      expect(requests(b, await importsFor(owner, b)).map(([route]) => route).sort()).toEqual(Object.keys(ROUTES).sort());
+      expect(requests(b, await importsFor(owner, b), owner.userId).map(([route]) => route).sort()).toEqual(Object.keys(ROUTES).sort());
     });
 
     it("lets a member view and edit everything, cells and formulas included, and refuses only runs and pushes", async () => {
@@ -565,7 +572,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
       const b = await book(owner);
       const member = await colleague(owner, "member");
       const before = await footprint(owner.workspaceId, b.id);
-      expect(simplify(await sweep(owner, member, b))).toEqual(expected({ view: "ok", edit: "ok", run: 403 }));
+      expect(simplify(await sweep(owner, member, b))).toEqual(expected({ view: "ok", edit: "ok", run: 403, admin: 403 }));
       const cells = await db.select().from(workbookCells).where(and(eq(workbookCells.workbookId, b.id), inArray(workbookCells.columnId, [b.input])));
       expect(cells.map((c) => c.value)).toContain("new");
       const [formula] = await db.select().from(workbookColumns).where(eq(workbookColumns.id, b.formula));
@@ -578,14 +585,14 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     it("keeps an admin's access to everything", async () => {
       const owner = await user();
       const b = await book(owner);
-      expect(simplify(await sweep(owner, await colleague(owner, "admin"), b))).toEqual(expected({ view: "ok", edit: "ok", run: 501 }));
+      expect(simplify(await sweep(owner, await colleague(owner, "admin"), b))).toEqual(expected({ view: "ok", edit: "ok", run: 501, admin: "ok" }));
     });
 
     it("gives a view-only role reading and nothing else", async () => {
       const owner = await user();
       const b = await book(owner);
       const viewer = await colleague(owner, ["enrichment:read"]);
-      expect(simplify(await sweep(owner, viewer, b))).toEqual(expected({ view: "ok", edit: 403, run: 403 }));
+      expect(simplify(await sweep(owner, viewer, b))).toEqual(expected({ view: "ok", edit: 403, run: 403, admin: 403 }));
     });
 
     it("does not let enrichment.run alone view or edit", async () => {
@@ -594,7 +601,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
       const runner = await colleague(owner, [RUN]);
       const results = simplify(await sweep(owner, runner, b));
       delete results["GET /workbooks-v2/status"]; // only says the feature is on
-      const want = expected({ view: 403, edit: 403, run: 501 });
+      const want = expected({ view: 403, edit: 403, run: 501, admin: 403 });
       delete want["GET /workbooks-v2/status"];
       expect(results).toEqual(want);
     });

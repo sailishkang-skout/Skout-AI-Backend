@@ -169,7 +169,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 paste and type", () => {
       const result = await pasted(u, b.id, [b.col.Value!], [[good[0]]]);
       expect(result).toMatchObject({ added: 1, updated: 0, rowCount: 1, invalid: { count: 0 }, rejected: { count: 0 } });
       const [row] = await stored(b.id);
-      expect(row!.source).toEqual({ type: "paste" });
+      expect(row!.source).toEqual({ type: "paste", pasteId: expect.any(String) });
       expect(row!.cells.Value).toMatchObject({ value: good[0], state: "found", errorCode: null, creditsCharged: 0, foundVia: null });
       expect(await rowCount(b.id)).toBe(1);
       expect(await added(b.id)).toEqual([{ source: "paste", rows: 1, rowCount: 1 }]);
