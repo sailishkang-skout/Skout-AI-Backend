@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { and, asc, eq, gte, inArray, max, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { WorkbookV2Error, getWorkspaceRowLimit, lockLiveWorkbook, type WorkbookActor } from "./workbook-v2.service.js";
@@ -203,10 +204,12 @@ export async function pasteIntoWorkbook(db: Db, actor: WorkbookActor, workbookId
       const [last] = await tx.select({ position: max(workbookRows.position) }).from(workbookRows).where(eq(workbookRows.workbookId, workbookId));
       const firstPosition = (last?.position ?? -1) + 1;
       const idAt = new Map<number, number>();
+      // One reference for every row this paste adds.
+      const source = { type: "paste", pasteId: randomUUID() };
       for (let i = 0; i < fresh.length; i += ROW_CHUNK) {
         const inserted = await tx
           .insert(workbookRows)
-          .values(fresh.slice(i, i + ROW_CHUNK).map((_, j) => ({ workbookId, position: firstPosition + i + j, source: { type: "paste" } })))
+          .values(fresh.slice(i, i + ROW_CHUNK).map((_, j) => ({ workbookId, position: firstPosition + i + j, source })))
           .returning({ id: workbookRows.id, position: workbookRows.position });
         for (const r of inserted) idAt.set(r.position, r.id);
       }

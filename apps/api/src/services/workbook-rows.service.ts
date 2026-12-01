@@ -29,6 +29,7 @@ const MAX_SOURCES_PER_REQUEST = 20;
 
 export interface NewRow {
   cells?: Record<string, unknown>;
+  /** Set only by server code that creates rows, never from a request body. A row without one is `manual`. */
   source?: Record<string, unknown> & { type: string };
   crmRef?: { provider: string; id: string };
 }

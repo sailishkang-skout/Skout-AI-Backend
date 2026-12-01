@@ -1,0 +1,8 @@
+# PAPI-100: lint rules for the public API spec (openapi/v1.json). CI runs: spectral lint openapi/v1.json
+extends: ["spectral:oas"]
+rules:
+  # Every operation must say what it does and carry its tag.
+  operation-description: error
+  operation-tags: error
+  operation-operationId: error
+  oas3-api-servers: error

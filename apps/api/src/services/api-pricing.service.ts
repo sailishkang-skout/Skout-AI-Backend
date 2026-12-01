@@ -65,6 +65,11 @@ export function codeDefaultPrices(cfg: Pick<PricingConfig, "searchCreditCost">):
   };
 }
 
+/** An operation the public API bills; workbook-only operations are not. */
+export function isApiPriceOperation(op: string): op is ApiPriceOperation {
+  return (API_PRICE_OPERATIONS as readonly string[]).includes(op);
+}
+
 /** Any operation the price config holds, the workbook-only ones included. */
 export function isPriceOperation(op: string): op is PriceOperation {
   return (PRICE_OPERATIONS as readonly string[]).includes(op);

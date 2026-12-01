@@ -66,6 +66,9 @@ test("Caddy only accepts the public API from the website, and forwards the clien
   assert.match(body, /header_up X-Forwarded-For \{header\.X-Skout-Client-Ip\}/);
   assert.match(body, /header_up -X-Skout-Edge-Secret/);
   assert.match(body, /header_up -X-Skout-Client-Ip/);
+  // PAPI-094: the country travels the same trusted way as the client address.
+  assert.match(body, /header_up X-Skout-Country \{header\.X-Skout-Client-Country\}/);
+  assert.match(body, /header_up -X-Skout-Client-Country/);
   assert.match(body, /handle \{\s+respond 403\s+\}/);
 });
 

@@ -6,6 +6,7 @@ import { getMemberPermissions, invalidateWorkspaceAccess, loadWorkspaceAccess, r
 import { PRODUCT_FEATURES, copsErrorBody, isOptInFeature, copsErrorStatus, resolveCorrelationId, type ProductFeature } from "@skout/shared";
 import { copsIdempotencyStore, requireAnyCopsPermission, writeCopsAudit } from "../services/cops-platform.service.js";
 import { withCopsIdempotentReply, type CopsCapturingReply } from "../services/cops-idempotent.js";
+import { publicApiOpsGate } from "./cops-public-api-gate.js";
 import { productAppUrl } from "../services/cops-onboarding.service.js";
 import { buildEarlyAccessEmail, sendMail } from "../services/mail.service.js";
 import {
@@ -64,7 +65,9 @@ export async function copsAccessRoutes(app: FastifyInstance, opts: { db: Db; dep
   const perms = (ws: string, user: string) => getMemberPermissions(db, ws, user);
   const readGate = requireAnyCopsPermission(["access:manage", "onboarding:read"], perms);
   const writeGate = requireAnyCopsPermission(["access:manage"], perms);
-  const creditGate = requireAnyCopsPermission(["credits:adjust"], perms);
+  // PAPI-093 (OPS-4): credits are money, so like the public API routes this also needs ops:access in the
+  // Skout workspace even where the shared ops-access guard only logs; a customer Owner holds credits:adjust.
+  const creditGate = publicApiOpsGate(app, db, ["credits:adjust"]);
   const idempotency = copsIdempotencyStore(db);
   const appUrl = productAppUrl(app.config.FRONTEND_URL ?? "http://localhost:3000");
   const deps: AccessDeps = opts.deps ?? {

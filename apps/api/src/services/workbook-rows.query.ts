@@ -1,6 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import type { InputDataType } from "./workbook-cell-values.js";
+import { UNKNOWN_ROW_SOURCE, WORKBOOK_ROW_SOURCE_TYPES, type WorkbookRowSourceFilter } from "./workbook-row-source.js";
 
 /**
  * Server-side filter, search and sort over every row of a workbook (PRD GRID-2).
@@ -25,7 +26,7 @@ export type RowFilter =
   | { type: "value"; columnId: string; op: "is_empty" | "has_value" }
   /** The state of one column's cell or, without a column, of any cell in the row. */
   | { type: "state"; columnId?: string; states: string[] }
-  | { type: "source"; sources: string[] };
+  | { type: "source"; sources: WorkbookRowSourceFilter[] };
 
 export type RowSort = { columnId: string; direction: "asc" | "desc" } | { field: "position" | "createdAt" | "source"; direction: "asc" | "desc" };
 
@@ -100,13 +101,22 @@ const cellJoin = (alias: string, workbookId: string, columnId: string) => {
   return sql`LEFT JOIN workbook_cells ${a} ON ${a}.workbook_id = ${workbookId}::uuid AND ${a}.row_id = r.id AND ${a}.column_id = ${columnId}::uuid`;
 };
 
+/** Any of these sources. "unknown" matches a row whose source is missing or not one the server writes. */
+function sourcePredicate(sources: WorkbookRowSourceFilter[]): SQL {
+  const type = sql`(r.source ->> 'type')`;
+  const named = sources.filter((s) => s !== UNKNOWN_ROW_SOURCE);
+  const any: SQL[] = named.length ? [sql`${type} IN (${list(named)})`] : [];
+  if (sources.includes(UNKNOWN_ROW_SOURCE)) any.push(sql`coalesce(${type} NOT IN (${list(WORKBOOK_ROW_SOURCE_TYPES)}), true)`);
+  return sql`(${sql.join(any, sql` OR `)})`;
+}
+
 function filterParts(workbookId: string, query: RowQuery) {
   const joins: SQL[] = [];
   const where: SQL[] = [sql`r.workbook_id = ${workbookId}::uuid`];
   if (query.rowIds) where.push(sql`r.id IN (${list(query.rowIds)})`);
   query.filters.forEach((filter, i) => {
     if (filter.type === "source") {
-      where.push(sql`r.source ->> 'type' IN (${list(filter.sources)})`);
+      where.push(sourcePredicate(filter.sources));
     } else if (filter.type === "state" && !filter.columnId) {
       where.push(sql`r.id IN (SELECT x.row_id FROM workbook_cells x WHERE x.workbook_id = ${workbookId}::uuid AND x.state IN (${list(filter.states)}))`);
     } else {
