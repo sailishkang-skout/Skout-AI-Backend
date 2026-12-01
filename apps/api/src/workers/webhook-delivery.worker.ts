@@ -1,6 +1,4 @@
 import { createHmac, timingSafeEqual, randomUUID } from "node:crypto";
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
 import { Worker } from "bullmq";
 import { context as otelContext } from "@opentelemetry/api";
 import { eq } from "drizzle-orm";
@@ -9,7 +7,8 @@ import { createLogger, extractTraceContext, withSpan } from "@skout/observabilit
 import type { Env } from "../config/env.js";
 import { loadEnv } from "../config/env.js";
 import { isRedisAvailable, redisBullMqConnection } from "../lib/redis.js";
-import { assertPublicAddress, guardedLookup, type LookupAllFn } from "../services/webhook-url-guard.js";
+import type { LookupAllFn } from "../services/webhook-url-guard.js";
+import { guardedPost } from "../services/guarded-post.js";
 import {
   WEBHOOK_DELIVERY_QUEUE,
   enqueueWebhookDelivery,
@@ -118,64 +117,23 @@ export async function deliverOnce(
 
   const timestampSec = Math.floor(Date.now() / 1000);
   const signature = signPayload(job.secret, timestampSec, body);
-  const url = new URL(job.url);
-  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error(`Unsupported webhook URL scheme: ${url.protocol}`);
-  assertPublicAddress(url.hostname, options.isBlocked);
-
   const start = Date.now();
-  const timeoutMs = options.timeoutMs ?? 10_000;
-  const send = url.protocol === "https:" ? httpsRequest : httpRequest;
-
-  return new Promise<DeliveryResult>((resolve, reject) => {
-    const req = send(
-      url,
-      {
-        method: "POST",
-        lookup: guardedLookup(options.resolve, options.isBlocked) as never,
-        headers: {
-          "content-type": "application/json",
-          "content-length": Buffer.byteLength(body),
-          "x-skout-event": job.eventType,
-          "x-skout-delivery": deliveryId,
-          "x-skout-timestamp": String(timestampSec),
-          "x-skout-signature": signature,
-          // JOB-4: the documented header; x-skout-signature/-timestamp stay for existing receivers.
-          "skout-signature": skoutSignatureHeader(job.secret, timestampSec, body),
-          "user-agent": "Skout-Webhook/1.0",
-        },
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        res.on("data", (c: Buffer) => {
-          if (size < MAX_RESPONSE_BYTES) chunks.push(c);
-          size += c.length;
-        });
-        res.on("end", () => {
-          clearTimeout(timer);
-          resolve({
-            statusCode: res.statusCode ?? 0,
-            responseBody: Buffer.concat(chunks).toString("utf8").slice(0, 1000),
-            durationMs: Date.now() - start,
-          });
-        });
-        res.on("error", (err) => {
-          clearTimeout(timer);
-          reject(err);
-        });
-      }
-    );
-    const timer = setTimeout(() => {
-      const err = new Error(`No answer within ${timeoutMs / 1000} seconds`);
-      err.name = "AbortError"; // the test-send route reports this as a timeout
-      req.destroy(err);
-    }, timeoutMs);
-    req.on("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    req.end(body);
-  });
+  const answer = await guardedPost(
+    new URL(job.url),
+    body,
+    {
+      "content-type": "application/json",
+      "x-skout-event": job.eventType,
+      "x-skout-delivery": deliveryId,
+      "x-skout-timestamp": String(timestampSec),
+      "x-skout-signature": signature,
+      // JOB-4: the documented header; x-skout-signature/-timestamp stay for existing receivers.
+      "skout-signature": skoutSignatureHeader(job.secret, timestampSec, body),
+      "user-agent": "Skout-Webhook/1.0",
+    },
+    { resolve: options.resolve, isBlocked: options.isBlocked, timeoutMs: options.timeoutMs, maxResponseBytes: MAX_RESPONSE_BYTES }
+  );
+  return { statusCode: answer.statusCode, responseBody: answer.body.slice(0, 1000), durationMs: Date.now() - start };
 }
 
 type DbClient = ReturnType<typeof createDb>["db"];

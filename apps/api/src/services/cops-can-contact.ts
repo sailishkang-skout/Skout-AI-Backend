@@ -127,7 +127,18 @@ export async function findOptedOut(db: Pick<Db, "execute">, workspaceId: string,
 export async function canContact(
   db: Db,
   config: Pick<Env, "EMAIL_INTEL_SERVICE_URL" | "EMAIL_INTEL_TIMEOUT_MS">,
-  input: { workspaceId: string; email: string; contactId?: string | null; prospectId?: string | null; purpose: ContactPurpose }
+  input: {
+    workspaceId: string;
+    email: string;
+    contactId?: string | null;
+    prospectId?: string | null;
+    purpose: ContactPurpose;
+    /**
+     * False asks only what Skout's own records say, leaving out the send-eligibility service: for counting ahead of a
+     * send (a preview), never for deciding one.
+     */
+    eligibility?: boolean;
+  }
 ): Promise<CanContactResult> {
   const email = input.email.trim().toLowerCase();
   if (!EMAIL.test(email)) return { allowed: false, reason: "invalid_email" };
@@ -157,8 +168,10 @@ export async function canContact(
   if (channel?.suppressed) return { allowed: false, reason: "channel_suppressed" };
   if (channel?.bounceStatus === "hard") return { allowed: false, reason: "hard_bounce" };
 
-  const eligibility = await isSendBlockedByEligibility(config, email);
-  if (eligibility.blocked) return { allowed: false, reason: "ineligible", detail: eligibility.reason };
+  if (input.eligibility !== false) {
+    const eligibility = await isSendBlockedByEligibility(config, email);
+    if (eligibility.blocked) return { allowed: false, reason: "ineligible", detail: eligibility.reason };
+  }
 
   if (input.purpose === "outreach" && input.prospectId) {
     const consent = buildConsentService(db);
@@ -167,6 +180,40 @@ export async function canContact(
     }
   }
   return { allowed: true };
+}
+
+/**
+ * `canContact` for many outreach addresses at once, from Skout's own records only (no send-eligibility service), for
+ * counting ahead of a send: suppression, do-not-contact, hard bounce and consent, in the order the single check
+ * reports them. Never use it to decide a send. The subscription restriction is the caller's, as it covers everyone.
+ */
+export async function outreachBlocks(
+  db: Db,
+  workspaceId: string,
+  people: Array<{ ref: number; email: string; prospectId: string }>
+): Promise<Map<number, "suppressed" | "channel_suppressed" | "hard_bounce" | "no_consent">> {
+  const blocked = new Map<number, "suppressed" | "channel_suppressed" | "hard_bounce" | "no_consent">();
+  if (!people.length) return blocked;
+  const given = JSON.stringify(people.map((p) => ({ ref: p.ref, email: p.email.trim().toLowerCase(), prospect: p.prospectId })));
+  const rows = (await db.execute(sql`
+    WITH given AS (SELECT * FROM jsonb_to_recordset(${given}::text::jsonb) AS x (ref bigint, email text, prospect text))
+    SELECT g.ref,
+      EXISTS (SELECT 1 FROM suppressions s WHERE s.workspace_id = ${workspaceId}::uuid AND lower(s.email) = g.email) AS suppressed,
+      channel.suppressed AS channel_suppressed,
+      channel.bounce_status AS bounce_status,
+      EXISTS (SELECT 1 FROM consents k WHERE k.workspace_id = ${workspaceId}::uuid AND k.subject_type = 'prospect' AND k.subject_id = g.prospect
+        AND k.type = 'email' AND k.revoked_at IS NULL) AS consented
+    FROM given g
+    LEFT JOIN LATERAL (
+      SELECT h.suppressed, h.bounce_status FROM contact_channels h
+      WHERE h.workspace_id = ${workspaceId}::uuid AND h.channel = 'email' AND lower(h.value) = g.email
+      ORDER BY h.suppressed DESC, (h.bounce_status = 'hard') DESC LIMIT 1
+    ) channel ON true`)) as unknown as Array<{ ref: string | number; suppressed: boolean; channel_suppressed: boolean | null; bounce_status: string | null; consented: boolean }>;
+  for (const row of rows) {
+    const reason = row.suppressed ? "suppressed" : row.channel_suppressed ? "channel_suppressed" : row.bounce_status === "hard" ? "hard_bounce" : row.consented ? null : "no_consent";
+    if (reason) blocked.set(Number(row.ref), reason);
+  }
+  return blocked;
 }
 
 export const CAN_CONTACT_MESSAGE: Record<CanContactBlock, string> = {

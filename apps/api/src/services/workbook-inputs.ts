@@ -43,6 +43,7 @@ export const MISSING_INPUT_REASONS = {
   needs_prompt_value: "Needs: a value in every column the prompt uses",
   needs_identity: "Needs: an email, a LinkedIn URL or a linked Skout person",
   needs_match_key: "Needs: an email for a contact, or a domain for a company",
+  needs_webhook_value: "Needs: a value in at least one column that is sent",
 } as const;
 
 /** What AI and action cells say about a row that was skipped or failed (WB2-060 to 064). */
@@ -65,6 +66,15 @@ const OUTCOME_REASONS: Record<string, string> = {
   crm_rate_limited: "The CRM was too busy; try again",
   crm_unavailable: "The CRM couldn't be reached",
   action_failed: "The action failed",
+  changed_since_confirmation: "Skipped: the row changed after the run was confirmed",
+  webhook_blocked_address: "The webhook address is not allowed",
+  webhook_unreachable: "The webhook couldn't be reached",
+  webhook_unconfirmed: "The webhook may have received this; run failed rows again to resend",
+  webhook_busy: "The webhook was too busy",
+  webhook_redirect: "The webhook answered with a redirect, which isn't followed",
+  webhook_rejected: "The webhook refused this row",
+  webhook_server_error: "The webhook had an error and may have received this",
+  webhook_payload_too_large: "This row is too large to send",
 };
 export type MissingInputCode = keyof typeof MISSING_INPUT_REASONS;
 

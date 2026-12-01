@@ -188,13 +188,13 @@ Unknown keys are refused, so settings of one type never pass as another's.
 | `push_to_crm` | `provider`: `hubspot`\|`salesforce`\|`pipedrive` (connected), `object`: `contact`\|`company`, `mapping: [{ crmField, columnId, field? }]` |
 | `send_to_webhook` | `url` (public HTTPS, no credentials), `columns: [reference]` |
 
-Whatever runs these later must still enforce what saving cannot: webhook addresses after DNS resolution (SEC-6), a time limit on regular expressions (SEC-10), suppression (SEC-8), and that targets and keys still exist.
+A webhook address that resolves to a private or reserved address is refused when saved, and checked again on every send (see [actions](workbooks-v2-columns-run.md#actions)). Runs also enforce suppression (SEC-8) and that targets and keys still exist.
 
 ## Running and CRM push
 
 Previewing, starting and controlling enrichment runs: [`workbooks-v2-runs.md`](workbooks-v2-runs.md). All of it needs `enrichment.run`; reading runs needs `enrichment:read`.
 
-`POST /:id/crm-push` starts a Push to CRM column's run, and AI and action columns run like enrichment ones: see [`workbooks-v2-columns-run.md`](workbooks-v2-columns-run.md). Sending to a webhook still answers `501 NOT_IMPLEMENTED`. Other answers: `403` without the permission (checked before anything else), `404` for a workbook or column outside the workspace or a selected row that is not in the workbook, `422 VALIDATION_FAILED`, `422 COLUMN_NOT_RUNNABLE` (input and formula columns are not run; `crm-push` on another column).
+`POST /:id/crm-push` starts a Push to CRM column's run, and AI and action columns run like enrichment ones: see [`workbooks-v2-columns-run.md`](workbooks-v2-columns-run.md). Other answers: `403` without the permission (checked before anything else), `404` for a workbook or column outside the workspace or a selected row that is not in the workbook, `422 VALIDATION_FAILED`, `422 COLUMN_NOT_RUNNABLE` (input and formula columns are not run; `crm-push` on another column).
 
 ### For whoever adds another column type to the engine
 - Keep `enrichment.run` and the checks in `findRunTarget` in front of it. `workbook-v2-permissions.routes.test.ts` fails until each new V2 route is classified.

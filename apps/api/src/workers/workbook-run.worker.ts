@@ -8,6 +8,7 @@ import { runWorkbookRunJob } from "../services/workbook-run.runner.js";
 import { workbookCreditHolds } from "../services/workbook-credit-holds.js";
 import { pruneCellChanges } from "../services/workbook-cell-changes.js";
 import { notifyRunFinished, notifyUnannouncedRuns } from "../services/workbook-run-notifications.service.js";
+import { pruneConfirmations } from "../services/workbook-action-confirmation.service.js";
 import { createProviderThrottle } from "../services/workbook-provider-throttle.js";
 import { abandonedRuns, processRunChunk, type EngineDeps, type RunQueue } from "../services/workbook-run-engine.js";
 import { WORKBOOK_RUN_QUEUE, WORKBOOK_V2_RUN_QUEUE, closeWorkbookV2RunQueue, workbookV2RunQueue, type WorkbookRunJobPayload } from "./workbook-run.queue.js";
@@ -41,6 +42,7 @@ export async function sweepWorkbookV2Runs(deps: Pick<EngineDeps, "db" | "holds" 
   await deps.holds?.releaseExpired();
   await notifyUnannouncedRuns(deps.db, deps.config);
   await pruneCellChanges(deps.db);
+  await pruneConfirmations(deps.db);
   return abandoned.length;
 }
 

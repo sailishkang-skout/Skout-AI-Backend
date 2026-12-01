@@ -29,18 +29,25 @@ for (const [net, prefix] of [
   ["203.0.113.0", 24], // documentation
   ["224.0.0.0", 4], // multicast
   ["240.0.0.0", 4], // reserved, incl. broadcast
+  ["168.63.129.16", 32], // Azure's platform and metadata address, though in public space
 ] as const) {
   blocked.addSubnet(net, prefix, "ipv4");
 }
 for (const [net, prefix] of [
   ["::", 96], // unspecified and IPv4-compatible (::1 is below, ::a.b.c.d here)
   ["::1", 128], // loopback
+  ["::ffff:0:0:0", 96], // IPv4-translated, can reach any IPv4 address
   ["64:ff9b::", 96], // NAT64, can reach any IPv4 address
   ["64:ff9b:1::", 48], // local-use NAT64
   ["100::", 64], // discard
   ["2001::", 32], // Teredo, embeds an IPv4 address
   ["2001:db8::", 32], // documentation
+  ["2001:2::", 48], // benchmarking
+  ["2001:10::", 28], // ORCHID
+  ["2001:20::", 28], // ORCHIDv2
   ["2002::", 16], // 6to4, embeds an IPv4 address
+  ["3fff::", 20], // documentation
+  ["5f00::", 16], // segment routing identifiers
   ["fc00::", 7], // unique local, incl. AWS metadata fd00:ec2::254
   ["fe80::", 10], // link-local
   ["fec0::", 10], // site-local (deprecated)
@@ -77,10 +84,30 @@ export function webhookUrlProblem(raw: string): string | null {
   // A trailing dot names the same host ("localhost." is localhost), so it is removed before any check.
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (isIP(host)) return isPrivateAddress(host) ? "Must be a public address, not a private IP" : null;
+  // A name's parts are letters, digits, hyphens or underscores (international names arrive here already encoded).
+  if (host.length > 253 || host.split(".").some((label) => !/^[a-z0-9_-]{1,63}$/.test(label))) return "Must have a valid host name";
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || !host.includes(".")) {
     return "Must be a public address, not a local or internal one";
   }
   return null;
+}
+
+/**
+ * What can be told about a webhook's host before anything is sent, when its settings are saved or a run is started:
+ * true when any address it resolves to now is one we don't send to. A name that can't be resolved right now is not
+ * refused here; every send resolves and checks it again, inside the connection (`guardedLookup`).
+ */
+export async function resolvesToBlockedAddress(raw: string, options: { resolve?: LookupAllFn; isBlocked?: (address: string) => boolean; timeoutMs?: number } = {}): Promise<boolean> {
+  const host = new URL(raw).hostname.replace(/^\[|\]$/g, "");
+  const isBlocked = options.isBlocked ?? isPrivateAddress;
+  if (isIP(host)) return isBlocked(host);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), options.timeoutMs ?? 3_000);
+    (options.resolve ?? dnsLookupAll)(host, { all: true }, (err, addresses) => {
+      clearTimeout(timer);
+      resolve(!err && (addresses ?? []).some((a) => isBlocked(a.address)));
+    });
+  });
 }
 
 /** Thrown when a webhook's host is, or resolves to, an address we don't send to. */

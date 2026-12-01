@@ -8,9 +8,10 @@ import { availableCredits } from "./api-credits.service.js";
 import { ApiPricingService } from "./api-pricing.service.js";
 import { maxCreditsForCell, workbookCellPrice, type CellPrice } from "./workbook-billing.service.js";
 import { conditionHolds } from "./workbook-conditions.js";
-import { MISSING_INPUT_REASONS, resolveInputs, type InputMapping, type MissingInputCode, type ReadCell } from "./workbook-inputs.js";
+import { MISSING_INPUT_REASONS, cellReason, resolveInputs, type InputMapping, type MissingInputCode, type ReadCell } from "./workbook-inputs.js";
 import { aiConfigured, promptReads, renderPrompt } from "./workbook-ai.service.js";
-import { actionInputs, actionReads, buildAction, type ActionRow } from "./workbook-actions.service.js";
+import { actionInputs, actionReads, buildAction, rowMark, type ActionInputs, type ActionRow } from "./workbook-actions.service.js";
+import { CONFIRM_ABOVE, actionSummary, issueConfirmation } from "./workbook-action-confirmation.service.js";
 import { throughFormulas } from "./workbook-formulas.service.js";
 import { aiAllowance } from "./cops-usage.service.js";
 import { findReusable, type Reused, type ReuseRule, type ReuseRow } from "./workbook-reuse.service.js";
@@ -38,7 +39,7 @@ export const PLAN_WINDOW = 500;
 const MIN_HISTORY = 20;
 
 export type RunScope = (typeof schema.WORKBOOK_RUN_SCOPES)[number];
-export type PlannedAs = "run" | "waiting" | "reuse" | "missing_input" | "condition" | "suppressed" | "max_credits";
+export type PlannedAs = "run" | "waiting" | "reuse" | "missing_input" | "condition" | "suppressed" | "max_credits" | "ineligible";
 
 export interface PlannedRow {
   rowId: number;
@@ -50,10 +51,18 @@ export interface PlannedRow {
   reuse?: Reused;
   /** It already holds a value in this column, which a run replaces only with a found one. */
   rerun: boolean;
+  /** An action row that will run: a mark of what it held, so that a confirmed run does nothing else with it. */
+  expect?: string;
 }
 
 /** SERVER ONLY (the provider order names Skout's providers). */
 export interface RunContext {
+  config: Env;
+  /** Who is asking. */
+  userId: string;
+  /** For actions: what is acted on, and what else a confirmation stays tied to. Set by `readiness`. */
+  target?: string;
+  binding?: string;
   workspaceId: string;
   workbookId: string;
   column: { id: string; type: string; operation: string | null };
@@ -87,13 +96,14 @@ export async function loadRunContext(db: Db, config: Env, workspaceId: string, w
     throw new WorkbookV2Error("DEPENDENCY_CYCLE", 422, `"${stored!.name}" depends on its own result through its inputs or conditions. Change them before running it.`, { columnId: column.id });
   }
   const settings = parsed.config as { inputs?: InputMapping; condition?: Condition; quality?: Record<string, unknown>; fields?: string[]; prompt?: string };
-  if (column.type === "action" && column.operation === "send_to_webhook") throw new WorkbookV2Error("NOT_IMPLEMENTED", 501, "Sending rows to a webhook is not available yet.");
   const kind = column.type as RunContext["kind"];
   const used =
     kind === "ai" ? promptReads(settings.prompt!)
     : kind === "action" ? actionReads(column.operation as ActionOperation, parsed.config, all)
     : Object.values(settings.inputs ?? {}).map((r) => r.columnId);
   const base = {
+    config,
+    userId: "",
     workspaceId,
     workbookId,
     column,
@@ -220,7 +230,9 @@ export interface PlanTotals {
   waiting: number;
   fromCache: number;
   rerun: number;
-  skipped: { missingInput: number; condition: number; suppressed: number; maxCredits: number; alreadyFilled: number };
+  skipped: { missingInput: number; condition: number; suppressed: number; maxCredits: number; alreadyFilled: number; ineligible: number };
+  /** Every reason an action's rows would be skipped, by how many. */
+  skipReasons: Array<{ code: string; reason: string; rows: number }>;
   missingInputs: Array<{ reason: string; rows: number }>;
   maxCredits: number;
   /** Changes when anything that decides what runs or what it can cost changes. */
@@ -229,6 +241,12 @@ export interface PlanTotals {
 
 /** Walks the scope, handing each window's decisions to `each`, and adds them up. */
 export async function planRows(db: Db, context: RunContext, scope: RunScope, rowIds: number[] | undefined, each?: (rows: PlannedRow[]) => Promise<void>): Promise<PlanTotals> {
+  // One instance for the whole walk: it remembers who earlier rows will act on.
+  const action =
+    context.kind === "action"
+      ? buildAction(context.column.operation as ActionOperation, { config: context.config, workspaceId: context.workspaceId, workbookId: context.workbookId, columnId: context.column.id, runId: "", userId: context.userId }, context.settings, context.columns)
+      : null;
+  const reasons = new Map<string, number>();
   const { workspaceId, workbookId, column, operation, condition, plan, price } = context;
   const cap = plan?.maxCredits ?? null;
   const sources: CredentialSource[] = [...new Set((plan?.steps ?? []).map((s) => s.source))];
@@ -236,14 +254,14 @@ export async function planRows(db: Db, context: RunContext, scope: RunScope, row
   const rowMax = price ? maxCreditsForCell(price, sources, cap ?? undefined) : 0;
 
   const hash = createHash("sha256");
-  hash.update(JSON.stringify([workbookId, column.id, column.operation, scope, context.settings, condition ?? null, context.rule, cap, price, plan?.steps ?? null, plan?.verifiers ?? null]));
-  const totals: Omit<PlanTotals, "token" | "missingInputs"> = {
+  hash.update(JSON.stringify([workspaceId, workbookId, column.id, column.operation, scope, context.settings, condition ?? null, context.rule, cap, price, plan?.steps ?? null, plan?.verifiers ?? null, context.target ?? null, context.binding ?? null]));
+  const totals: Omit<PlanTotals, "token" | "missingInputs" | "skipReasons"> = {
     selected: 0,
     toRun: 0,
     waiting: 0,
     fromCache: 0,
     rerun: 0,
-    skipped: { missingInput: 0, condition: 0, suppressed: 0, maxCredits: 0, alreadyFilled: await countFilledOutside(db, workbookId, column.id, scope) },
+    skipped: { missingInput: 0, condition: 0, suppressed: 0, maxCredits: 0, alreadyFilled: await countFilledOutside(db, workbookId, column.id, scope), ineligible: 0 },
     maxCredits: 0,
   };
   const missing = new Map<MissingInputCode, number>();
@@ -268,6 +286,18 @@ export async function planRows(db: Db, context: RunContext, scope: RunScope, row
     const out = await optedOutRows(db, workspaceId, workbookId, ids);
     for (const { planned } of decided) {
       if ((planned.plannedAs === "run" || planned.plannedAs === "waiting") && out.has(planned.rowId)) Object.assign(planned, { plannedAs: "suppressed", code: "suppressed" });
+    }
+    if (action) {
+      // The action's own rules (already enrolled, already a member, and so on), asked now so the counts are true.
+      const asked = decided.flatMap(({ row, planned, inputs }) =>
+        planned.plannedAs === "run" ? [{ row: { rowId: row.id, prospectId: row.prospectId, crmRef: row.crmRef }, inputs: inputs as ActionInputs }] : []
+      );
+      const skipped = await action.assess(db, asked);
+      for (const { row, planned, inputs } of decided) {
+        const code = skipped.get(planned.rowId);
+        if (code) Object.assign(planned, { plannedAs: "ineligible", code });
+        else if (planned.plannedAs === "run") planned.expect = rowMark({ rowId: row.id, prospectId: row.prospectId, crmRef: row.crmRef }, inputs as ActionInputs);
+      }
     }
     if (operation) {
       const lookups: ReuseRow[] = decided.flatMap(({ row, planned, inputs }) =>
@@ -302,15 +332,22 @@ export async function planRows(db: Db, context: RunContext, scope: RunScope, row
         missing.set(planned.code as MissingInputCode, (missing.get(planned.code as MissingInputCode) ?? 0) + 1);
       } else if (planned.plannedAs === "condition") totals.skipped.condition += 1;
       else if (planned.plannedAs === "suppressed") totals.skipped.suppressed += 1;
+      else if (planned.plannedAs === "ineligible") totals.skipped.ineligible += 1;
       else totals.skipped.maxCredits += 1;
+      if (planned.code) reasons.set(planned.code, (reasons.get(planned.code) ?? 0) + 1);
       // An action's cell only says what was last done, so running it again replaces nothing a person would miss.
       if (planned.rerun && context.kind !== "action" && (planned.plannedAs === "run" || planned.plannedAs === "waiting" || planned.plannedAs === "reuse")) totals.rerun += 1;
-      hash.update(JSON.stringify([planned.rowId, planned.plannedAs, planned.maxCredits, planned.rerun, planned.code ?? null, inputs ?? null, planned.reuse?.value ?? null]));
+      hash.update(JSON.stringify([planned.rowId, planned.plannedAs, planned.maxCredits, planned.rerun, planned.code ?? null, inputs ?? null, planned.reuse?.value ?? null, planned.expect ?? null, action ? (window.find((w) => w.id === planned.rowId)?.prospectId ?? null) : null]));
     }
     if (each) await each(decided.map((d) => d.planned));
   }
   hash.update(JSON.stringify(totals));
-  return { ...totals, missingInputs: [...missing].map(([code, rows]) => ({ reason: MISSING_INPUT_REASONS[code], rows })), token: hash.digest("hex") };
+  return {
+    ...totals,
+    missingInputs: [...missing].map(([code, rows]) => ({ reason: MISSING_INPUT_REASONS[code], rows })),
+    skipReasons: [...reasons].map(([code, rows]) => ({ code, reason: cellReason(code).reason ?? "Skipped", rows })),
+    token: hash.digest("hex"),
+  };
 }
 
 /** How often the workspace's last 30 days of this operation found a value, or null with too little to go on. */
@@ -329,7 +366,7 @@ export async function recentHitRate(db: Db, workspaceId: string, operation: stri
 export interface RunPreview {
   columnId: string;
   scope: RunScope;
-  rows: Omit<PlanTotals, "token" | "missingInputs" | "maxCredits">;
+  rows: Omit<PlanTotals, "token" | "missingInputs" | "maxCredits" | "skipReasons">;
   missingInputs: PlanTotals["missingInputs"];
   /** Data Credits, from the wallet. Charged only for values found by a provider. */
   dataCredits: {
@@ -342,8 +379,21 @@ export interface RunPreview {
   };
   /** AI actions come from the plan's allowance, not Data Credits. One for each row asked, plus a premium one with web research. */
   aiActions: { expected: number; available: number; premium: { expected: number; available: number } };
-  /** What an action column would act on, e.g. the sequence's or list's name. */
+  /** What an action column would act on, e.g. the sequence's or list's name; a webhook's origin. */
   actionTarget?: string;
+  /** Action columns only: what starting would do, and whether it has to be confirmed (WB2-066). */
+  confirmation?: {
+    /** True for more than 100 rows: send `token` as `confirmationToken` with the start. */
+    required: boolean;
+    summary: string;
+    /** Rows the action would be performed on. */
+    rows: number;
+    /** False when some may still be skipped: rows waiting on another column, or checks made only as each is sent. */
+    exact: boolean;
+    skipped: PlanTotals["skipReasons"];
+    token?: string;
+    expiresAt?: string;
+  };
   /** True when filled cells would run again: send `confirmOverwrite` with the start. */
   requiresConfirmation: boolean;
   /** False when no source is set up for this column, so nothing could be looked up. */
@@ -353,7 +403,7 @@ export interface RunPreview {
 }
 
 export async function describePlan(db: Db, context: RunContext, scope: RunScope, totals: PlanTotals, ready: Readiness): Promise<RunPreview> {
-  const { token, missingInputs, maxCredits, ...rows } = totals;
+  const { token, missingInputs, maxCredits, skipReasons, ...rows } = totals;
   const hitRate = context.operation ? await recentHitRate(db, context.workspaceId, context.operation) : null;
   const asked = context.kind === "ai" ? rows.toRun + rows.waiting : 0;
   const allowance = context.kind === "ai" ? await aiAllowance(db, context.workspaceId) : { actions: 0, premium: 0 };
@@ -371,9 +421,24 @@ export async function describePlan(db: Db, context: RunContext, scope: RunScope,
     },
     aiActions: { expected: asked, available: allowance.actions, premium: { expected: ready.webResearch ? asked : 0, available: allowance.premium } },
     ...(ready.target ? { actionTarget: ready.target } : {}),
+    ...(context.kind === "action" ? { confirmation: describeAction(context, totals) } : {}),
     requiresConfirmation: rows.rerun > 0,
     sourcesAvailable: ready.sources,
     previewToken: token,
+  };
+}
+
+function describeAction(context: RunContext, totals: PlanTotals): NonNullable<RunPreview["confirmation"]> {
+  const operation = context.column.operation as ActionOperation;
+  const rows = totals.toRun + totals.waiting;
+  // The send-eligibility service is asked about each address only as a preview or run reaches it, and can change its answer.
+  const exact = totals.waiting === 0 && !(operation === "add_to_sequence" && context.config.EMAIL_INTEL_SERVICE_URL);
+  return {
+    required: totals.selected > CONFIRM_ABOVE,
+    summary: actionSummary(operation, rows, exact, context.target ?? "", (context.settings as { object?: "contact" | "company" }).object),
+    rows,
+    exact,
+    skipped: totals.skipReasons,
   };
 }
 
@@ -382,19 +447,31 @@ export interface Readiness {
   sources: boolean;
   webResearch: boolean;
   target?: string;
+  binding?: string;
 }
+
+/** Puts what readiness found onto a context, for planning. */
+export const prepared = (context: RunContext, ready: Readiness, userId: string): RunContext => ({ ...context, userId, target: ready.target, binding: ready.binding });
 
 /** What a column needs outside the workbook, checked before a preview or start. Throws when an action can't be done. */
 export async function readiness(db: Db, config: Env, context: RunContext, userId: string): Promise<Readiness> {
   if (context.kind === "enrichment") return { sources: Boolean(context.plan?.steps.length), webResearch: false };
   if (context.kind === "ai") return { sources: aiConfigured(config), webResearch: (context.settings as { webResearch?: boolean }).webResearch === true };
   const operation = context.column.operation as ActionOperation;
-  const action = buildAction(operation, { config, workspaceId: context.workspaceId, workbookId: context.workbookId, runId: "", userId }, context.settings);
-  return { sources: true, webResearch: false, target: (await action.check(db)).target };
+  const action = buildAction(operation, { config, workspaceId: context.workspaceId, workbookId: context.workbookId, columnId: context.column.id, runId: "", userId }, context.settings, context.columns);
+  const { target, binding } = await action.check(db);
+  return { sources: true, webResearch: false, target, binding };
 }
 
 export async function previewRun(db: Db, config: Env, workspaceId: string, userId: string, workbookId: string, input: { columnId: string; scope: RunScope; rowIds?: number[] }): Promise<RunPreview> {
-  const context = await loadRunContext(db, config, workspaceId, workbookId, input.columnId, input.rowIds);
-  const ready = await readiness(db, config, context, userId);
-  return describePlan(db, context, input.scope, await planRows(db, context, input.scope, input.rowIds), ready);
+  const loaded = await loadRunContext(db, config, workspaceId, workbookId, input.columnId, input.rowIds);
+  const ready = await readiness(db, config, loaded, userId);
+  const context = prepared(loaded, ready, userId);
+  // One snapshot, so that the counts, the rows and the token describe the same moment.
+  const totals = await db.transaction((tx) => planRows(tx as unknown as Db, context, input.scope, input.rowIds), { isolationLevel: "repeatable read" });
+  const preview = await describePlan(db, context, input.scope, totals, ready);
+  if (preview.confirmation?.required && preview.confirmation.rows + totals.skipped.ineligible > 0 && userId) {
+    Object.assign(preview.confirmation, await issueConfirmation(db, { workspaceId, workbookId, columnId: context.column.id, userId }, { token: totals.token, summary: preview.confirmation.summary, rows: preview.confirmation.rows }));
+  }
+  return preview;
 }
