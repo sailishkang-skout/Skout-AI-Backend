@@ -113,7 +113,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRUD routes", () => {
     const inserted = rows
       ? await db
           .insert(workbookRows)
-          .values(Array.from({ length: rows }, (_, i) => ({ workbookId, position: i, source: { type: "csv", file: "a.csv" }, prospectId: `p-${i}`, crmRef: { provider: "hubspot", id: String(i) }, suppressed: i === 1 })))
+          .values(Array.from({ length: rows }, (_, i) => ({ workbookId, position: i, source: { type: "csv", file: "a.csv" }, createdAt: new Date(Date.UTC(2025, 0, 1 + i)), prospectId: `p-${i}`, crmRef: { provider: "hubspot", id: String(i) }, suppressed: i === 1 })))
           .returning()
       : [];
     if (inserted.length) {
@@ -389,6 +389,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRUD routes", () => {
       expect(rows.map((r) => [r.position, r.prospectId, r.suppressed])).toEqual([[0, "p-0", false], [1, "p-1", true], [2, "p-2", false]]);
       expect(rows[0]).toMatchObject({ source: { type: "csv", file: "a.csv" }, crmRef: { provider: "hubspot", id: "0" } });
       expect(rows.some((r) => ids.rows.some((o) => o.id === r.id))).toBe(false);
+      // Each row was added when the original was, not when the copy was made.
+      const original = await db.select().from(workbookRows).where(eq(workbookRows.workbookId, source.id)).orderBy(asc(workbookRows.position));
+      expect(rows.map((r) => r.createdAt.toISOString())).toEqual(original.map((r) => r.createdAt.toISOString()));
 
       const cells = await db.select().from(workbookCells).where(eq(workbookCells.workbookId, copy.id));
       expect(cells).toHaveLength(6);
