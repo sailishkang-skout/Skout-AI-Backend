@@ -29,6 +29,7 @@ import {
 import type { Env } from "../config/env.js";
 import { KEY_PREFIX as API_KEY_PREFIX, resolveApiKey, scopeAllows } from "../services/cops-api-credentials.service.js";
 import { registerPublicApiAuth } from "./public-api-auth.js";
+import { GITHUB_SECRET_SCANNING_PATH } from "../routes/github-secret-scanning.routes.js";
 import { isPublicApiPath } from "../routes/public-api.routes.js";
 
 /** Constant-time string compare so secret checks don't leak timing info. */
@@ -241,6 +242,8 @@ export function isPublicRoute(url: string, method?: string): boolean {
     pathname.startsWith("/api/v1/calls/recording-status") ||
     // AUTH-BE-12 — public JWKS for own-auth token verification (contains no private material).
     pathname === "/.well-known/jwks.json" ||
+    // PAPI-110: GitHub's leaked-key reports; the route checks GitHub's signature on the raw body.
+    (pathname === GITHUB_SECRET_SCANNING_PATH && method === "POST") ||
     isInviteTokenLookup
   );
 }

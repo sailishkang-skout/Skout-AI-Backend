@@ -3,6 +3,7 @@ import { createDb, reconcileCreditLedger, type Db } from "@skout/db";
 import { createLogger, withSpan } from "@skout/observability";
 import type { Env } from "../config/env.js";
 import { isRedisAvailable, redisBullMqConnection } from "../lib/redis.js";
+import { alertFields } from "../services/public-api-metrics.service.js";
 
 const log = createLogger("credit-reconciliation.worker");
 
@@ -19,11 +20,11 @@ const CRON = "15 3 * * *";
 export async function runCreditReconciliation(db: Db, triggeredBy = "schedule") {
   const report = await reconcileCreditLedger(db, { record: true, triggeredBy });
   for (const m of report.mismatches) {
-    log.error("credit ledger mismatch", { ...m, runId: report.runId });
+    log.error("credit ledger mismatch", undefined, alertFields("reconciliation_mismatch", { ...m, runId: report.runId }));
   }
   // PAPI-035: public API holds, charges and keys. Each one is an alert, like a wallet mismatch.
   for (const m of report.apiMismatches) {
-    log.error("public API credit mismatch", { ...m, runId: report.runId });
+    log.error("public API credit mismatch", undefined, alertFields("reconciliation_mismatch", { ...m, runId: report.runId }));
   }
   log.info("credit reconciliation finished", {
     runId: report.runId,
