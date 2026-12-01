@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { WorkbookV2Error, findLiveWorkbook } from "./workbook-v2.service.js";
 import { SUPPRESSED_REASON, markRowSuppression } from "./workbook-suppression.service.js";
+import { trackingCellChanges } from "./workbook-cell-changes.js";
 
 /**
  * What every column run or CRM push passes first (WB2-014). Enrichment columns are run by `workbook-run-engine.ts`;
@@ -76,13 +77,15 @@ async function rowsPresent(db: Db, workspaceId: string, workbookId: string, rowI
  */
 async function recordSuppressedSkips(db: Db, workbookId: string, columnId: string, rowIds: number[]): Promise<void> {
   if (!rowIds.length) return;
-  await db.execute(sql`
-    INSERT INTO workbook_cells (workbook_id, row_id, column_id, state, error_code)
-    SELECT r.workbook_id, r.id, ${columnId}::uuid, 'skipped', ${SUPPRESSED_REASON}
-    FROM workbook_rows r
-    WHERE r.workbook_id = ${workbookId}::uuid AND r.id IN (SELECT x::bigint FROM jsonb_array_elements_text(${JSON.stringify(rowIds)}::text::jsonb) AS x)
-    ON CONFLICT (workbook_id, row_id, column_id) DO UPDATE SET state = 'skipped', error_code = ${SUPPRESSED_REASON}, updated_at = now()
-    WHERE workbook_cells.value IS NULL`);
+  await db.execute(
+    trackingCellChanges(sql`
+      INSERT INTO workbook_cells (workbook_id, row_id, column_id, state, error_code)
+      SELECT r.workbook_id, r.id, ${columnId}::uuid, 'skipped', ${SUPPRESSED_REASON}
+      FROM workbook_rows r
+      WHERE r.workbook_id = ${workbookId}::uuid AND r.id IN (SELECT x::bigint FROM jsonb_array_elements_text(${JSON.stringify(rowIds)}::text::jsonb) AS x)
+      ON CONFLICT (workbook_id, row_id, column_id) DO UPDATE SET state = 'skipped', error_code = ${SUPPRESSED_REASON}, updated_at = now()
+      WHERE workbook_cells.value IS NULL`)
+  );
 }
 
 /**

@@ -65,7 +65,7 @@ NewRow = { cells?: { [columnId]: string | number | boolean | null },   // at mos
 Row    = { id, position, source, prospectId, crmRef, suppressed, createdAt,
            cells: { [columnId]: { value, state, confidence, creditsCharged, foundVia, verification, errorCode, updatedAt } } }
 Window = { data: (Row & { index })[],
-           window: { offset, limit, returned, matched, total, hasMore, nextOffset } }
+           window: { offset, limit, returned, matched, total, hasMore, nextOffset }, cursor }
 ```
 
 `source`, `position`, `prospectId`, `suppressed`, `createdAt` and ids are set by the server; unknown fields are refused. A row added through these routes has `source: { type: "manual" }`. Internal cell provenance is never returned, filtered on or searched.
@@ -82,6 +82,7 @@ Window = { data: (Row & { index })[],
 - `limit` is 1–500 (default 200); `offset` counts rows in the filtered, sorted list. Past the end returns `data: []` with the true `matched`. Continue with `nextOffset` while `hasMore`.
 - `columnIds` limits the cells returned (not what is filtered, sorted or searched). A 200 × 20 window is about 785 KB, so a grid should ask for visible columns.
 - All of it runs in the database over every row of the workbook. Each response comes from one snapshot, but rows added or deleted between two requests shift later offsets.
+- `cursor`, beside `data` and `window`, is where [following run changes](workbooks-v2-runs.md#following-changes-wb2-055) starts from.
 - `sort`: up to 3 of `{ columnId, direction }` or `{ field: "position" | "createdAt" | "source", direction }`. Empty cells are last in both directions; in a `number` column flagged text follows the numbers; text order follows the database collation; ties keep row order.
 - `filters`: up to 10, all must match.
   - `{ type: "value", columnId, op, value }` with `equals`, `not_equals`, `contains`, `not_contains`, `starts_with` (text ignores case), `in` (up to 100 values), `gt`/`gte`/`lt`/`lte` (a number, or an ISO date compared as text, so `2026-01-01T09:00` is after `2026-01-01`), `is_empty`, `has_value` (no `value`).

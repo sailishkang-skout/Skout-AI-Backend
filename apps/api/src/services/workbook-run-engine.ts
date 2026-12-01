@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
-import { and, asc, count, desc, eq, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, lte, ne, not, or, sql, type SQL } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { getMemberPermissions } from "@skout/auth";
 import { createLogger } from "@skout/observability";
@@ -9,13 +8,15 @@ import type { Env } from "../config/env.js";
 import { creditsFor, type CellPrice } from "./workbook-billing.service.js";
 import { SubscriptionRestrictedError } from "./cops-subscription-access.js";
 import { recordRunFinished, recordRunStarted } from "./workbook-activity.service.js";
+import { sameCellValue } from "./workbook-cell-compare.js";
+import { recordCellChanges, trackingCellChanges } from "./workbook-cell-changes.js";
 import { cellFromResult } from "./workbook-cell-provenance.js";
 import { conditionHolds } from "./workbook-conditions.js";
 import type { WorkbookCreditHolds } from "./workbook-credit-holds.js";
 import { resolveInputs, type InputMapping } from "./workbook-inputs.js";
 import type { ProviderThrottle } from "./workbook-provider-throttle.js";
-import type { Reused } from "./workbook-reuse.service.js";
-import { columnsRead, describePlan, hasValue, loadRunContext, planRows, readCells, type RunScope } from "./workbook-run-planner.js";
+import { findReusable, type Reused, type ReuseRule } from "./workbook-reuse.service.js";
+import { columnsRead, dependsOn, describePlan, hasValue, loadRunContext, planRows, readCells, type RunScope } from "./workbook-run-planner.js";
 import type { Condition, EnrichmentOperation } from "./workbook-v2-column-config.js";
 import { rowsThatMayRun, runForRow } from "./workbook-v2-runs.service.js";
 import { WorkbookV2Error, findLiveWorkbook, lockLiveWorkbook, type WorkbookActor } from "./workbook-v2.service.js";
@@ -27,7 +28,9 @@ import { buildRunProviders, runWorkbookCell, type ProviderPlan, type RunProvider
  * Starting a run writes down every row it chose, what each may cost, and the column settings, prices and provider order
  * it starts with. A worker then takes one chunk at a time under a lease: reserves the chunk's maximum, and for each
  * row asks the providers, keeps their answer, and in **one transaction** charges it, stores the cell and marks the row
- * done. So a row is never charged without its value, or twice, whenever a worker stops:
+ * done. A row whose input or condition column is still being run for that row waits, and the rest carry on (WB2-054).
+ *
+ * So a row is never charged without its value, or twice, whenever a worker stops:
  *
  *  - stopped before the answer was kept: the row is asked again (the one case a provider can be called twice);
  *  - stopped after: the kept answer is delivered, with no call;
@@ -46,6 +49,9 @@ export const RATE_LIMIT_BACKOFF_MS = 30_000;
 /** A row whose processing keeps dying is given up as an error rather than retried for ever. */
 export const MAX_ATTEMPTS = 5;
 export const RESUME_RETRY_MS = 15_000;
+/** How soon a run with only waiting rows looks again; longer when what it waits for is paused. */
+export const WAIT_MS = 2_000;
+export const PAUSED_WAIT_MS = 30_000;
 const ACTIVE = ["queued", "running", "paused"] as const;
 
 export interface RunQueue {
@@ -60,6 +66,9 @@ interface RunSettings {
   mapping: InputMapping;
   condition: Condition | null;
   price: CellPrice;
+  rule: ReuseRule;
+  /** The person confirmed that filled cells may be replaced; without it a cell holding a value is left alone. */
+  overwrite: boolean;
 }
 
 export interface RunDto {
@@ -133,6 +142,12 @@ export async function listRuns(db: Db, workspaceId: string, workbookId: string, 
   return runDtos(db, and(eq(workbookRuns.workbookId, workbookId)), limit);
 }
 
+/** The runs a browser watching a workbook is told about: unfinished ones, and ones that just ended. */
+export async function liveRuns(db: Db, workbookId: string, endedWithinMs = 10 * 60_000): Promise<RunDto[]> {
+  const since = new Date(Date.now() - endedWithinMs);
+  return runDtos(db, and(eq(workbookRuns.workbookId, workbookId), or(inArray(workbookRuns.status, [...ACTIVE]), gte(workbookRuns.finishedAt, since))), 50);
+}
+
 export async function getRun(db: Db, workspaceId: string, workbookId: string, runId: string): Promise<RunDto> {
   await findLiveWorkbook(db, workspaceId, workbookId);
   const [run] = await runDtos(db, and(eq(workbookRuns.workbookId, workbookId), eq(workbookRuns.id, runId)), 1);
@@ -152,7 +167,7 @@ export async function startRun(
   deps: { queue: RunQueue; holds: WorkbookCreditHolds | null },
   actor: WorkbookActor,
   workbookId: string,
-  input: { columnId: string; scope: RunScope; rowIds?: number[]; previewToken: string }
+  input: { columnId: string; scope: RunScope; rowIds?: number[]; previewToken: string; confirmOverwrite?: boolean }
 ): Promise<RunDto> {
   if (!deps.holds || !(await deps.queue.ready())) throw unavailable();
   const runId = await db.transaction(async (rawTx) => {
@@ -167,6 +182,7 @@ export async function startRun(
       .where(and(eq(workbookRuns.workbookId, workbookId), eq(workbookRuns.columnId, input.columnId), inArray(workbookRuns.status, [...ACTIVE])))
       .limit(1);
     if (busy) throw new WorkbookV2Error("RUN_ALREADY_ACTIVE", 409, "This column already has a run. Wait for it, resume it or cancel it first.", { runId: busy.id });
+    await refuseMutualWaiting(tx, workbookId, input.columnId, dependsOn(input.columnId, context.mapping, context.condition));
     const [run] = await tx
       .insert(workbookRuns)
       .values({
@@ -177,10 +193,18 @@ export async function startRun(
         status: "queued",
         startedBy: actor.userId,
         providerPlan: context.plan as unknown as Record<string, unknown>,
-        settings: { operation: context.operation, mapping: context.mapping, condition: context.condition ?? null, price: context.price! } satisfies RunSettings as unknown as Record<string, unknown>,
+        settings: {
+          operation: context.operation,
+          mapping: context.mapping,
+          condition: context.condition ?? null,
+          price: context.price!,
+          rule: context.rule,
+          overwrite: input.confirmOverwrite === true,
+        } satisfies RunSettings as unknown as Record<string, unknown>,
       })
       .returning({ id: workbookRuns.id });
     let seq = 0;
+    const waiting: number[] = [];
     const totals = await planRows(tx, context, input.scope, input.rowIds, async (rows) => {
       await tx.insert(workbookRunRows).values(
         rows.map((r) => ({
@@ -192,14 +216,21 @@ export async function startRun(
           result: r.reuse ? ({ ...r.reuse } as Record<string, unknown>) : r.code ? { code: r.code } : null,
         }))
       );
+      waiting.push(...rows.filter((r) => r.plannedAs === "waiting").map((r) => r.rowId));
     });
     if (totals.token !== input.previewToken) {
       throw new WorkbookV2Error("PREVIEW_STALE", 409, "The workbook, its settings or prices changed since the preview. Check the new one and start again.", {
         preview: await describePlan(tx, context, input.scope, totals),
       });
     }
-    if (totals.toRun + totals.fromCache === 0) throw new WorkbookV2Error("NOTHING_TO_RUN", 422, "No row can run with this choice.");
-    if (totals.toRun > 0 && !context.plan!.steps.length) throw new WorkbookV2Error("NO_PROVIDERS", 422, "No data source is available for this column.");
+    if (totals.toRun + totals.waiting + totals.fromCache === 0) throw new WorkbookV2Error("NOTHING_TO_RUN", 422, "No row can run with this choice.");
+    if (totals.toRun + totals.waiting > 0 && !context.plan!.steps.length) throw new WorkbookV2Error("NO_PROVIDERS", 422, "No data source is available for this column.");
+    if (totals.rerun > 0 && input.confirmOverwrite !== true) {
+      throw new WorkbookV2Error("OVERWRITE_CONFIRMATION_REQUIRED", 422, `${totals.rerun} cell${totals.rerun === 1 ? " already holds" : "s already hold"} a value. Confirm that this run may replace ${totals.rerun === 1 ? "it" : "them"} with newly found values.`, {
+        preview: await describePlan(tx, context, input.scope, totals),
+      });
+    }
+    await markQueued(tx, workbookId, input.columnId, waiting);
     await tx
       .update(workbookRuns)
       .set({ maxCredits: totals.maxCredits, rowsTotal: totals.selected, counts: { queued: totals.selected, found: 0, not_found: 0, skipped: 0, error: 0 } })
@@ -210,6 +241,37 @@ export async function startRun(
   // Left queued if this fails: the sweeper picks it up.
   await deps.queue.enqueue({ runId, workspaceId: actor.workspaceId }).catch((error) => log.warn("could not queue a run", { runId, error: error instanceof Error ? error.message : "unknown" }));
   return getRun(db, actor.workspaceId, workbookId, runId);
+}
+
+/**
+ * An unfinished run keeps the settings it started with, so after settings change it can still be waiting on a column
+ * that now reads its own. Starting that one would leave both waiting for ever.
+ */
+async function refuseMutualWaiting(tx: Db, workbookId: string, columnId: string, reads: string[]) {
+  const active = await tx
+    .select({ id: workbookRuns.id, columnId: workbookRuns.columnId, settings: workbookRuns.settings })
+    .from(workbookRuns)
+    .where(and(eq(workbookRuns.workbookId, workbookId), inArray(workbookRuns.status, [...ACTIVE])));
+  const waitsOn = new Map(
+    active.map((run) => {
+      const settings = run.settings as unknown as RunSettings | null;
+      return [run.columnId, { runId: run.id, reads: settings ? dependsOn(run.columnId, settings.mapping, settings.condition ?? undefined) : [] }] as const;
+    })
+  );
+  const seen = new Set<string>();
+  const queue = reads.map((id) => ({ id, through: waitsOn.get(id)?.runId }));
+  while (queue.length) {
+    const next = queue.pop()!;
+    if (seen.has(next.id)) continue;
+    seen.add(next.id);
+    const run = waitsOn.get(next.id);
+    for (const id of run?.reads ?? []) {
+      if (id === columnId) {
+        throw new WorkbookV2Error("DEPENDENCY_CYCLE", 422, "An unfinished run is waiting for this column, which now reads that run's result. Wait for that run or cancel it first.", { columnId, runId: next.through ?? run!.runId });
+      }
+      queue.push({ id, through: next.through ?? run!.runId });
+    }
+  }
 }
 
 export type RunAction = "pause" | "resume" | "cancel";
@@ -252,6 +314,9 @@ export async function controlRun(db: Db, deps: { queue: RunQueue; holds: Workboo
       .where(eq(workbookRuns.id, runId));
     await recordRunFinished(tx, actor.workspaceId, runId, { status: "cancelled" });
   });
+  // A cancelled run is over: a worker tells the person who started it (WB2-056). The sweeper does if this fails.
+  // Not waited for: cancelling must not hang on a queue that is down.
+  if (action === "cancel") void deps.queue.enqueue({ runId, workspaceId: actor.workspaceId }).catch(() => {});
   if (action === "resume") {
     // Twice: at once, and again for when a worker that was still letting go of the run has done so.
     for (const delay of [undefined, RESUME_RETRY_MS]) await deps.queue.enqueue({ runId, workspaceId: actor.workspaceId }, delay).catch(() => {});
@@ -259,12 +324,41 @@ export async function controlRun(db: Db, deps: { queue: RunQueue; holds: Workboo
   return getRun(db, actor.workspaceId, workbookId, runId);
 }
 
+/** Shows rows that are waiting for another column as queued, where their cell holds nothing. */
+async function markQueued(tx: Db, workbookId: string, columnId: string, rowIds: number[]) {
+  if (!rowIds.length) return;
+  await tx.execute(
+    trackingCellChanges(sql`
+      INSERT INTO workbook_cells (workbook_id, row_id, column_id, state)
+      SELECT r.workbook_id, r.id, ${columnId}::uuid, 'queued' FROM workbook_rows r
+      WHERE r.workbook_id = ${workbookId}::uuid AND r.id IN (SELECT x::bigint FROM jsonb_array_elements_text(${JSON.stringify(rowIds)}::text::jsonb) AS x)
+      ON CONFLICT (workbook_id, row_id, column_id) DO UPDATE SET state = 'queued', error_code = NULL, updated_at = now() WHERE workbook_cells.value IS NULL`)
+  );
+}
+
 /** Cells marked as waiting that hold no value go back to empty. */
 async function clearWaitingCells(tx: Db, workbookId: string, columnId: string, runId: string) {
-  await tx.execute(sql`
-    DELETE FROM workbook_cells c USING workbook_run_rows x
-    WHERE x.run_id = ${runId}::uuid AND x.status <> 'done' AND c.workbook_id = ${workbookId}::uuid AND c.column_id = ${columnId}::uuid
-      AND c.row_id = x.row_id AND c.state IN ('queued', 'running') AND c.value IS NULL`);
+  await tx.execute(
+    trackingCellChanges(sql`
+      DELETE FROM workbook_cells USING workbook_run_rows x
+      WHERE x.run_id = ${runId}::uuid AND x.status <> 'done' AND workbook_cells.workbook_id = ${workbookId}::uuid AND workbook_cells.column_id = ${columnId}::uuid
+        AND workbook_cells.row_id = x.row_id AND workbook_cells.state IN ('queued', 'running') AND workbook_cells.value IS NULL`)
+  );
+}
+
+/**
+ * Matches rows that can't be looked up yet: an unfinished run of a column they read still has the same row to do. Rows
+ * already asked, and rows that won't be looked up, wait for nothing.
+ */
+function blockedRows(workbookId: string, columnId: string, settings: RunSettings | null, pausedOnly = false): SQL {
+  // A run stored without settings has no rows of its own making, and ends without waiting for anything.
+  const upstream = settings ? dependsOn(columnId, settings.mapping, settings.condition ?? undefined) : [];
+  if (!upstream.length) return sql`false`;
+  return sql`(workbook_run_rows.planned_as IN ('run', 'waiting') AND workbook_run_rows.status IN ('pending', 'calling') AND EXISTS (
+    SELECT 1 FROM workbook_runs u JOIN workbook_run_rows ur ON ur.run_id = u.id
+    WHERE u.workbook_id = ${workbookId}::uuid AND u.status IN (${pausedOnly ? sql`'paused'` : sql`'queued', 'running', 'paused'`})
+      AND u.column_id IN (SELECT c::uuid FROM jsonb_array_elements_text(${JSON.stringify(upstream)}::text::jsonb) AS c)
+      AND ur.row_id = workbook_run_rows.row_id AND ur.status <> 'done'))`;
 }
 
 // ── The worker ────────────────────────────────────────────────────────────────
@@ -364,13 +458,16 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
       await pauseRun(db, runId, owner, refused);
       return { state: "paused", reason: refused };
     }
+    const settings = claimed.settings as unknown as RunSettings | null;
+    const blocked = blockedRows(claimed.workbookId, claimed.columnId, settings);
     const rows = await db
       .select()
       .from(workbookRunRows)
-      .where(and(eq(workbookRunRows.runId, runId), ne(workbookRunRows.status, "done"), or(isNull(workbookRunRows.notBefore), lte(workbookRunRows.notBefore, now))))
+      .where(and(eq(workbookRunRows.runId, runId), ne(workbookRunRows.status, "done"), or(isNull(workbookRunRows.notBefore), lte(workbookRunRows.notBefore, now)), not(blocked)))
       .orderBy(asc(workbookRunRows.seq))
       .limit(deps.rowsPerChunk ?? ROWS_PER_CHUNK);
-    if (!rows.length) return await finish(deps, workspaceId, runId, owner);
+    const nextStep = () => whatNext(deps, workspaceId, runId, owner, claimed.workbookId, claimed.columnId, settings);
+    if (!rows.length) return await nextStep();
 
     // The most these rows can still cost, never past what the run was confirmed for.
     const amount = Math.min(
@@ -392,7 +489,7 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
       providers.providers = deps.throttle.wrap(providers.providers, workspaceId);
       providers.verifiers = deps.throttle.wrap(providers.verifiers, workspaceId);
     }
-    const chunk: Chunk = { deps, workspaceId, runId, workbookId: claimed.workbookId, columnId: claimed.columnId, owner, settings: claimed.settings as unknown as RunSettings, plan, holdId, providers };
+    const chunk: Chunk = { deps, workspaceId, runId, workbookId: claimed.workbookId, columnId: claimed.columnId, owner, settings: settings!, plan, holdId, providers };
 
     // Marks rows whose person has opted out since, and notes their cells, before anything is done for any of them.
     const { suppressed } = await rowsThatMayRun(db, workspaceId, chunk.workbookId, chunk.columnId, rows.map((r) => r.rowId));
@@ -430,13 +527,7 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
       throw stopped.error;
     }
 
-    const [left] = await db
-      .select({ n: count(), earliest: sql<string | null>`min(${workbookRunRows.notBefore})`, ready: sql<number>`(count(*) FILTER (WHERE ${workbookRunRows.notBefore} IS NULL OR ${workbookRunRows.notBefore} <= now()))::int` })
-      .from(workbookRunRows)
-      .where(and(eq(workbookRunRows.runId, runId), ne(workbookRunRows.status, "done")));
-    if (!left!.n) return await finish(deps, workspaceId, runId, owner);
-    if (left!.ready) return { state: "more" };
-    return { state: "delayed", delayMs: Math.max(1_000, new Date(left!.earliest!).getTime() - Date.now()) };
+    return await nextStep();
   } finally {
     clearInterval(heartbeat);
     // What the chunk didn't spend is free again; the lease is given up for whoever takes the next chunk.
@@ -445,12 +536,36 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
   }
 }
 
+/** After a chunk: more rows now, rows to come back for, or the run's end. */
+async function whatNext(deps: EngineDeps, workspaceId: string, runId: string, owner: string, workbookId: string, columnId: string, settings: RunSettings | null): Promise<ChunkOutcome> {
+  const due = sql`(workbook_run_rows.not_before IS NULL OR workbook_run_rows.not_before <= now())`;
+  const blocked = blockedRows(workbookId, columnId, settings);
+  // One row that can go is enough to know, without looking through all that are left.
+  const [ready] = await deps.db
+    .select({ rowId: workbookRunRows.rowId })
+    .from(workbookRunRows)
+    .where(and(eq(workbookRunRows.runId, runId), ne(workbookRunRows.status, "done"), due, not(blocked)))
+    .orderBy(asc(workbookRunRows.seq))
+    .limit(1);
+  if (ready) return { state: "more" };
+  const [left] = await deps.db
+    .select({
+      n: sql<number>`count(*)::int`,
+      waiting: sql<number>`(count(*) FILTER (WHERE ${blocked}))::int`,
+      stuck: sql<number>`(count(*) FILTER (WHERE ${blockedRows(workbookId, columnId, settings, true)}))::int`,
+      later: sql<string | null>`min(workbook_run_rows.not_before) FILTER (WHERE workbook_run_rows.not_before > now())`,
+    })
+    .from(workbookRunRows)
+    .where(and(eq(workbookRunRows.runId, runId), ne(workbookRunRows.status, "done")));
+  if (!left!.n) return finish(deps, workspaceId, runId, owner);
+  const waits = [
+    ...(left!.waiting ? [left!.stuck === left!.waiting ? PAUSED_WAIT_MS : WAIT_MS] : []),
+    ...(left!.later ? [Math.max(1_000, new Date(left!.later).getTime() - Date.now())] : []),
+  ];
+  return { state: "delayed", delayMs: waits.length ? Math.min(...waits) : WAIT_MS };
+}
+
 async function finish(deps: EngineDeps, workspaceId: string, runId: string, owner: string): Promise<ChunkOutcome> {
-  const [remaining] = await deps.db.select({ n: count() }).from(workbookRunRows).where(and(eq(workbookRunRows.runId, runId), ne(workbookRunRows.status, "done")));
-  if (remaining!.n) {
-    const [first] = await deps.db.select({ at: sql<string | null>`min(${workbookRunRows.notBefore})` }).from(workbookRunRows).where(and(eq(workbookRunRows.runId, runId), ne(workbookRunRows.status, "done")));
-    return { state: "delayed", delayMs: Math.max(1_000, first!.at ? new Date(first!.at).getTime() - Date.now() : 1_000) };
-  }
   return deps.db.transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
     const [done] = await tx
@@ -487,13 +602,20 @@ async function processRow(chunk: Chunk, row: RunRow, suppressed: boolean): Promi
   }
   if (row.plannedAs === "reuse") return deliver(chunk, row, { kind: "reuse", reused: row.result as unknown as Reused });
   // Opted out when the run started but not now: still left out, as the person was shown.
-  if (row.plannedAs !== "run") return deliver(chunk, row, { kind: "skip", code: (row.result as { code?: string } | null)?.code ?? row.plannedAs });
+  if (row.plannedAs !== "run" && row.plannedAs !== "waiting") return deliver(chunk, row, { kind: "skip", code: (row.result as { code?: string } | null)?.code ?? row.plannedAs });
 
   // The row as it is now: an input cleared or a condition no longer met costs nothing.
   const cells = (await readCells(db, workbookId, [row.rowId], columnsRead(columnId, settings.mapping, settings.condition ?? undefined))).get(row.rowId)!;
   const resolved = resolveInputs(settings.operation, settings.mapping, cells);
   if (!resolved.ok) return deliver(chunk, row, { kind: "skip", code: resolved.code });
   if (!conditionHolds(settings.condition ?? undefined, cells)) return deliver(chunk, row, { kind: "skip", code: "condition" });
+  // Filled since the preview, in a run that wasn't confirmed to replace anything: nothing to look up.
+  if (!settings.overwrite && hasValue(cells.get(columnId))) return deliver(chunk, row, { kind: "skip", code: "already_filled" });
+  // A row that waited for its inputs could not be matched against stored values at the start, so it is now.
+  if (row.plannedAs === "waiting" && row.status === "pending") {
+    const reused = await storedValue(chunk, row.rowId, resolved.inputs);
+    if (reused) return deliver(chunk, row, { kind: "reuse", reused });
+  }
 
   await db.transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
@@ -503,10 +625,12 @@ async function processRow(chunk: Chunk, row: RunRow, suppressed: boolean): Promi
       .set({ status: "calling", attempts: sql`attempts + 1`, updatedAt: new Date() })
       .where(and(eq(workbookRunRows.runId, chunk.runId), eq(workbookRunRows.rowId, row.rowId)));
     if (!hasValue(cells.get(columnId))) {
-      await tx.execute(sql`
-        INSERT INTO workbook_cells (workbook_id, row_id, column_id, state)
-        SELECT r.workbook_id, r.id, ${columnId}::uuid, 'running' FROM workbook_rows r WHERE r.workbook_id = ${workbookId}::uuid AND r.id = ${row.rowId}
-        ON CONFLICT (workbook_id, row_id, column_id) DO UPDATE SET state = 'running', error_code = NULL, updated_at = now() WHERE workbook_cells.value IS NULL`);
+      await tx.execute(
+        trackingCellChanges(sql`
+          INSERT INTO workbook_cells (workbook_id, row_id, column_id, state)
+          SELECT r.workbook_id, r.id, ${columnId}::uuid, 'running' FROM workbook_rows r WHERE r.workbook_id = ${workbookId}::uuid AND r.id = ${row.rowId}
+          ON CONFLICT (workbook_id, row_id, column_id) DO UPDATE SET state = 'running', error_code = NULL, updated_at = now() WHERE workbook_cells.value IS NULL`)
+      );
     }
   });
 
@@ -541,6 +665,19 @@ async function processRow(chunk: Chunk, row: RunRow, suppressed: boolean): Promi
   await deliver(chunk, row, { kind: "answer", result, inputs: resolved.inputs });
 }
 
+async function storedValue(chunk: Chunk, rowId: number, inputs: ColumnInputs): Promise<Reused | undefined> {
+  const { deps, workspaceId, workbookId, settings } = chunk;
+  const [row] = await deps.db.select({ prospectId: workbookRows.prospectId }).from(workbookRows).where(and(eq(workbookRows.workbookId, workbookId), eq(workbookRows.id, rowId)));
+  if (!row?.prospectId) return undefined;
+  try {
+    const found = await findReusable(deps.db, { workspaceId, operation: settings.operation, rule: settings.rule, rows: [{ rowId, prospectId: row.prospectId, inputs }] });
+    return found.get(rowId);
+  } catch (error) {
+    log.warn("reuse lookup failed; the row runs as usual", { workbookId, error: error instanceof Error ? error.name : "unknown" });
+    return undefined;
+  }
+}
+
 /** Charges what is owed, stores the cell and marks the row done, all or nothing. */
 async function deliver(chunk: Chunk, row: RunRow, delivery: Delivery): Promise<void> {
   const { deps, workbookId, columnId, runId } = chunk;
@@ -559,7 +696,7 @@ async function deliver(chunk: Chunk, row: RunRow, delivery: Delivery): Promise<v
         .select({ value: workbookCells.value })
         .from(workbookCells)
         .where(and(eq(workbookCells.workbookId, workbookId), eq(workbookCells.rowId, row.rowId), eq(workbookCells.columnId, columnId)));
-      const kept = existing !== undefined && existing.value !== null;
+      const kept = existing !== undefined && existing.value !== null && existing.value !== "";
       let outcome: "found" | "not_found" | "skipped" | "error" = "skipped";
       let charged = 0;
       let cell: Partial<typeof workbookCells.$inferInsert> | null = null;
@@ -570,13 +707,17 @@ async function deliver(chunk: Chunk, row: RunRow, delivery: Delivery): Promise<v
       } else if (delivery.kind === "reuse") {
         outcome = "found";
         const { value, verification, provenance } = delivery.reused;
-        cell = { state: "found", value, verification, foundVia: "cache", creditsCharged: 0, internalProvenance: provenance };
+        if (kept && !chunk.settings.overwrite) outcome = "skipped";
+        else if (!kept || !sameCellValue(chunk.settings.operation, existing!.value, value)) {
+          cell = { state: "found", value, verification, foundVia: "cache", creditsCharged: 0, internalProvenance: provenance };
+        }
       } else {
         const { result } = delivery;
         outcome = result.status === "found" ? "found" : result.status === "not_found" ? "not_found" : result.status === "error" ? "error" : "skipped";
         const record = cellFromResult(result);
         // A re-run replaces a value only with a different found one, and charges only for that (RUN-6).
-        const nothingNew = kept && (result.status !== "found" || isDeepStrictEqual(existing!.value, record.value));
+        if (kept && !chunk.settings.overwrite) outcome = "skipped";
+        const nothingNew = kept && (!chunk.settings.overwrite || result.status !== "found" || sameCellValue(chunk.settings.operation, existing!.value, record.value));
         if (!nothingNew) {
           if (present && result.status === "found" && result.credits > 0) {
             if (!chunk.holdId) throw new WorkbookV2Error("CHARGE_OVER_HOLD", 409, "Nothing was reserved for this value.");
@@ -595,6 +736,7 @@ async function deliver(chunk: Chunk, row: RunRow, delivery: Delivery): Promise<v
           .insert(workbookCells)
           .values({ workbookId, rowId: row.rowId, columnId, ...values })
           .onConflictDoUpdate({ target: [workbookCells.workbookId, workbookCells.rowId, workbookCells.columnId], set: values });
+        await recordCellChanges(tx, workbookId, columnId, [row.rowId]);
       }
       await tx
         .update(workbookRunRows)

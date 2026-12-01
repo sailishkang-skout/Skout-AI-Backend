@@ -12,6 +12,7 @@ import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
 import { isPublicRoute } from "../plugins/auth.js";
 import { importStorage, reportKey, uploadKey, withTempFile } from "../services/workbook-import-storage.js";
+import { liveTiming } from "./workbook-v2-live.routes.js";
 
 /**
  * WB2-015, PRD SEC-1: nobody can see or touch another workspace's workbooks through any Workbooks V2 route.
@@ -186,6 +187,8 @@ function notFoundCases(): Case[] {
     on(`POST /workbooks-v2/:id/runs/:runId/${action}`, `${action} their run`, (_, t) => ({ method: "POST", path: `/${t.workbook}/runs/${t.run}/${action}`, body: {} }), 409);
     on(`POST /workbooks-v2/:id/runs/:runId/${action}`, `${action} their run through my workbook`, (m, t) => ({ method: "POST", path: `/${m.workbook}/runs/${t.run}/${action}`, body: {} }), 409);
   }
+  on("GET /workbooks-v2/:id/changes", "follow their workbook", (_, t) => ({ method: "GET", path: `/${t.workbook}/changes` }));
+  on("GET /workbooks-v2/:id/events", "stream their workbook", (_, t) => ({ method: "GET", path: `/${t.workbook}/events` }));
   on("GET /workbooks-v2/:id/columns/input-suggestions", "see their column names", (_, t) => ({ method: "GET", path: `/${t.workbook}/columns/input-suggestions?operation=find_email` }));
   on("HEAD /workbooks-v2/:id/columns/input-suggestions", "see their column names", (_, t) => ({ method: "HEAD", path: `/${t.workbook}/columns/input-suggestions?operation=find_email` }));
   const [GET, PATCH, DEL] = ["GET /workbooks-v2/:id", "PATCH /workbooks-v2/:id", "DELETE /workbooks-v2/:id"];
@@ -673,6 +676,9 @@ describe.skipIf(!hasDatabase && !mustRun)("Workbooks V2 tenant isolation", () =>
   }
 
   beforeAll(async () => {
+    // An event stream otherwise stays open for a minute.
+    liveTiming.streamMs = 0;
+    liveTiming.checkMs = 1;
     expect(hasDatabase, "the tenant isolation suite needs DATABASE_URL").toBe(true);
     ({ db, sql } = createDb(base.DATABASE_URL!));
     const collect = (message: unknown) =>

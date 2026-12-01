@@ -6,6 +6,8 @@ import { loadEnv } from "../config/env.js";
 import { isRedisAvailable, redisBullMqConnection } from "../lib/redis.js";
 import { runWorkbookRunJob } from "../services/workbook-run.runner.js";
 import { workbookCreditHolds } from "../services/workbook-credit-holds.js";
+import { pruneCellChanges } from "../services/workbook-cell-changes.js";
+import { notifyRunFinished, notifyUnannouncedRuns } from "../services/workbook-run-notifications.service.js";
 import { createProviderThrottle } from "../services/workbook-provider-throttle.js";
 import { abandonedRuns, processRunChunk, type EngineDeps, type RunQueue } from "../services/workbook-run-engine.js";
 import { WORKBOOK_RUN_QUEUE, WORKBOOK_V2_RUN_QUEUE, closeWorkbookV2RunQueue, workbookV2RunQueue, type WorkbookRunJobPayload } from "./workbook-run.queue.js";
@@ -20,14 +22,25 @@ export async function handleWorkbookV2RunJob(deps: EngineDeps, queue: RunQueue, 
   const outcome = await processRunChunk(deps, job.workspaceId, job.runId);
   if (outcome.state === "more") await queue.enqueue(job);
   if (outcome.state === "delayed") await queue.enqueue(job, outcome.delayMs);
+  // Does nothing unless the run has ended, and nothing twice. The run's own outcome never depends on it.
+  if (outcome.state === "completed" || outcome.state === "stopped") {
+    await notifyRunFinished(deps.db, deps.config, job.workspaceId, job.runId).catch((error) =>
+      log.warn("could not tell anyone a run ended; the sweeper tries again", { runId: job.runId, error: error instanceof Error ? error.name : "unknown" })
+    );
+  }
   return outcome;
 }
 
-/** Queues again every run nobody is working on, and frees expired holds of runs that stopped. */
-export async function sweepWorkbookV2Runs(deps: Pick<EngineDeps, "db" | "holds">, queue: RunQueue) {
+/**
+ * Queues again every run nobody is working on, frees expired holds of runs that stopped, sends notifications that are
+ * still owed and forgets old cell changes.
+ */
+export async function sweepWorkbookV2Runs(deps: Pick<EngineDeps, "db" | "holds" | "config">, queue: RunQueue) {
   const abandoned = await abandonedRuns(deps.db);
   for (const job of abandoned) await queue.enqueue(job);
   await deps.holds.releaseExpired();
+  await notifyUnannouncedRuns(deps.db, deps.config);
+  await pruneCellChanges(deps.db);
   return abandoned.length;
 }
 
