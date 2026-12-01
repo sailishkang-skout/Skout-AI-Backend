@@ -12,12 +12,12 @@ import {
   vi,
 } from "vitest";
 import { createDb, postCreditTransaction, schema } from "@skout/db";
-import type { EnrichmentEngine, EnrichmentOutcome } from "@skout/pal";
+import type { EnrichmentEngine } from "@skout/pal";
 import type {
   IcpConfig,
   ScoreInput,
   ScoreResult,
-} from "../../services/enrichment/ai-client.js";
+} from "../services/enrichment/ai-client.js";
 import { loadEnv } from "../config/env.js";
 import { registerPublicApiAuth } from "../plugins/public-api-auth.js";
 import { createMemoryFailedAuthLimiter } from "../lib/failed-auth-limiter.js";
@@ -26,7 +26,6 @@ import { ApiPricingService } from "../services/api-pricing.service.js";
 import { createPublicApiKey } from "../services/public-api-keys.service.js";
 import { availableCredits } from "../services/api-credits.service.js";
 import { recordChargedDatum } from "../services/api-datum-cache.service.js";
-import { vendorProspectId } from "../services/vendor-search.service.js";
 import type { EmailIntelVerifyResult } from "../services/email-intel.service.js";
 import { publicApiPlugin } from "./plugin.js";
 import { createPublicEndpoints } from "./index.js";
@@ -44,17 +43,10 @@ import { createScoresEndpoint } from "./endpoints/scores.js";
 
 const osGet = vi.fn();
 const osSearch = vi.fn();
-const researchCompany = vi.fn();
 vi.mock("@skout/opensearch", async (orig) => ({
   ...(await orig<typeof import("@skout/opensearch")>()),
   getProspectById: (...args: unknown[]) => osGet(...args),
   searchProspects: (...args: unknown[]) => osSearch(...args),
-}));
-vi.mock("../services/enrichment/research.service.js", async (orig) => ({
-  ...(await orig<
-    typeof import("../services/enrichment/research.service.js")
-  >()),
-  getCompany: (...args: unknown[]) => researchCompany(...args),
 }));
 
 /** PAPI-111: every public endpoint has an explicit cross-workspace isolation case. */
@@ -62,8 +54,6 @@ const url = process.env.COPS_TEST_DATABASE_URL;
 const maybe = url ? describe : describe.skip;
 const PEPPER = randomBytes(32).toString("base64");
 const codec = createPublicIdCodec(PEPPER);
-const env = { OPENSEARCH_URL: "https://os.test" } as never;
-
 const ALL_SCOPES = [
   "search:read",
   "people:read",
@@ -273,6 +263,12 @@ maybe("PAPI-111 public API tenant isolation suite", () => {
       .values({ workspaceId: b.ws, name: "B Captured Co", domain: null })
       .returning();
     bCompanyWsId = bCompany!.id;
+    await db.insert(schema.enrichmentIdentities).values({
+      workspaceId: b.ws,
+      entityType: "company",
+      canonicalKey: "company:b-captured-co",
+      entityId: bCompanyWsId,
+    });
     await db.insert(schema.companyJobRoles).values({
       workspaceId: b.ws,
       companyId: bCompanyWsId,
@@ -530,21 +526,6 @@ maybe("PAPI-111 public API tenant isolation suite", () => {
       ],
       total: 1,
     });
-    researchCompany.mockReset();
-    researchCompany.mockImplementation(
-      async (_db: unknown, ws: string, id: string) =>
-        ws === b.ws && id === bCompanyWsId
-          ? {
-              id: bCompanyWsId,
-              name: "B Captured Co",
-              domain: null,
-              industry: null,
-              employeeCount: null,
-              linkedinUrl: null,
-              capture: {},
-            }
-          : null,
-    );
   });
 
   afterEach(() => {
@@ -574,7 +555,6 @@ maybe("PAPI-111 public API tenant isolation suite", () => {
   });
 
   it("A cannot read B data or B's cache, and balances remain exact", async () => {
-    const aBefore = await availableCredits(db, a.ws);
     const bBefore = await availableCredits(db, b.ws);
     const bPersonPublicId = codec.encode("person", bPersonId);
     const bCompanyPublicId = codec.encode("company", `ws:${bCompanyWsId}`);
@@ -728,27 +708,41 @@ maybe("PAPI-111 public API tenant isolation suite", () => {
     });
   });
 
+  it("lets workspace B match and read its own seeded captured company", async () => {
+    const matched = await inject("POST", b.key, "/companies/match", {
+      linkedin_url: "https://www.linkedin.com/company/b-captured-co/about/",
+    });
+    expect(matched.statusCode).toBe(200);
+    expect(matched.json().data.name).toBe("B Captured Co");
+
+    const bCompanyPublicId = codec.encode("company", `ws:${bCompanyWsId}`);
+    const read = await inject(
+      "GET",
+      b.key,
+      `/companies/${encodeURIComponent(bCompanyPublicId)}`,
+    );
+    expect(read.statusCode).toBe(200);
+    expect(read.json().data.name).toBe("B Captured Co");
+  });
+
   it("shares no Idempotency-Key response or balance across workspaces", async () => {
     const bBefore = await availableCredits(db, b.ws);
     const sharedKey = randomUUID();
-    const aBody = {
-      url: "https://hooks.isolation.test/a-same-key",
+    const sameBody = {
+      url: "https://hooks.isolation.test/same-key",
       events: ["credits.low"],
     };
-    const bBody = {
-      url: "https://hooks.isolation.test/b-same-key",
-      events: ["api_key.expiring"],
-    };
-    const forA = await inject("POST", a.key, "/webhooks", aBody, {
+    const forA = await inject("POST", a.key, "/webhooks", sameBody, {
       "idempotency-key": sharedKey,
     });
-    const forB = await inject("POST", b.key, "/webhooks", bBody, {
+    const forB = await inject("POST", b.key, "/webhooks", sameBody, {
       "idempotency-key": sharedKey,
     });
     expect(forA.statusCode).toBe(201);
     expect(forB.statusCode).toBe(201);
-    expect(forB.json().data.url).toBe(bBody.url);
-    expect(forB.json().data.url).not.toBe(forA.json().data.url);
+    expect(forA.json().data.url).toBe(sameBody.url);
+    expect(forB.json().data.url).toBe(sameBody.url);
+    expect(forB.json().data.id).not.toBe(forA.json().data.id);
     expect(await availableCredits(db, b.ws)).toMatchObject({
       balance: bBefore.balance,
       held: bBefore.held,
