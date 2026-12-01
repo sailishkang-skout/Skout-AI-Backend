@@ -18,8 +18,19 @@ export interface QuotaResult {
 }
 
 export interface QuotaStore {
-  tryConsume(kind: QuotaKind, keyId: string, units: number, limit: number, now?: Date): Promise<QuotaResult>;
-  refund(kind: QuotaKind, keyId: string, units: number, now?: Date): Promise<void>;
+  tryConsume(
+    kind: QuotaKind,
+    keyId: string,
+    units: number,
+    limit: number,
+    now?: Date,
+  ): Promise<QuotaResult>;
+  refund(
+    kind: QuotaKind,
+    keyId: string,
+    units: number,
+    now?: Date,
+  ): Promise<void>;
   used(kind: QuotaKind, keyId: string, now?: Date): Promise<number>;
 }
 
@@ -27,9 +38,12 @@ function utcDate(now: Date): string {
   return now.toISOString().slice(0, 10);
 }
 function nextMidnight(now: Date): Date {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+  return new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1),
+  );
 }
-const keyFor = (kind: QuotaKind, keyId: string, now: Date) => `papi:quota:${kind}:${keyId}:${utcDate(now)}`;
+const keyFor = (kind: QuotaKind, keyId: string, now: Date) =>
+  `papi:quota:${kind}:${keyId}:${utcDate(now)}`;
 
 // KEYS[1] = counter, ARGV = units, limit, expire-at (unix s). Returns [ok(1/0), used].
 const TRY_CONSUME = `
@@ -41,20 +55,40 @@ redis.call('EXPIREAT', KEYS[1], ARGV[3])
 return {1, used}
 `;
 
+const REFUND = `
+local ttl = redis.call('PTTL', KEYS[1])
+local left = redis.call('DECRBY', KEYS[1], ARGV[1])
+if left < 0 then
+  if ttl > 0 then
+    redis.call('SET', KEYS[1], '0', 'PX', ttl)
+  else
+    redis.call('SET', KEYS[1], '0')
+  end
+  return 0
+end
+return left
+`;
+
 export function createRedisQuotaStore(redis: Redis): QuotaStore {
   return {
     async tryConsume(kind, keyId, units, limit, now = new Date()) {
       const resetsAt = nextMidnight(now);
       // Keep the counter a day past the reset so a late refund still lands on the right day.
       const expireAt = Math.floor(resetsAt.getTime() / 1000) + 86_400;
-      const [ok, used] = (await redis.eval(TRY_CONSUME, 1, keyFor(kind, keyId, now), units, limit, expireAt)) as [number, number];
+      const [ok, used] = (await redis.eval(
+        TRY_CONSUME,
+        1,
+        keyFor(kind, keyId, now),
+        units,
+        limit,
+        expireAt,
+      )) as [number, number];
       return { ok: ok === 1, used, limit, resetsAt };
     },
     async refund(kind, keyId, units, now = new Date()) {
       if (units <= 0) return;
       const k = keyFor(kind, keyId, now);
-      const left = await redis.decrby(k, units);
-      if (left < 0) await redis.set(k, "0", "KEEPTTL");
+      await redis.eval(REFUND, 1, k, units);
     },
     async used(kind, keyId, now = new Date()) {
       return Number((await redis.get(keyFor(kind, keyId, now))) ?? 0);
@@ -69,9 +103,15 @@ export function createMemoryQuotaStore(): QuotaStore {
     async tryConsume(kind, keyId, units, limit, now = new Date()) {
       const k = keyFor(kind, keyId, now);
       const used = counts.get(k) ?? 0;
-      if (used + units > limit) return { ok: false, used, limit, resetsAt: nextMidnight(now) };
+      if (used + units > limit)
+        return { ok: false, used, limit, resetsAt: nextMidnight(now) };
       counts.set(k, used + units);
-      return { ok: true, used: used + units, limit, resetsAt: nextMidnight(now) };
+      return {
+        ok: true,
+        used: used + units,
+        limit,
+        resetsAt: nextMidnight(now),
+      };
     },
     async refund(kind, keyId, units, now = new Date()) {
       const k = keyFor(kind, keyId, now);

@@ -5,6 +5,7 @@ import { createDb, postCreditTransaction, schema } from "@skout/db";
 import { invalidateWorkspaceAccess, recordPrivilegedAction } from "@skout/auth";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
+import { addRows, type NewRow } from "../services/workbook-rows.service.js";
 import { withFailingCellInserts } from "../test/failing-cell-inserts.js";
 import {
   recordCrmPush,
@@ -117,6 +118,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 activity log", () => {
       .reverse()
       .map(({ type, details }) => ({ type, details }));
   }
+  /** Rows added the way server code adds them, which alone may name a source. */
+  const addFrom = (u: User, wb: string, rows: NewRow[]) => addRows(db, { workspaceId: u.workspaceId, userId: u.userId }, wb, rows);
   const records = (wb: string) => db.select().from(auditLogs).where(eq(auditLogs.entityId, wb)).orderBy(asc(auditLogs.createdAt), asc(auditLogs.id));
 
   beforeAll(async () => {
@@ -148,7 +151,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 activity log", () => {
       const u = await user();
       const wb = await book(u);
       const sources = ["csv", "csv", "csv", "list", "list", "hubspot", "webhook", "paste"];
-      await ok(u, "POST", `/${wb}/rows/bulk`, { rows: [...sources.map((type) => ({ source: { type } })), {}] });
+      await addFrom(u, wb, [...sources.map((type) => ({ source: { type } })), {}]);
       const events = await feed(u, wb);
       expect(events.map((e) => [e.details.source, e.details.rows]).sort()).toEqual(
         [["csv", 3], ["hubspot", 1], ["list", 2], ["manual", 1], ["paste", 1], ["webhook", 1]].sort()
@@ -160,7 +163,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 activity log", () => {
       const u = await user();
       const wb = await book(u);
       const rows = Array.from({ length: 60 }, (_, i) => ({ source: { type: i < 10 ? "csv" : `kind_${i}` } }));
-      await ok(u, "POST", `/${wb}/rows/bulk`, { rows });
+      await addFrom(u, wb, rows);
       const events = await feed(u, wb);
       expect(events).toHaveLength(20);
       expect(events.reduce((sum, e) => sum + e.details.rows, 0)).toBe(60);
@@ -172,7 +175,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 activity log", () => {
       const u = await user();
       const wb = await book(u);
       const col = await input(u, wb);
-      await ok(u, "POST", `/${wb}/rows`, { cells: { [col]: "cell-secret" }, source: { type: "webhook", token: "tok-secret", url: "https://x.example.com/?k=url-secret" }, crmRef: { provider: "hubspot", id: "crm-secret" } });
+      await addFrom(u, wb, [{ cells: { [col]: "cell-secret" }, source: { type: "webhook", token: "tok-secret", url: "https://x.example.com/?k=url-secret" }, crmRef: { provider: "hubspot", id: "crm-secret" } }]);
       expect(JSON.stringify(await records(wb))).not.toMatch(/-secret/);
       expect((await call(u, "GET", `/${wb}/activity`)).body).not.toMatch(/-secret/);
     });

@@ -6,6 +6,16 @@ import { PublicApiError, isPublicApiErrorCode, publicApiError, publicRequestId, 
 import { runPipeline, type PublicApiDeps, type PublicEndpoint } from "./pipeline.js";
 import { assertEndpointScope, PUBLIC_API_SCOPE_MAP } from "./scopes.js";
 
+/**
+ * The caller's country, as the website edge reported it (Vercel's geo lookup). Caddy only lets this
+ * header through on /api/public/* with the edge secret, so it can't be forged; anything that isn't a
+ * two-letter code is ignored (PAPI-094).
+ */
+export function edgeCountry(header: unknown): string | null {
+  const v = Array.isArray(header) ? header[0] : header;
+  return typeof v === "string" && /^[A-Za-z]{2}$/.test(v) ? v.toUpperCase() : null;
+}
+
 /** 1 MB request body limit (CONV-10, PRD §9.5). */
 export const PUBLIC_API_BODY_LIMIT = 1_048_576;
 
@@ -93,6 +103,7 @@ export async function publicApiPlugin(app: FastifyInstance, opts: PublicApiPlugi
         priceApplied: request.publicApi?.priceApplied ?? null,
         latencyMs: Date.now() - started,
         ip: request.ip,
+        country: edgeCountry(request.headers["x-skout-country"]),
         userAgent: (request.headers["user-agent"] as string | undefined) ?? null,
       });
     } catch (err) {

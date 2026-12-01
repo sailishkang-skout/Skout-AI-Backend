@@ -5,6 +5,7 @@ import { reconcileCreditLedger, type Db } from "@skout/db";
 import { copsErrorBody, copsErrorStatus, isValidIdempotencyKey, resolveCorrelationId } from "@skout/shared";
 import { getMemberPermissions } from "@skout/auth";
 import { copsIdempotencyStore, requireAnyCopsPermission } from "../services/cops-platform.service.js";
+import { publicApiOpsGate } from "./cops-public-api-gate.js";
 import { withCopsIdempotentReply, type CopsCapturingReply } from "../services/cops-idempotent.js";
 import {
   loadProvisionings,
@@ -54,7 +55,8 @@ export async function copsProvisioningRoutes(app: FastifyInstance, opts: { db: D
   const perms = (ws: string, user: string) => getMemberPermissions(db, ws, user);
   const writeGate = requireAnyCopsPermission(["onboarding:write", "commercial:send"], perms);
   const readGate = requireAnyCopsPermission(["onboarding:read", "commercial:read", "credits:read"], perms);
-  const adjustGate = requireAnyCopsPermission(["credits:adjust"], perms);
+  // PAPI-093 (OPS-4): credit changes also need ops:access in the Skout workspace, even in shadow mode.
+  const adjustGate = publicApiOpsGate(app, db, ["credits:adjust"]);
   const idempotency = copsIdempotencyStore(db);
   const inviteBaseUrl = productAppUrl(app.config.INVITE_BASE_URL ?? app.config.FRONTEND_URL ?? "http://localhost:3000");
   const deps: ProvisioningDeps = opts.deps ?? {
