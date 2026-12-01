@@ -43,6 +43,8 @@ export interface PasteInput {
 export interface PasteResult {
   /** Rows created. */
   added: number;
+  /** Their ids, in the block's order, so that a paste can be undone (WB2-071). */
+  addedRowIds: number[];
   /** Existing rows the paste wrote to. */
   updated: number;
   cellsWritten: number;
@@ -150,6 +152,7 @@ export async function pasteIntoWorkbook(db: Db, actor: WorkbookActor, workbookId
 
     const result: PasteResult = {
       added: fresh.length,
+      addedRowIds: [],
       updated: 0,
       cellsWritten: 0,
       cellsCleared: 0,
@@ -216,6 +219,7 @@ export async function pasteIntoWorkbook(db: Db, actor: WorkbookActor, workbookId
         }
         const rowId = idAt.get(firstPosition + made)!;
         made += 1;
+        result.addedRowIds.push(rowId);
         targets.forEach((target, c) => {
           const cell = rowCells[c]!;
           report(under.length + i, target, cell);

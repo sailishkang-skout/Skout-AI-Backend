@@ -192,6 +192,12 @@ function notFoundCases(): Case[] {
   on("POST /workbooks-v2/:id/ai-test", "test an AI column on their rows", (_, t) => ({ method: "POST", path: `/${t.workbook}/ai-test`, body: { config: { prompt: "x", output: { type: "text" } } } }), 503);
   on("POST /workbooks-v2/:id/ai-test", "test on their rows through my workbook", (m, t) => ({ method: "POST", path: `/${m.workbook}/ai-test`, body: { config: { prompt: "x", output: { type: "text" } }, rowIds: [t.row1] } }), 503);
   on("GET /workbooks-v2/:id/crm-targets/:provider/:object", "read CRM fields for their workbook", (_, t) => ({ method: "GET", path: `/${t.workbook}/crm-targets/hubspot/contact` }), 422);
+  on("GET /workbooks-v2/:id/views", "list their saved views", (_, t) => ({ method: "GET", path: `/${t.workbook}/views` }));
+  on("POST /workbooks-v2/:id/views", "save a view in their workbook", (_, t) => ({ method: "POST", path: `/${t.workbook}/views`, body: { name: "planted" } }));
+  on("PATCH /workbooks-v2/:id/views/:viewId", "rename their view", (_, t) => ({ method: "PATCH", path: `/${t.workbook}/views/${t.view}`, body: { name: "taken over" } }));
+  on("PATCH /workbooks-v2/:id/views/:viewId", "rename their view through my workbook", (m, t) => ({ method: "PATCH", path: `/${m.workbook}/views/${t.view}`, body: { name: "taken over" } }));
+  on("DELETE /workbooks-v2/:id/views/:viewId", "delete their view", (_, t) => ({ method: "DELETE", path: `/${t.workbook}/views/${t.view}` }));
+  on("DELETE /workbooks-v2/:id/views/:viewId", "delete their view through my workbook", (m, t) => ({ method: "DELETE", path: `/${m.workbook}/views/${t.view}` }));
   on("GET /workbooks-v2/:id/changes", "follow their workbook", (_, t) => ({ method: "GET", path: `/${t.workbook}/changes` }));
   on("GET /workbooks-v2/:id/events", "stream their workbook", (_, t) => ({ method: "GET", path: `/${t.workbook}/events` }));
   on("GET /workbooks-v2/:id/columns/input-suggestions", "see their column names", (_, t) => ({ method: "GET", path: `/${t.workbook}/columns/input-suggestions?operation=find_email` }));
@@ -462,6 +468,8 @@ const collectionCases: Case[] = [
   { route: "GET /workbooks-v2/status", name: "feature status", send: () => ({ method: "GET", path: "/status" }) },
   { route: "HEAD /workbooks-v2/status", name: "feature status", send: () => ({ method: "HEAD", path: "/status" }) },
   { route: "GET /workbooks-v2", name: "list", send: () => ({ method: "GET", path: "" }) },
+  { route: "GET /workbooks-v2/deleted", name: "list deleted", send: () => ({ method: "GET", path: "/deleted" }) },
+  { route: "HEAD /workbooks-v2/deleted", name: "list deleted", send: () => ({ method: "HEAD", path: "/deleted" }) },
   { route: "HEAD /workbooks-v2", name: "list", send: () => ({ method: "HEAD", path: "" }) },
   { route: "POST /workbooks-v2", name: "create", send: () => ({ method: "POST", path: "", body: { name: "new" } }) },
   { route: "GET /workbooks-v2/credit-limits", name: "read spending limits", send: () => ({ method: "GET", path: "/credit-limits" }) },

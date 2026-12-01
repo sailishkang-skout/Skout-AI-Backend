@@ -65,7 +65,7 @@ const pasteBody = z
 const scalar = z.union([text(1_000), z.number().finite(), z.boolean()]);
 const isoDate = text(40).refine((v) => /^\d{4}-\d{2}-\d{2}([T ].*)?$/.test(v), "an ISO date");
 const valueFilter = <O extends z.ZodTypeAny, V extends z.ZodTypeAny>(op: O, value: V) => z.object({ type: z.literal("value"), columnId: uuid, op, value }).strict();
-const filter = z.union([
+export const rowFilter = z.union([
   valueFilter(z.enum(["equals", "not_equals"]), scalar),
   valueFilter(z.enum(["contains", "not_contains", "starts_with"]), text(1_000, 1)),
   valueFilter(z.literal("in"), z.array(scalar).min(1).max(100)),
@@ -75,7 +75,7 @@ const filter = z.union([
   z.object({ type: z.literal("source"), sources: z.array(slug).min(1).max(20) }).strict(),
 ]);
 const direction = z.enum(["asc", "desc"]).default("asc");
-const sortKey = z.union([z.object({ columnId: uuid, direction }).strict(), z.object({ field: z.enum(["position", "createdAt", "source"]), direction }).strict()]);
+export const rowSort = z.union([z.object({ columnId: uuid, direction }).strict(), z.object({ field: z.enum(["position", "createdAt", "source"]), direction }).strict()]);
 const offset = z.number().int().min(0).max(10_000_000);
 const limit = z.number().int().min(1).max(WINDOW_MAX);
 const columnIds = z.array(uuid).max(200);
@@ -84,8 +84,8 @@ const queryBody = z
   .object({
     offset: offset.default(0),
     limit: limit.default(WINDOW_DEFAULT),
-    sort: z.array(sortKey).max(3).default([]),
-    filters: z.array(filter).max(10).default([]),
+    sort: z.array(rowSort).max(3).default([]),
+    filters: z.array(rowFilter).max(10).default([]),
     // A cleared search box sends an empty string: that means no search.
     search: text(200)
       .transform((s) => s.trim() || undefined)

@@ -203,6 +203,24 @@ Previewing, starting and controlling enrichment runs: [`workbooks-v2-runs.md`](w
 ### Giving a member the permission
 Built-in roles: change the person's team role to admin (which also grants everything else an admin can do) and back again to remove it. Custom roles (`/cops/roles`) can carry `enrichment.run`, but in production those routes are open only to Skout's internal workspace, so **customer workspaces cannot grant it to a single member**.
 
+
+## Saved views (WB2-072)
+
+A view is a named filter, sort and set of hidden columns, shared by everyone who can open the workbook. Reading needs `enrichment:read`; the rest `enrichment:capture`.
+
+| Method and path | Body | Success |
+|---|---|---|
+| `GET /:id/views` | | `200 { data: View[] }`, oldest first |
+| `POST /:id/views` | `{ name, filters?, sorts?, hiddenColumns? }` (`Idempotency-Key` optional) | `201 { data: View }` |
+| `PATCH /:id/views/:viewId` | any of those, at least one | `200 { data: View }` |
+| `DELETE /:id/views/:viewId` | | `200 { data: { id } }` |
+
+`View = { id, name, filters, sorts, hiddenColumns, updatedAt }`. Filters (up to 10) and sorts (up to 3) have the shapes `POST /:id/rows/query` takes; columns must be the workbook's (`422 UNKNOWN_COLUMN`). Names are unique in a workbook, ignoring case (`409 VIEW_NAME_TAKEN`); 50 views at most (`422 VIEW_LIMIT_EXCEEDED`). Deleting a column removes it from views. Search text is not part of a view.
+
+## Deleted workbooks (WB2-070)
+
+`GET /deleted?page=&pageSize=` (`enrichment:capture`): the workbooks deleted in the last 30 days, newest first, each as in the list plus `deletedAt` and `restorableUntil`. Restore with `POST /:id/restore`.
+
 ## Activity
 
 `GET /:id/activity?limit=&cursor=` returns what happened to one workbook, newest first. Needs `enrichment:read`.

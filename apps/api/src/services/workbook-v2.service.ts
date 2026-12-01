@@ -58,6 +58,8 @@ export type WorkbookV2ErrorCode =
   | "RESTORE_WINDOW_EXPIRED"
   | "WORKBOOK_NOT_DELETED"
   | "UNKNOWN_COLUMN"
+  | "VIEW_NAME_TAKEN"
+  | "VIEW_LIMIT_EXCEEDED"
   | "NOT_AN_INPUT_COLUMN"
   | "INVALID_CELL_VALUE"
   | "INVALID_COLUMN_CONFIG"
@@ -307,6 +309,21 @@ export async function listWorkbooks(db: Db, workspaceId: string, page: number, p
     getWorkspaceRowLimit(db, workspaceId),
   ]);
   return { data: await summarize(db, rows, rowLimit), total: totalRow?.n ?? 0, page, pageSize };
+}
+
+export type DeletedWorkbook = WorkbookSummary & { deletedAt: string; restorableUntil: string };
+
+/** Deleted workbooks that can still be restored, most recently deleted first. */
+export async function listDeletedWorkbooks(db: Db, workspaceId: string, page: number, pageSize: number) {
+  const where = scopedTo(workbooks, workspaceId, sql`${workbooks.deletedAt} > now() - make_interval(days => ${WORKBOOK_RESTORE_DAYS})`);
+  const [rows, [totalRow], rowLimit] = await Promise.all([
+    db.select().from(workbooks).where(where).orderBy(desc(workbooks.deletedAt), desc(workbooks.id)).limit(pageSize).offset((page - 1) * pageSize),
+    db.select({ n: count() }).from(workbooks).where(where),
+    getWorkspaceRowLimit(db, workspaceId),
+  ]);
+  const summaries = await summarize(db, rows, rowLimit);
+  const data: DeletedWorkbook[] = summaries.map((s, i) => ({ ...s, deletedAt: rows[i]!.deletedAt!.toISOString(), restorableUntil: restorableUntil(rows[i]!.deletedAt!) }));
+  return { data, total: totalRow?.n ?? 0, page, pageSize };
 }
 
 export async function getWorkbook(db: Db, workspaceId: string, id: string): Promise<WorkbookDetail> {
