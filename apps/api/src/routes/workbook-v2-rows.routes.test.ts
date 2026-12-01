@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { createDb, schema } from "@skout/db";
 import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv } from "../config/env.js";
@@ -121,9 +121,14 @@ describe.skipIf(!hasDatabase)("Workbooks V2 rows routes", () => {
   const cellsOf = (b: Book, values: Partial<Record<Key, unknown>>) => Object.fromEntries(Object.entries(values).map(([k, v]) => [b.col[k as Key], v]));
 
   async function add(u: User, b: Book, rows: Array<Partial<Record<Key, unknown>> & { source?: { type: string } }>) {
-    const res = await call(u, "POST", `/${b.id}/rows/bulk`, { rows: rows.map(({ source, ...values }) => ({ cells: cellsOf(b, values), ...(source ? { source } : {}) })) });
+    const res = await call(u, "POST", `/${b.id}/rows/bulk`, { rows: rows.map(({ source: _, ...values }) => ({ cells: cellsOf(b, values) })) });
     expect(res.statusCode, res.body).toBe(201);
-    return (res.json().data.rows as Array<{ id: number }>).map((r) => r.id);
+    const ids = (res.json().data.rows as Array<{ id: number }>).map((r) => r.id);
+    // A client cannot name a source: rows that stand for imported ones are given theirs in the database.
+    const bySource = new Map<string, number[]>();
+    rows.forEach((row, i) => row.source && bySource.set(row.source.type, [...(bySource.get(row.source.type) ?? []), ids[i]!]));
+    for (const [type, of] of bySource) await db.update(workbookRows).set({ source: { type } }).where(and(eq(workbookRows.workbookId, b.id), inArray(workbookRows.id, of)));
+    return ids;
   }
 
   /** A cell the server wrote (enrichment results are not client-writable). */
@@ -158,19 +163,18 @@ describe.skipIf(!hasDatabase)("Workbooks V2 rows routes", () => {
   // ── Add ─────────────────────────────────────────────────────────────────────
 
   describe("POST /rows (one row)", () => {
-    it("adds a row with its values, source and CRM reference, and updates the count and timestamp", async () => {
+    it("adds a row with its values and CRM reference, marked manual, and updates the count and timestamp", async () => {
       const u = await user();
       const b = await book(u);
       const before = await storedWorkbook(b);
       const res = await call(u, "POST", `/${b.id}/rows`, {
         cells: cellsOf(b, { name: "Acme", employees: "250", active: "yes" }),
-        source: { type: "hubspot", listId: "42" },
         crmRef: { provider: "hubspot", id: "901" },
       });
       expect(res.statusCode, res.body).toBe(201);
       const { data, rowCount } = res.json();
       expect(rowCount).toBe(1);
-      expect(data).toMatchObject({ position: 0, source: { type: "hubspot", listId: "42" }, crmRef: { provider: "hubspot", id: "901" }, suppressed: false, prospectId: null });
+      expect(data).toMatchObject({ position: 0, source: { type: "manual" }, crmRef: { provider: "hubspot", id: "901" }, suppressed: false, prospectId: null });
       expect(Object.keys(data.cells).sort()).toEqual([b.col.name, b.col.employees, b.col.active].sort()); // empty columns have no cell
       expect(data.cells[b.col.name]).toMatchObject({ value: "Acme", state: "found", errorCode: null, creditsCharged: 0, confidence: null, foundVia: null });
       expect(data.cells[b.col.employees].value).toBe(250);
@@ -240,7 +244,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 rows routes", () => {
       const u = await user();
       const b = await book(u);
       await add(u, b, [{ name: "first" }]);
-      const res = await call(u, "POST", `/${b.id}/rows/bulk`, { rows: ["x", "y", "z"].map((name) => ({ cells: cellsOf(b, { name }), source: { type: "csv" } })) });
+      const res = await call(u, "POST", `/${b.id}/rows/bulk`, { rows: ["x", "y", "z"].map((name) => ({ cells: cellsOf(b, { name }) })) });
       expect(res.statusCode).toBe(201);
       expect(res.json().data).toMatchObject({ added: 3, rowCount: 4, invalidCells: [] });
       expect(res.json().data.rows.map((r: { position: number }) => r.position)).toEqual([1, 2, 3]);
@@ -323,10 +327,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 rows routes", () => {
         { rows: [{ workspaceId: u.workspaceId }] },
         { rows: [{ cells: [] }] },
         { rows: [{ cells: { "not-a-uuid": 1 } }] },
-        { rows: [{ source: { file: "x" } }] },
-        { rows: [{ source: { type: "Bad Type" } }] },
-        { rows: [{ source: { type: "csv", nested: {} } }] },
-        { rows: [{ source: { type: "csv", file: "a\u0000" } }] },
+        { rows: [{ source: { type: "manual" } }] },
+        { rows: [{ createdAt: "1999-01-01T00:00:00.000Z" }] },
         { rows: [{ crmRef: { provider: "hubspot" } }] },
         { rows: [{ crmRef: { provider: "hubspot", id: "1", token: "x" } }] },
         { rows: [{}], workspaceId: u.workspaceId },
@@ -770,6 +772,29 @@ describe.skipIf(!hasDatabase)("Workbooks V2 rows routes", () => {
       expect(await where({ type: "source", sources: ["salesforce"] })).toEqual([]);
     });
 
+    it("filters rows with a missing or unrecognised source as unknown", async () => {
+      const old = await book(u);
+      const ids = await add(u, old, [{ name: "none" }, { name: "odd" }, { name: "known" }, { name: "typed" }]);
+      const set = (rowId: number, source: Record<string, unknown>) => db.update(workbookRows).set({ source }).where(and(eq(workbookRows.workbookId, old.id), eq(workbookRows.id, rowId)));
+      await set(ids[0]!, {});
+      await set(ids[1]!, { type: "anything" });
+      await set(ids[2]!, { type: "csv" });
+      const found = async (sources: string[]) => (await query(u, old, { filters: [{ type: "source", sources }] })).data.map((r) => r.cells[old.col.name]!.value);
+      expect(await found(["unknown"])).toEqual(["none", "odd"]);
+      expect(await found(["unknown", "csv"])).toEqual(["none", "odd", "known"]);
+      expect(await found(["manual"])).toEqual(["typed"]);
+      expect((await query(u, old, { filters: [{ type: "source", sources: ["unknown"] }], search: "odd" })).window).toMatchObject({ matched: 1, total: 4 });
+    });
+
+    it("keeps a row's source and added time when its cells are edited", async () => {
+      const old = await book(u);
+      const [rowId] = await add(u, old, [{ name: "before", source: { type: "hubspot" } }]);
+      const [was] = await storedRows(old);
+      expect((await call(u, "PATCH", `/${old.id}/rows/${rowId}`, { cells: cellsOf(old, { name: "after" }) })).statusCode).toBe(200);
+      const [now] = await storedRows(old);
+      expect([now!.source, now!.createdAt]).toEqual([was!.source, was!.createdAt]);
+    });
+
     it("combines filters, search and sort", async () => {
       const body = {
         filters: [{ type: "source", sources: ["csv", "hubspot"] }, value("employees", "has_value")],
@@ -853,6 +878,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 rows routes", () => {
         { filters: [{ type: "state", states: [] }] },
         { filters: [{ type: "source", sources: [] }] },
         { filters: [{ type: "source", sources: ["csv') --"] }] },
+        { filters: [{ type: "source", sources: ["not_a_source"] }] },
+        { filters: [{ type: "source", sources: ["csv", "CSV"] }] },
         { filters: [{ type: "provenance", value: "x" }] },
         { filters: Array.from({ length: 11 }, () => ({ type: "source", sources: ["csv"] })) },
         { sort: [{ columnId: "name; DROP TABLE workbook_rows" }] },

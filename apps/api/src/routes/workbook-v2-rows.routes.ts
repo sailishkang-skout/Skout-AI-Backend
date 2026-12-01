@@ -4,6 +4,7 @@ import { schema } from "@skout/db";
 import { MAX_ROWS_PER_DELETE, MAX_ROWS_PER_REQUEST, addRows, deleteRows, getRowWindow, getRows, updateRowCells } from "../services/workbook-rows.service.js";
 import { COMPARISON_OPERATORS } from "../services/workbook-rows.query.js";
 import { MAX_PASTE_CELLS, MAX_PASTE_COLUMNS, MAX_PASTE_ROWS, pasteIntoWorkbook } from "../services/workbook-paste.service.js";
+import { WORKBOOK_ROW_SOURCE_FILTERS } from "../services/workbook-row-source.js";
 import { workbookRouteHelpers } from "./workbook-v2.common.js";
 
 export const WINDOW_DEFAULT = 200;
@@ -36,13 +37,8 @@ const rowParams = z.object({
 
 /** What goes into each cell is checked against its column by the service. */
 const cells = z.record(uuid, z.unknown()).refine((c) => Object.keys(c).length <= 200, "at most 200 cells per row");
-const source = z
-  .object({ type: slug })
-  .catchall(z.union([text(500), z.number().finite(), z.boolean(), z.null()]))
-  .refine((s) => Object.keys(s).length <= 20, "at most 20 source fields")
-  .refine((s) => Object.keys(s).every((k) => k.length <= 100 && !k.includes("\u0000")), "invalid source field name");
-// `.strict()`: position, prospectId, suppressed and ids are the server's to set.
-const newRow = z.object({ cells: cells.optional(), source: source.optional(), crmRef: z.object({ provider: slug, id: text(200, 1) }).strict().optional() }).strict();
+// `.strict()`: source, position, prospectId, suppressed and ids are the server's to set. A row added here is `manual`.
+const newRow = z.object({ cells: cells.optional(), crmRef: z.object({ provider: slug, id: text(200, 1) }).strict().optional() }).strict();
 const bulkBody = z.object({ rows: z.array(newRow).min(1).max(MAX_ROWS_PER_REQUEST) }).strict();
 const editBody = z.object({ cells: cells.refine((c) => Object.keys(c).length > 0, "send at least one cell") }).strict();
 const deleteBody = z.object({ rowIds: z.array(rowId).min(1).max(MAX_ROWS_PER_DELETE) }).strict();
@@ -72,7 +68,7 @@ export const rowFilter = z.union([
   valueFilter(z.enum(COMPARISON_OPERATORS), z.union([z.number().finite(), isoDate])),
   z.object({ type: z.literal("value"), columnId: uuid, op: z.enum(["is_empty", "has_value"]) }).strict(),
   z.object({ type: z.literal("state"), columnId: uuid.optional(), states: z.array(z.enum(schema.WORKBOOK_CELL_STATES)).min(1).max(schema.WORKBOOK_CELL_STATES.length) }).strict(),
-  z.object({ type: z.literal("source"), sources: z.array(slug).min(1).max(20) }).strict(),
+  z.object({ type: z.literal("source"), sources: z.array(z.enum(WORKBOOK_ROW_SOURCE_FILTERS)).min(1).max(WORKBOOK_ROW_SOURCE_FILTERS.length) }).strict(),
 ]);
 const direction = z.enum(["asc", "desc"]).default("asc");
 export const rowSort = z.union([z.object({ columnId: uuid, direction }).strict(), z.object({ field: z.enum(["position", "createdAt", "source"]), direction }).strict()]);

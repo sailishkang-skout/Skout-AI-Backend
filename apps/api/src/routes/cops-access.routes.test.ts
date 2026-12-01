@@ -45,6 +45,13 @@ describe.skipIf(!hasDatabase)("COPS early access routes", () => {
     return m!.workspaceId;
   }
 
+  async function addRole(email: string, roleKey: string) {
+    const [u] = await db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, email));
+    const [m] = await db.select().from(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, u!.id));
+    const [role] = await db.select({ id: schema.roles.id }).from(schema.roles).where(and(eq(schema.roles.key, roleKey), isNull(schema.roles.workspaceId)));
+    await db.insert(schema.workspaceMemberRoles).values({ workspaceId: m!.workspaceId, userId: u!.id, roleId: role!.id }).onConflictDoNothing();
+  }
+
   const approveBody = (over: Record<string, unknown> = {}) => ({ plan: "full", credits: 500, features: { ...PLAN_PRESETS.full.features }, ...over });
 
   beforeAll(async () => {
@@ -61,6 +68,8 @@ describe.skipIf(!hasDatabase)("COPS early access routes", () => {
     await call(OPS, "GET", "/me");
     await call(OUTSIDER, "GET", "/me");
     opsWorkspaceId = await setRole(OPS, "owner");
+    // Skout staff hold Ops access in the Skout workspace (COPS-15); credit changes require it (PAPI-093).
+    await addRole(OPS, "ops_access");
     await setRole(OUTSIDER, "member");
   });
 
@@ -177,6 +186,32 @@ describe.skipIf(!hasDatabase)("COPS early access routes", () => {
     expect(zero.statusCode).toBe(422);
     const tooMuch = await call(OPS, "POST", `/cops/workspaces/${p.workspaceId}/credits`, { amount: -1000, reason: "x" });
     expect(tooMuch.statusCode).toBe(409);
+  });
+
+  it("PAPI-093: credit changes are ledger rows (grant / adjustment) with the reason, plus an audit entry", async () => {
+    const p = await pending();
+    const add = await call(OPS, "POST", `/cops/workspaces/${p.workspaceId}/credits`, { amount: 250, reason: "API pilot" });
+    expect(add.statusCode).toBe(201);
+    const remove = await call(OPS, "POST", `/cops/workspaces/${p.workspaceId}/credits`, { amount: -50, reason: "Refund for duplicate charge" });
+    expect(remove.statusCode).toBe(201);
+    expect(remove.json().data.credit_balance).toBe(200);
+    const rows = await db
+      .select({ amount: schema.creditTransactions.amount, kind: schema.creditTransactions.kind, reason: schema.creditTransactions.reason })
+      .from(schema.creditTransactions)
+      .where(eq(schema.creditTransactions.workspaceId, p.workspaceId));
+    expect(rows).toEqual(expect.arrayContaining([
+      { amount: 250, kind: "grant", reason: "API pilot" },
+      { amount: -50, kind: "adjustment", reason: "Refund for duplicate charge" },
+    ]));
+    expect((await call(OPS, "POST", `/cops/workspaces/${p.workspaceId}/credits`, { amount: 10, reason: " " })).statusCode).toBe(422);
+  });
+
+  it("PAPI-093: a customer Owner can't change credits, even their own (they hold credits:adjust but not Skout Ops access)", async () => {
+    const p = await pending();
+    const res = await call(p.email, "POST", `/cops/workspaces/${p.workspaceId}/credits`, { amount: 1000, reason: "free money" });
+    expect(res.statusCode).toBe(403);
+    const [wallet] = await db.select({ balance: schema.creditBalances.balance }).from(schema.creditBalances).where(eq(schema.creditBalances.workspaceId, p.workspaceId));
+    expect(wallet?.balance ?? 0).toBe(0);
   });
 
   it("lists workspaces without the caller's own", async () => {

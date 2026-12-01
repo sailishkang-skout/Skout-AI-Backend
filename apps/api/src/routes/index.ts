@@ -12,6 +12,7 @@ import { workbookColumnRoutes } from "./workbook-column.routes.js";
 import { webhookRoutes } from "./webhooks.routes.js";
 import { developerApiAddonRoutes } from "./developer-api-addon.routes.js";
 import { developerApiKeysRoutes } from "./developer-api-keys.routes.js";
+import { developerUsageRoutes } from "./developer-usage.routes.js";
 import { enrichmentRoutes } from "./enrichment.routes.js";
 import { enrichmentCaptureRoutes } from "./enrichment-capture.routes.js";
 import { enrichmentResearchRoutes } from "./enrichment-research.routes.js";
@@ -117,6 +118,11 @@ import { accountScopeGuard } from "../services/cops-data-scope.service.js";
 import { accessGuard } from "../services/access-guard.js";
 import { accessRoutes } from "./access.routes.js";
 import { copsAccessRoutes } from "./cops-access.routes.js";
+import { copsApiAddonRoutes } from "./cops-api-addon.routes.js";
+import { copsApiSettingsRoutes } from "./cops-api-settings.routes.js";
+import { copsApiPricesRoutes } from "./cops-api-prices.routes.js";
+import { copsPublicApiKeysRoutes } from "./cops-public-api-keys.routes.js";
+import { copsApiAbuseRoutes } from "./cops-api-abuse.routes.js";
 import { opsAccessGuard } from "../services/ops-access.service.js";
 import { isPublicRoute } from "../plugins/auth.js";
 import { complianceRoutes } from "./compliance.routes.js";
@@ -180,6 +186,7 @@ export async function registerRoutes(app: FastifyInstance) {
     await v1.register(webhookRoutes);
     await v1.register(developerApiAddonRoutes);
     await v1.register(developerApiKeysRoutes);
+    await v1.register(developerUsageRoutes);
     await v1.register(integrationRoutes);
     await v1.register(trackingRoutes);
     await v1.register(unsubscribeRoutes);
@@ -275,6 +282,11 @@ export async function registerRoutes(app: FastifyInstance) {
       await ops(copsAppsRoutes);
       await ops(copsUsageRoutes);
       await ops(copsAccessRoutes, { db: app.db });
+      await ops(copsApiAddonRoutes, { db: app.db });
+      await ops(copsApiSettingsRoutes, { db: app.db });
+      await ops(copsApiPricesRoutes, { db: app.db });
+      await ops(copsPublicApiKeysRoutes, { db: app.db });
+      await ops(copsApiAbuseRoutes, { db: app.db });
     } else {
       app.log.warn("COPS audit and outbox routes disabled because DATABASE_URL is not configured");
     }

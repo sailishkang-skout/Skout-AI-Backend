@@ -6,6 +6,8 @@ export const PUBLIC_API_ERROR_CODES = {
   authentication_failed: { status: 401, type: "authentication_error" },
   key_revoked: { status: 401, type: "authentication_error" },
   key_expired: { status: 401, type: "authentication_error" },
+  /** Skout suspended the key (PAPI-092); the secret is right, so this is a permission error. */
+  key_suspended: { status: 403, type: "permission_error" },
   ip_not_allowed: { status: 403, type: "permission_error" },
   scope_missing: { status: 403, type: "permission_error" },
   addon_disabled: { status: 403, type: "permission_error" },

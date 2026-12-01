@@ -443,9 +443,9 @@ async function copyRowsAndCells(tx: Db, sourceId: string, targetId: string, colu
       FROM (SELECT id FROM workbook_rows WHERE workbook_id = ${sourceId} ORDER BY id) r
     ),
     new_rows AS (
-      INSERT INTO workbook_rows (id, workbook_id, position, source, prospect_id, crm_ref, suppressed)
+      INSERT INTO workbook_rows (id, workbook_id, position, source, prospect_id, crm_ref, suppressed, created_at)
       OVERRIDING SYSTEM VALUE
-      SELECT m.new_id, ${targetId}::uuid, r.position, r.source, r.prospect_id, r.crm_ref, r.suppressed
+      SELECT m.new_id, ${targetId}::uuid, r.position, r.source, r.prospect_id, r.crm_ref, r.suppressed, r.created_at
       FROM row_map m JOIN workbook_rows r ON r.id = m.old_id AND r.workbook_id = ${sourceId}
     ),
     column_map (old_id, new_id) AS (VALUES ${columnMap})

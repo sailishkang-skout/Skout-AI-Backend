@@ -175,7 +175,7 @@ maybe("public API request log (PAPI-044)", () => {
     const res = await post("/dummy/lookup", { name: "Ada" });
     const [row] = await rowsFor(String(res.headers["x-request-id"]));
     expect(Object.keys(row!).sort()).toEqual(
-      ["apiKeyId", "createdAt", "creditsCharged", "endpoint", "errorCode", "id", "ip", "latencyMs", "method", "priceApplied", "requestId", "statusCode", "userAgent", "workspaceId"].sort()
+      ["apiKeyId", "country", "createdAt", "creditsCharged", "endpoint", "errorCode", "id", "ip", "latencyMs", "method", "priceApplied", "requestId", "statusCode", "userAgent", "workspaceId"].sort()
     );
   });
 });
