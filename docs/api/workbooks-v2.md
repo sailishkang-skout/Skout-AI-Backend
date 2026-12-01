@@ -122,6 +122,10 @@ All three routes need `workspace:manage` (owners and admins). `monthlyLimit` is 
 
 `Limits = { periodStart, resetsAt, workspace: { monthlyLimit, spent }, members: [{ userId, email, monthlyLimit, spent }] }`. `spent` is what workbooks charged this month, less refunds. `members` lists those with a limit; a member's spend is that of the runs they started.
 
+## Provider order and own keys
+
+How a run's providers are chosen, Skout's managed order, own-key connections and what a browser may see are in [`workbooks-v2-waterfall.md`](workbooks-v2-waterfall.md).
+
 ## Columns
 
 Columns are read with the workbook (`GET /:id`, in position order). Changing them needs `enrichment:capture`. Nothing here runs a column.

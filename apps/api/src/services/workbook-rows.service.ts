@@ -2,6 +2,7 @@ import { and, count, eq, inArray, max, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { WorkbookV2Error, findLiveWorkbook, getWorkspaceRowLimit, lockLiveWorkbook, type WorkbookActor } from "./workbook-v2.service.js";
 import { inputDataType, normalizeInputValue, type NormalizedCell } from "./workbook-cell-values.js";
+import { publicCellProvenance } from "./workbook-cell-provenance.js";
 import { recordWorkbookActivity } from "./workbook-activity-log.js";
 import { queryRowIds, type RowQuery } from "./workbook-rows.query.js";
 import { markRowSuppression } from "./workbook-suppression.service.js";
@@ -111,9 +112,7 @@ async function loadRows(db: Db, workbookId: string, ids: number[], columnIds?: s
       state: c.state,
       confidence: c.confidence,
       creditsCharged: c.creditsCharged,
-      foundVia: c.foundVia,
-      verification: c.verification,
-      errorCode: c.errorCode,
+      ...publicCellProvenance(c),
       updatedAt: c.updatedAt.toISOString(),
     };
   }

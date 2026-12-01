@@ -78,4 +78,4 @@ A value found after a limit was lowered below the chunk's reservation is refused
 
 Verification inside `find_email` is not charged separately: the cell costs the find price of the finder's source.
 
-Not covered here: no provider adapter returns a LinkedIn profile or a domain from a company name, and no company adapter returns revenue band, LinkedIn URL or description. Building a run's provider order from column settings is WB2-044; the caller must leave stub adapters out of billed runs. `EnrichmentEngine.enrich`, the old fixed sequence with its phone score gate, is unchanged.
+Not covered here: no provider adapter returns a LinkedIn profile or a domain from a company name, and no company adapter returns revenue band, LinkedIn URL or description. A run's provider order is built as described in [`workbooks-v2-waterfall.md`](workbooks-v2-waterfall.md), which never includes a stub adapter. `EnrichmentEngine.enrich`, the old fixed sequence with its phone score gate, is unchanged.
