@@ -737,28 +737,37 @@ maybe("PAPI-111 public API tenant isolation suite", () => {
   });
 
   it("shares no Idempotency-Key response or balance across workspaces", async () => {
+    // Idempotency-Key only applies to billable POSTs (CONV-2), so this can't be a webhook call.
     const bBefore = await availableCredits(db, b.ws);
-    const sharedKey = randomUUID();
-    const sameBody = {
-      url: "https://hooks.isolation.test/same-key",
-      events: ["credits.low"],
-    };
-    const forA = await inject("POST", a.key, "/webhooks", sameBody, {
-      "idempotency-key": sharedKey,
-    });
-    const forB = await inject("POST", b.key, "/webhooks", sameBody, {
-      "idempotency-key": sharedKey,
-    });
-    expect(forA.statusCode).toBe(201);
-    expect(forB.statusCode).toBe(201);
-    expect(forA.json().data.url).toBe(sameBody.url);
-    expect(forB.json().data.url).toBe(sameBody.url);
-    expect(forB.json().data.id).not.toBe(forA.json().data.id);
-    expect(await availableCredits(db, b.ws)).toMatchObject({
-      balance: bBefore.balance,
-      held: bBefore.held,
-      available: bBefore.available,
-    });
+    const headers = { "idempotency-key": randomUUID() };
+    const body = { emails: ["same-key@isolation.test"] };
+    const send = (key: string) =>
+      inject("POST", key, "/emails/verify/batch", body, headers);
+
+    const forA = await send(a.key);
+    expect(forA.statusCode).toBe(202);
+    expect(await availableCredits(db, b.ws)).toEqual(bBefore);
+
+    const aAfter = await availableCredits(db, a.ws);
+    const forB = await send(b.key);
+    expect(forB.statusCode).toBe(202);
+    expect(forB.headers["idempotent-replayed"]).toBeUndefined();
+    expect(forB.json().data.job_id).not.toBe(forA.json().data.job_id);
+    expect(await availableCredits(db, a.ws)).toEqual(aAfter);
+
+    // A retry replays the caller's own saved response, never the other workspace's, for free.
+    const bAfter = await availableCredits(db, b.ws);
+    for (const [key, first] of [
+      [a.key, forA],
+      [b.key, forB],
+    ] as const) {
+      const retry = await send(key);
+      expect(retry.statusCode).toBe(202);
+      expect(retry.headers["idempotent-replayed"]).toBe("true");
+      expect(retry.json().data.job_id).toBe(first.json().data.job_id);
+    }
+    expect(await availableCredits(db, a.ws)).toEqual(aAfter);
+    expect(await availableCredits(db, b.ws)).toEqual(bAfter);
   });
 
   it("rejects workspace_id and never includes it in public data", async () => {
