@@ -557,6 +557,13 @@ const envSchema = z
     PUBLIC_API_MAX_ACTIVE_KEYS: z.coerce.number().int().positive().default(10),
     /** CRED-8: low-balance alert threshold in credits. */
     PUBLIC_API_LOW_BALANCE_THRESHOLD: z.coerce.number().int().nonnegative().default(100),
+    /**
+     * PAPI-094: what one credit earns, in USD millionths, for the search margin on the abuse dashboard.
+     * Default $0.07, the 500-credit pack ($35) from the PRD's pricing handoff.
+     */
+    PUBLIC_API_CREDIT_VALUE_USD_MICROS: z.coerce.number().int().positive().default(70_000),
+    /** PAPI-094: a key only counts as spiking with at least this many requests in 24 hours. */
+    PUBLIC_API_SPIKE_MIN_REQUESTS: z.coerce.number().int().positive().default(100),
     // PAPI-043: secret for the opaque public ids (per_, com_, ...). Customers store these ids, so keep it
     // stable. Unset = derived from API_KEY_PEPPER (then rotating the pepper would also change every id).
     PUBLIC_API_ID_SECRET: z.string().min(32).optional(),

@@ -1389,9 +1389,30 @@
       "breakpoints": true
     },
     {
-      "idx": 199,
+      "idx": 204,
       "version": "7",
-      "when": 1799292000000,
+      "when": 1799792000000,
+      "tag": "0195_api_addon_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 205,
+      "version": "7",
+      "when": 1799892000000,
+      "tag": "0196_api_keys_suspension",
+      "breakpoints": true
+    },
+    {
+      "idx": 206,
+      "version": "7",
+      "when": 1799992000000,
+      "tag": "0197_api_request_log_country",
+      "breakpoints": true
+    },
+    {
+      "idx": 207,
+      "version": "7",
+      "when": 1800092000000,
       "tag": "0190_workbook_v2_ai_actions",
       "breakpoints": true
     }
