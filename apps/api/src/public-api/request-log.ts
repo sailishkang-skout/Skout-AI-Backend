@@ -25,6 +25,7 @@ export function createRequestLogWriter(db: Db) {
         priceApplied: e.priceApplied,
         latencyMs: Math.max(0, Math.round(e.latencyMs)),
         ip: e.ip.slice(0, 64),
+        country: e.country ?? null,
         userAgent: e.userAgent ? e.userAgent.slice(0, 300) : null,
       });
     } catch (err) {

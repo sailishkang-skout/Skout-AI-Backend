@@ -23,8 +23,11 @@
 			reverse_proxy api:3001 {
 				import proxy
 				header_up X-Forwarded-For {header.X-Skout-Client-Ip}
+				# The caller's country from Vercel's geo lookup (abuse dashboard, PAPI-094); replaces any value the caller sent.
+				header_up X-Skout-Country {header.X-Skout-Client-Country}
 				header_up -X-Skout-Edge-Secret
 				header_up -X-Skout-Client-Ip
+				header_up -X-Skout-Client-Country
 				header_down -Access-Control-*
 				header_down -Set-Cookie
 			}

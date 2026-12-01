@@ -116,6 +116,8 @@ export const apiRequestLog = pgTable(
     priceApplied: jsonb("price_applied").$type<Record<string, number>>(),
     latencyMs: integer("latency_ms"),
     ip: text("ip"),
+    /** ISO 3166-1 alpha-2 country of the caller, from the website edge (PAPI-094); null when unknown. */
+    country: text("country"),
     userAgent: text("user_agent"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
