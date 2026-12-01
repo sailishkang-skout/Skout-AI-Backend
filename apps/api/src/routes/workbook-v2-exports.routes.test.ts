@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm, stat } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { and, asc, eq, inArray } from "drizzle-orm";
@@ -220,13 +221,21 @@ describe.skipIf(!hasDatabase)("Workbooks V2 exports", () => {
     const server = await buildApp(config);
     try {
       const address = await server.listen({ port: 0, host: "127.0.0.1" });
-      const leaving = new AbortController();
-      const res = await fetch(`${address}/api/v1/workbooks-v2/${b.id}/exports/${made.id}/download`, { headers: u.headers, signal: leaving.signal });
-      expect(res.status).toBe(200);
-      await res.body!.getReader().read();
-      leaving.abort();
+      // One connection of its own, closed after the first piece. A pooled client (fetch) may open another, which keeps
+      // the server from closing.
+      await new Promise<void>((resolve, reject) => {
+        const request = http.get(`${address}/api/v1/workbooks-v2/${b.id}/exports/${made.id}/download`, { headers: u.headers, agent: false }, (res) => {
+          if (res.statusCode !== 200) return reject(new Error(`download answered ${res.statusCode}`));
+          res.once("data", () => {
+            request.destroy();
+            resolve();
+          });
+        });
+        request.once("error", reject);
+      });
       await vi.waitFor(async () => expect((await activity(b.id)).map((a) => a.status)).toEqual(["started", "cancelled"]), { timeout: 10_000 });
     } finally {
+      server.server.closeAllConnections();
       await server.close();
     }
   }, 30_000);
