@@ -174,6 +174,15 @@ export interface WorkbookColumnValueRecord {
   computedAt: string | null;
 }
 
+/**
+ * What may be said about a failed cell. The stored text is whatever was thrown, which can name an outside service or
+ * quote its answer, so only the reasons this code writes itself are passed on. The stored text is in the logs.
+ */
+export function publicColumnError(error: string | null): string | null {
+  if (error === null) return null;
+  return error === "ai_not_configured" || error === "ai_empty_response" || /^missing reference\(s\): [A-Za-z0-9_, -]+$/.test(error) ? error : "column_failed";
+}
+
 /** Every computed cell for one run, across all its flexible columns — the grid UI's data
  * source for the two new column types (fixed-field values still come from the existing
  * enrichmentResults/prospectActivations surface, unchanged). */
@@ -193,7 +202,7 @@ export async function getColumnValuesForRun(
     status: row.status as WorkbookColumnValueRecord["status"],
     value: row.value,
     evidenceId: row.evidenceId,
-    error: row.error,
+    error: publicColumnError(row.error),
     computedAt: row.computedAt?.toISOString() ?? null,
   }));
 }
