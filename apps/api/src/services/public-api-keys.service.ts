@@ -73,11 +73,13 @@ export function maskKey(type: string, prefix: string): string {
   return `sk_${type}_${prefix}_••••`;
 }
 
-export type KeyStatus = "active" | "grace" | "expired" | "revoked";
+export type KeyStatus = "active" | "grace" | "expired" | "revoked" | "suspended";
 
 export function keyStatus(row: typeof apiKeys.$inferSelect, now = new Date()): KeyStatus {
   if (row.revokedAt && row.revokedAt <= now) return "revoked";
   if (row.expiresAt <= now) return "expired";
+  // Skout ops suspended it (PAPI-092); refused until ops lift it, and it can't be rotated or edited.
+  if (row.suspendedAt) return "suspended";
   if (row.graceUntil) return row.graceUntil <= now ? "revoked" : "grace";
   return "active";
 }
@@ -101,6 +103,8 @@ export interface ApiKeyView {
   revoked_at: string | null;
   revoke_reason: string | null;
   replaced_by: string | null;
+  suspended_at: string | null;
+  suspended_reason: string | null;
 }
 
 export function keyView(row: typeof apiKeys.$inferSelect, now = new Date()): ApiKeyView {
@@ -123,12 +127,14 @@ export function keyView(row: typeof apiKeys.$inferSelect, now = new Date()): Api
     revoked_at: row.revokedAt?.toISOString() ?? null,
     revoke_reason: row.revokeReason,
     replaced_by: row.replacedBy,
+    suspended_at: row.suspendedAt?.toISOString() ?? null,
+    suspended_reason: row.suspendedReason,
   };
 }
 
 // --- Verification ------------------------------------------------------------
 
-export type VerifyFailure = "authentication_failed" | "key_revoked" | "key_expired";
+export type VerifyFailure = "authentication_failed" | "key_revoked" | "key_expired" | "key_suspended";
 export type VerifyResult =
   | { ok: true; key: typeof apiKeys.$inferSelect; /** Known when the lookup came through the key cache. */ addonEnabled?: boolean }
   | { ok: false; error: VerifyFailure };
@@ -160,6 +166,7 @@ export async function verifyPublicApiKey(db: Db, cfg: KeyServiceConfig, token: s
   const status = keyStatus(row, now);
   if (status === "revoked") return { ok: false, error: "key_revoked" };
   if (status === "expired") return { ok: false, error: "key_expired" };
+  if (status === "suspended") return { ok: false, error: "key_suspended" };
   return addonEnabled === undefined ? { ok: true, key: row } : { ok: true, key: row, addonEnabled };
 }
 
@@ -482,7 +489,7 @@ export async function updatePublicApiKey(db: Db, actor: KeyActor, keyId: string,
     const tx = txRaw as unknown as Db;
     const row = await loadKeyForUpdate(tx, actor.workspaceId, keyId);
     const status = keyStatus(row, now);
-    if (status === "revoked" || status === "expired") throw new HttpError(`A ${status} key can't be changed`, 409);
+    if (status === "revoked" || status === "expired" || status === "suspended") throw new HttpError(`A ${status} key can't be changed`, 409);
     if (input.expiresAt !== undefined) {
       const at = input.expiresAt;
       if (Number.isNaN(at.getTime()) || at <= now) throw new HttpError("The new expiry must be in the future", 422);

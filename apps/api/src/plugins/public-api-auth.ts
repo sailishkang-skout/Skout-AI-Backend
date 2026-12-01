@@ -159,6 +159,7 @@ export function registerPublicApiAuth(app: FastifyInstance, opts: PublicApiAuthO
         authentication_failed: "The API key is not valid.",
         key_revoked: "This API key has been revoked.",
         key_expired: "This API key has expired. Rotate or create a new one.",
+        key_suspended: "This API key has been suspended by Skout. Contact support to restore it.",
       } as const;
       return deny(verified.error, messages[verified.error]);
     }

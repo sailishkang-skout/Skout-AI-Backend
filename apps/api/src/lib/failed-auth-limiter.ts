@@ -21,7 +21,10 @@ const COUNT_PREFIX = "papi:authfail:";
 const BLOCK_PREFIX = "papi:authblock:";
 
 /** Shared across all API instances (RL-1). */
-export function createRedisFailedAuthLimiter(redis: Redis, limits: FailedAuthLimits): FailedAuthLimiter {
+export function createRedisFailedAuthLimiter(
+  redis: Redis,
+  limits: FailedAuthLimits,
+): FailedAuthLimiter {
   return {
     async blockedFor(ip) {
       const ttl = await redis.ttl(BLOCK_PREFIX + ip);
@@ -29,7 +32,17 @@ export function createRedisFailedAuthLimiter(redis: Redis, limits: FailedAuthLim
     },
     async recordFailure(ip) {
       const countKey = COUNT_PREFIX + ip;
-      const [[, count]] = (await redis.multi().incr(countKey).expire(countKey, 60, "NX").exec()) as [[unknown, number], unknown];
+      const count = Number(
+        await redis.eval(
+          `
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('EXPIRE', KEYS[1], 60) end
+return count
+`,
+          1,
+          countKey,
+        ),
+      );
       if (count >= limits.perMinute) {
         await redis.set(BLOCK_PREFIX + ip, "1", "EX", limits.blockMinutes * 60);
         await redis.del(countKey);
@@ -39,7 +52,10 @@ export function createRedisFailedAuthLimiter(redis: Redis, limits: FailedAuthLim
 }
 
 /** Per-process fallback when Redis isn't available (local dev, CI). */
-export function createMemoryFailedAuthLimiter(limits: FailedAuthLimits, clock: () => number = Date.now): FailedAuthLimiter {
+export function createMemoryFailedAuthLimiter(
+  limits: FailedAuthLimits,
+  clock: () => number = Date.now,
+): FailedAuthLimiter {
   const counts = new Map<string, { n: number; resetAt: number }>();
   const blocks = new Map<string, number>();
   return {
