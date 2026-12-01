@@ -20,7 +20,9 @@ export const WORKBOOK_RUN_PERMISSION = "enrichment.run";
  * Viewing needs `enrichment:read`; creating or changing anything needs `enrichment:capture` (manage enrichment data);
  * anything that executes a column needs `enrichment.run`.
  */
-export type WorkbookPermission = "enrichment:read" | "enrichment:capture" | typeof WORKBOOK_RUN_PERMISSION;
+/** Spending limits are workspace settings (WB2-033): owners and admins. */
+export const WORKBOOK_ADMIN_PERMISSION = "workspace:manage";
+export type WorkbookPermission = "enrichment:read" | "enrichment:capture" | typeof WORKBOOK_RUN_PERMISSION | typeof WORKBOOK_ADMIN_PERMISSION;
 export type Outcome = { status: number; body: unknown; headers?: Record<string, string> };
 export type WorkbookAuth = { db: Db; actor: WorkbookActor };
 

@@ -108,6 +108,20 @@ Every row records where it came from in `source`, and when it was added in `crea
 
 Performance on 100,000 rows: [`workbooks-v2-rows-performance.md`](workbooks-v2-rows-performance.md).
 
+## Credits and spending limits
+
+Prices, ledger entries, reservations and the per-column waterfall are described in [`workbooks-v2-billing.md`](workbooks-v2-billing.md). Nothing runs a column yet, so nothing is charged.
+
+All three routes need `workspace:manage` (owners and admins). `monthlyLimit` is a whole number of Data Credits from 0, or `null` to remove the limit; the month is the UTC calendar month.
+
+| Method and path | Body | Success | Errors besides 401/403/422 validation |
+|---|---|---|---|
+| `GET /credit-limits` | | `200 { data: Limits }` | |
+| `PUT /credit-limits/workspace` | `{ monthlyLimit }` | `200 { data: Limits }` | |
+| `PUT /credit-limits/members/:userId` | `{ monthlyLimit }` | `200 { data: Limits }` | `404` not a member of the workspace |
+
+`Limits = { periodStart, resetsAt, workspace: { monthlyLimit, spent }, members: [{ userId, email, monthlyLimit, spent }] }`. `spent` is what workbooks charged this month, less refunds. `members` lists those with a limit; a member's spend is that of the runs they started.
+
 ## Columns
 
 Columns are read with the workbook (`GET /:id`, in position order). Changing them needs `enrichment:capture`. Nothing here runs a column.
