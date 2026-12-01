@@ -52,7 +52,7 @@ Same access rules as above: reading (including `rows/query`) needs `enrichment:r
 | Method and path | Body | Success | Errors besides 401/403/422 validation |
 |---|---|---|---|
 | `GET /:id/rows?offset=&limit=&columnIds=a,b` | | `200 Window` | `404`, `422 UNKNOWN_COLUMN` |
-| `POST /:id/rows/query` | `{ offset?, limit?, sort?, filters?, search?, columnIds? }` | `200 Window` | `404`, `422 UNKNOWN_COLUMN` |
+| `POST /:id/rows/query` | `{ offset?, limit?, sort?, filters?, search?, rowIds?, columnIds? }` | `200 Window` | `404`, `422 UNKNOWN_COLUMN` |
 | `POST /:id/rows` | `NewRow` | `201 { data: Row, rowCount }` | `404`, cell errors, `422 ROW_LIMIT_EXCEEDED` |
 | `POST /:id/rows/bulk` | `{ rows: NewRow[] }`, 1–1,000, body ≤ 5 MB | `201 { data: { added, rowCount, rows: [{ id, position }], invalidCells } }` | as above, `413` |
 | `PATCH /:id/rows/:rowId` | `{ cells }`, at least one | `200 { data: Row }` | `404`, cell errors |

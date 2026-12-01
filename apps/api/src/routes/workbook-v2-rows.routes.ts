@@ -90,6 +90,8 @@ const queryBody = z
     search: text(200)
       .transform((s) => s.trim() || undefined)
       .optional(),
+    // Reading particular rows again, for example before undoing an edit to them.
+    rowIds: z.array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).min(1).max(WINDOW_MAX).optional(),
     columnIds: columnIds.optional(),
   })
   .strict();
