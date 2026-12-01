@@ -2112,7 +2112,7 @@
           "Email verification"
         ],
         "summary": "Verify emails in bulk",
-        "description": "Verify up to 1,000 addresses as a background job. Returns `202` with a `job_id`; poll `GET /jobs/{id}` or subscribe to the `job.completed` webhook.\n\n**Scope:** `email:verify`.\n\n**Credits:** Costs 0 credits by default (`emails.verify`). Your workspace's actual prices are in Settings → Developers and `GET /usage`. Test keys return sample data and never spend credits.",
+        "description": "Verify up to 1,000 addresses as a background job. Returns `202` with a `job_id`; poll `GET /jobs/{id}` or subscribe to the `api.job.completed` webhook.\n\n**Scope:** `email:verify`.\n\n**Credits:** Costs 0 credits by default (`emails.verify`). Your workspace's actual prices are in Settings → Developers and `GET /usage`. Test keys return sample data and never spend credits.",
         "x-scope": "email:verify",
         "x-credits-default": 0,
         "x-credits-operation": "emails.verify",
@@ -3624,6 +3624,80 @@
     "usage:read",
     "webhooks:manage"
   ],
+  "x-error-codes": {
+    "authentication_failed": {
+      "status": 401,
+      "type": "authentication_error"
+    },
+    "key_revoked": {
+      "status": 401,
+      "type": "authentication_error"
+    },
+    "key_expired": {
+      "status": 401,
+      "type": "authentication_error"
+    },
+    "key_suspended": {
+      "status": 403,
+      "type": "permission_error"
+    },
+    "ip_not_allowed": {
+      "status": 403,
+      "type": "permission_error"
+    },
+    "scope_missing": {
+      "status": 403,
+      "type": "permission_error"
+    },
+    "addon_disabled": {
+      "status": 403,
+      "type": "permission_error"
+    },
+    "live_access_not_enabled": {
+      "status": 403,
+      "type": "permission_error"
+    },
+    "workspace_suspended": {
+      "status": 403,
+      "type": "permission_error"
+    },
+    "insufficient_credits": {
+      "status": 402,
+      "type": "billing_error"
+    },
+    "cap_reached": {
+      "status": 429,
+      "type": "rate_limit_error"
+    },
+    "quota_reached": {
+      "status": 429,
+      "type": "rate_limit_error"
+    },
+    "rate_limited": {
+      "status": 429,
+      "type": "rate_limit_error"
+    },
+    "invalid_request": {
+      "status": 422,
+      "type": "invalid_request_error"
+    },
+    "idempotency_conflict": {
+      "status": 409,
+      "type": "invalid_request_error"
+    },
+    "not_found": {
+      "status": 404,
+      "type": "invalid_request_error"
+    },
+    "upstream_unavailable": {
+      "status": 503,
+      "type": "api_error"
+    },
+    "internal_error": {
+      "status": 500,
+      "type": "api_error"
+    }
+  },
   "x-price-operations": {
     "search.index_page": 1,
     "search.vendor_result": 1,

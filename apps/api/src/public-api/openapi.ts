@@ -101,7 +101,7 @@ export const ENDPOINT_DOCS: Record<string, EndpointDocs> = {
     tag: "Email verification",
     summary: "Verify emails in bulk",
     description:
-      "Verify up to 1,000 addresses as a background job. Returns `202` with a `job_id`; poll `GET /jobs/{id}` or subscribe to the `job.completed` webhook.",
+      "Verify up to 1,000 addresses as a background job. Returns `202` with a `job_id`; poll `GET /jobs/{id}` or subscribe to the `api.job.completed` webhook.",
     status: 202,
   },
   "POST /scores": {
@@ -496,6 +496,8 @@ export function buildOpenApiSpec(
       },
     },
     "x-scopes": [...PUBLIC_API_SCOPES],
+    /** Every error code with its HTTP status and type, for the docs' Errors page (one anchor per code). */
+    "x-error-codes": PUBLIC_API_ERROR_CODES,
     "x-price-operations": Object.fromEntries(
       API_PRICE_OPERATIONS.map((op) => [op, prices[op]]),
     ),
