@@ -1,7 +1,7 @@
 import { createWriteStream } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { createLogger } from "@skout/observability";
 import type { Env } from "../config/env.js";
@@ -21,9 +21,10 @@ import { WorkbookV2Error, findLiveWorkbook, type WorkbookActor } from "./workboo
  * a search show, or chosen rows, with chosen columns. Up to 10,000 rows are written as they are downloaded; more are
  * written to storage in the background and the person is emailed a link to the app, where they download it signed in.
  * Every value goes through `csvLine`, which stops a spreadsheet running it as a formula. Only values are read from
- * cells: never where they came from. An export is its requester's alone.
+ * cells: never where they came from. An export is its requester's alone. One still being prepared can be cancelled;
+ * files are removed when their downloads end.
  */
-const { workbookExports, workbookCells, workbookColumns, workbookRows, workbooks, users, entitlements, workspaceMembers } = schema;
+const { workbookExports, workbookCells, workbookColumns, workbookRows, workbooks, users, entitlements, workspaceMembers, notifications } = schema;
 const log = createLogger("workbook-exports");
 
 /** Above this many rows an export is emailed as a link. */
@@ -34,6 +35,7 @@ export const EXPORT_DAYS = 7;
 export const STALE_MS = 30 * 60_000;
 const CHUNK = 1_000;
 export const EXPORT_PERMISSION = "enrichment:capture";
+export const NOTIFICATION_TYPE = "workbook.export.finished";
 
 export type ExportScope = "all" | "filtered" | "selected";
 export interface ExportRequest {
@@ -47,7 +49,7 @@ export interface ExportRequest {
 
 export interface ExportDto {
   id: string;
-  status: "queued" | "processing" | "ready" | "failed" | "expired";
+  status: "queued" | "processing" | "ready" | "failed" | "cancelled" | "expired";
   delivery: "download" | "email";
   rows: number;
   rowsDone: number;
@@ -111,8 +113,12 @@ function text(value: unknown): string {
   return String(value);
 }
 
-/** The file, a chunk of rows at a time, so that its size never decides how much is held in memory. */
-export async function* csvChunks(db: Db, workbookId: string, request: ExportRequest, progress?: (rowsDone: number) => Promise<void>): AsyncGenerator<string> {
+/**
+ * The file, a chunk of rows at a time, so that its size never decides how much is held in memory. Which rows, and in
+ * what order, is settled at the start (as row ids); their cells are read a chunk at a time. `progress` is told how many
+ * of those rows have been dealt with and how many were written (a row deleted meanwhile is not).
+ */
+export async function* csvChunks(db: Db, workbookId: string, request: ExportRequest, progress?: (rowsDone: number, written: number) => Promise<void>): AsyncGenerator<string> {
   const { ids } = await matching(db, workbookId, request, 1_000_000);
   const found = await db.select({ id: workbookColumns.id, name: workbookColumns.name }).from(workbookColumns).where(and(eq(workbookColumns.workbookId, workbookId), inArray(workbookColumns.id, request.columnIds)));
   const names = new Map(found.map((c) => [c.id, c.name]));
@@ -121,6 +127,7 @@ export async function* csvChunks(db: Db, workbookId: string, request: ExportRequ
   // Suppressed people are marked, so that they are not contacted from the file.
   const marked = Boolean(anySuppressed);
   yield csvLine([...columnIds.map((id) => names.get(id)!), ...(marked ? ["Suppressed"] : [])]);
+  let written = 0;
   for (let at = 0; at < ids.length; at += CHUNK) {
     const chunk = ids.slice(at, at + CHUNK);
     const rows = await db.select({ id: workbookRows.id, suppressed: workbookRows.suppressed }).from(workbookRows).where(and(eq(workbookRows.workbookId, workbookId), inArray(workbookRows.id, chunk)));
@@ -133,36 +140,72 @@ export async function* csvChunks(db: Db, workbookId: string, request: ExportRequ
     const values = new Map(cells.map((c) => [`${c.rowId}:${c.columnId}`, c.value]));
     const suppressed = new Map(rows.map((r) => [r.id, r.suppressed]));
     // A row deleted since the list was made is left out.
-    yield chunk
-      .filter((id) => suppressed.has(id))
-      .map((id) => csvLine([...columnIds.map((column) => text(values.get(`${id}:${column}`))), ...(marked ? [suppressed.get(id) ? "Yes" : ""] : [])]))
-      .join("");
-    await progress?.(Math.min(ids.length, at + chunk.length));
+    const present = chunk.filter((id) => suppressed.has(id));
+    yield present.map((id) => csvLine([...columnIds.map((column) => text(values.get(`${id}:${column}`))), ...(marked ? [suppressed.get(id) ? "Yes" : ""] : [])])).join("");
+    written += present.length;
+    await progress?.(Math.min(ids.length, at + chunk.length), written);
   }
 }
 
+/** An export's activity record: what was asked for, as ids, and never a value. */
+function record(db: Db, actor: WorkbookActor, row: Stored, status: "started" | "completed" | "failed" | "cancelled", more: { rows?: number; rerun?: boolean } = {}) {
+  const { scope, columnIds } = row.request as unknown as ExportRequest;
+  return recordExport(db, actor, row.workbookId, { exportId: row.id, format: "csv", destination: row.delivery as "download" | "email", status, scope, columnIds, ...more });
+}
+
 export async function createExport(db: Db, deps: { queue: ExportQueue; storage: ImportStorage | null }, actor: WorkbookActor, workbookId: string, request: ExportRequest): Promise<ExportDto> {
-  if (!actor.userId) throw new WorkbookV2Error("EXPORT_NEEDS_PERSON", 403, "An export belongs to a signed-in person.");
+  const { userId } = actor;
+  if (!userId) throw new WorkbookV2Error("EXPORT_NEEDS_PERSON", 403, "An export belongs to a signed-in person.");
   const workbook = await findLiveWorkbook(db, actor.workspaceId, workbookId);
   const { matched } = await matching(db, workbook.id, request, 1);
+  if (request.scope === "selected") {
+    // Rows of another workbook, or deleted since they were ticked, are refused rather than quietly left out.
+    const missing = new Set(request.rowIds).size - matched;
+    if (missing > 0) throw new WorkbookV2Error("UNKNOWN_ROW", 422, "Some selected rows are not in this workbook.", { missing });
+  }
   const delivery = matched > EMAIL_ABOVE ? "email" : "download";
   if (delivery === "email" && !(deps.storage && (await deps.queue.ready()))) {
     throw new WorkbookV2Error("EXPORTS_UNAVAILABLE", 503, "Large exports can't be prepared right now. Export 10,000 rows or fewer, or try again later.");
   }
-  const [row] = await db
-    .insert(workbookExports)
-    .values({ workbookId: workbook.id, createdBy: actor.userId, status: delivery === "email" ? "queued" : "ready", delivery, request: request as unknown as Record<string, unknown>, rowsTotal: matched, rowsDone: delivery === "email" ? 0 : matched })
-    .returning();
-  await recordExport(db, actor, workbook.id, { exportId: row!.id, format: "csv", destination: delivery, status: "started", rows: matched });
+  const { row, existing } = await db.transaction(async (rawTx) => {
+    const tx = rawTx as unknown as Db;
+    if (delivery === "email") {
+      // Asking again while the same file is being prepared answers with that one, so one file is made and one email sent.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`workbook-export-request:${workbook.id}:${userId}`}, 0))`);
+      const [same] = await tx
+        .select()
+        .from(workbookExports)
+        .where(
+          and(
+            eq(workbookExports.workbookId, workbook.id),
+            eq(workbookExports.createdBy, userId),
+            eq(workbookExports.delivery, "email"),
+            inArray(workbookExports.status, ["queued", "processing"]),
+            sql`${workbookExports.request} = ${JSON.stringify(request)}::text::jsonb`
+          )
+        )
+        .orderBy(desc(workbookExports.createdAt))
+        .limit(1);
+      if (same && !interrupted(same, new Date())) return { row: same, existing: true };
+    }
+    const [made] = await tx
+      .insert(workbookExports)
+      .values({ workbookId: workbook.id, createdBy: userId, status: delivery === "email" ? "queued" : "ready", delivery, request: request as unknown as Record<string, unknown>, rowsTotal: matched, rowsDone: delivery === "email" ? 0 : matched })
+      .returning();
+    return { row: made!, existing: false };
+  });
+  if (existing) return toDto(row);
+  await record(db, actor, row, "started", { rows: matched });
   if (delivery === "email") {
     try {
-      await deps.queue.enqueue({ exportId: row!.id });
+      await deps.queue.enqueue({ exportId: row.id });
     } catch {
-      await fail(db, row!, actor.workspaceId, "The export could not be queued.");
+      // The person is told by the answer itself, so no notification is written.
+      await fail(db, row, actor.workspaceId, "The export could not be queued.", false);
       throw new WorkbookV2Error("EXPORTS_UNAVAILABLE", 503, "The export could not be started. Try again shortly.");
     }
   }
-  return toDto(row!);
+  return toDto(row);
 }
 
 /** The requester's export of this workbook, in the caller's workspace; anything else is not found. */
@@ -175,21 +218,51 @@ async function own(db: Db, actor: WorkbookActor, workbookId: string, exportId: s
   return row;
 }
 
-async function fail(db: Db, row: Stored, workspaceId: string, error: string) {
+async function fail(db: Db, row: Stored, workspaceId: string, error: string, tell = true) {
   const [failed] = await db
     .update(workbookExports)
     .set({ status: "failed", error, finishedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(workbookExports.id, row.id), inArray(workbookExports.status, ["queued", "processing", "ready"])))
+    .where(and(eq(workbookExports.id, row.id), inArray(workbookExports.status, ["queued", "processing"])))
     .returning();
-  if (failed) await recordExport(db, { workspaceId, userId: row.createdBy }, row.workbookId, { exportId: row.id, format: "csv", destination: row.delivery as "download" | "email", status: "failed" });
-  return failed ?? row;
+  if (!failed) return row;
+  await record(db, { workspaceId, userId: row.createdBy }, failed, "failed");
+  if (tell) await notify(db, workspaceId, failed, "Export failed", error);
+  return failed;
 }
+
+/**
+ * The in-app notification for a background export that ended, written once. Nobody who has left the workspace is told,
+ * and a notification that can't be written never changes how the export ended.
+ */
+async function notify(db: Db, workspaceId: string, row: Stored, title: string, body: string) {
+  try {
+    const [member] = await db.select({ id: workspaceMembers.userId }).from(workspaceMembers).where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, row.createdBy))).limit(1);
+    const [workbook] = await db.select({ name: workbooks.name }).from(workbooks).where(and(eq(workbooks.id, row.workbookId), eq(workbooks.workspaceId, workspaceId)));
+    if (!member || !workbook) return;
+    await db
+      .insert(notifications)
+      .values({
+        workspaceId,
+        userId: row.createdBy,
+        type: NOTIFICATION_TYPE,
+        title: `${title}: ${workbook.name}`,
+        body,
+        entityType: "workbook_export",
+        entityId: `${row.workbookId}:${row.id}`,
+        deliveredChannels: ["in_app"],
+        sourceEventId: row.id,
+      })
+      .onConflictDoNothing();
+  } catch (error) {
+    log.warn("could not notify about an export", { exportId: row.id, error: error instanceof Error ? error.name : "unknown" });
+  }
+}
+
+const interrupted = (row: Pick<Stored, "status" | "updatedAt">, now: Date) => (row.status === "queued" || row.status === "processing") && now.getTime() - row.updatedAt.getTime() > STALE_MS;
 
 export async function getExport(db: Db, actor: WorkbookActor, workbookId: string, exportId: string, now = new Date()): Promise<ExportDto> {
   let row = await own(db, actor, workbookId, exportId);
-  if ((row.status === "queued" || row.status === "processing") && now.getTime() - row.updatedAt.getTime() > STALE_MS) {
-    row = await fail(db, row, actor.workspaceId, "The export was interrupted.");
-  }
+  if (interrupted(row, now)) row = await fail(db, row, actor.workspaceId, "The export was interrupted.");
   return toDto(row, now);
 }
 
@@ -197,7 +270,27 @@ export async function listExports(db: Db, actor: WorkbookActor, workbookId: stri
   await findLiveWorkbook(db, actor.workspaceId, workbookId);
   if (!actor.userId) return [];
   const rows = await db.select().from(workbookExports).where(and(eq(workbookExports.workbookId, workbookId), eq(workbookExports.createdBy, actor.userId))).orderBy(desc(workbookExports.createdAt)).limit(10);
-  return rows.map((r) => toDto(r));
+  const now = new Date();
+  const out: ExportDto[] = [];
+  for (const row of rows) out.push(toDto(interrupted(row, now) ? await fail(db, row, actor.workspaceId, "The export was interrupted.") : row, now));
+  return out;
+}
+
+/** Stops a background export. Its job notices at the next chunk, and removes anything it had written. */
+export async function cancelExport(db: Db, actor: WorkbookActor, workbookId: string, exportId: string): Promise<ExportDto> {
+  const row = await own(db, actor, workbookId, exportId);
+  const [cancelled] = await db
+    .update(workbookExports)
+    .set({ status: "cancelled", finishedAt: new Date(), updatedAt: new Date() })
+    .where(and(eq(workbookExports.id, row.id), inArray(workbookExports.status, ["queued", "processing"])))
+    .returning();
+  if (cancelled) {
+    await record(db, actor, cancelled, "cancelled");
+    return toDto(cancelled);
+  }
+  const current = await own(db, actor, workbookId, exportId);
+  if (current.status !== "cancelled") throw new WorkbookV2Error("EXPORT_FINISHED", 409, "This export has already finished.");
+  return toDto(current);
 }
 
 const fileName = (workbook: string, exportId: string) => `${workbook.replace(/[^A-Za-z0-9 _-]/g, "").trim().replace(/\s+/g, "-").slice(0, 60) || "workbook"}-${exportId.slice(0, 8)}.csv`;
@@ -205,24 +298,42 @@ const fileName = (workbook: string, exportId: string) => `${workbook.replace(/[^
 export async function openExport(db: Db, storage: ImportStorage | null, actor: WorkbookActor, workbookId: string, exportId: string): Promise<{ body: Readable; fileName: string }> {
   const row = await own(db, actor, workbookId, exportId);
   const workbook = await findLiveWorkbook(db, actor.workspaceId, workbookId);
-  if (row.status !== "ready") throw new WorkbookV2Error("EXPORT_NOT_READY", 409, row.status === "failed" ? "This export failed. Export again." : "This export is still being prepared.");
-  if (expired(row, new Date())) throw new WorkbookV2Error("EXPORT_EXPIRED", 410, "This file has expired. Export again.");
+  if (row.status !== "ready") {
+    const why = row.status === "failed" ? "This export failed. Export again." : row.status === "cancelled" ? "This export was cancelled. Export again." : "This export is still being prepared.";
+    throw new WorkbookV2Error("EXPORT_NOT_READY", 409, why);
+  }
+  const gone = () => new WorkbookV2Error("EXPORT_EXPIRED", 410, "This file has expired. Export again.");
+  if (expired(row, new Date())) throw gone();
   const name = fileName(workbook.name, row.id);
   if (row.delivery === "email") {
     const body = row.fileKey ? await storage?.open(row.fileKey) : null;
-    if (!body) throw new WorkbookV2Error("EXPORT_EXPIRED", 410, "This file has expired. Export again.");
+    if (!body) throw gone();
     return { body, fileName: name };
   }
   const request = row.request as unknown as ExportRequest;
+  // Checked before the response starts, while a refusal can still say why. The file is written from the rows as they
+  // are now, which may be more than when it was asked for.
+  const { matched } = await matching(db, row.workbookId, request, 1);
+  if (matched > EMAIL_ABOVE) throw new WorkbookV2Error("EXPORT_OUTGROWN", 409, "There are now more than 10,000 rows to export. Export again to have the file emailed to you.");
   async function* written() {
-    let done = 0;
+    let count = 0;
+    let outcome: "completed" | "failed" | "cancelled" = "cancelled";
+    const chunks = csvChunks(db, row.workbookId, request, async (_done, written) => void (count = written));
     try {
-      yield* csvChunks(db, row.workbookId, request, async (rowsDone) => void (done = rowsDone));
-      await recordExport(db, actor, row.workbookId, { exportId: row.id, format: "csv", destination: "download", status: "completed", rows: done });
-    } catch (error) {
-      log.warn("export download failed", { exportId: row.id, error: error instanceof Error ? error.name : "unknown" });
-      await recordExport(db, actor, row.workbookId, { exportId: row.id, format: "csv", destination: "download", status: "failed" }).catch(() => {});
-      throw error;
+      for (;;) {
+        // Only an error from writing the file is a failure; one arriving at the `yield` is the reader going away.
+        const next = await chunks.next().catch((error: unknown) => {
+          outcome = "failed";
+          log.warn("export download failed", { exportId: row.id, error: error instanceof Error ? error.name : "unknown" });
+          throw error;
+        });
+        if (next.done) break;
+        yield next.value;
+      }
+      outcome = "completed";
+      await record(db, actor, row, "completed", { rows: count, rerun: true });
+    } finally {
+      if (outcome !== "completed") await record(db, actor, row, outcome, { rerun: true }).catch(() => {});
     }
   }
   return { body: Readable.from(written(), { objectMode: false }), fileName: name };
@@ -236,14 +347,22 @@ async function stillAllowed(db: Db, workspaceId: string, userId: string): Promis
   return Boolean(member) && (await getMemberPermissions(db, workspaceId, userId)).includes(EXPORT_PERMISSION);
 }
 
-/** Writes one large export and emails its link. Safe to repeat: a finished export is left alone. */
-export async function runExportJob(db: Db, config: Env, storage: ImportStorage, exportId: string, lastAttempt: boolean): Promise<void> {
+/** Thrown inside a job whose export was cancelled, or given up on, while it was being written. */
+class Stopped extends Error {}
+
+/** Writes one large export and emails its link. Safe to repeat: a finished export is not made or sent again. */
+export async function runExportJob(db: Db, config: Env, storage: ImportStorage, exportId: string, lastAttempt: boolean, onProgress?: (rowsDone: number) => Promise<unknown>): Promise<void> {
   const [row] = await db
     .update(workbookExports)
     .set({ status: "processing", rowsDone: 0, updatedAt: new Date() })
     .where(and(eq(workbookExports.id, exportId), eq(workbookExports.delivery, "email"), inArray(workbookExports.status, ["queued", "processing"])))
     .returning();
-  if (!row) return;
+  if (!row) {
+    // An earlier attempt may have stored the file and died before saying so.
+    const [unsaid] = await db.select().from(workbookExports).where(and(eq(workbookExports.id, exportId), eq(workbookExports.delivery, "email"), eq(workbookExports.status, "ready"), isNull(workbookExports.emailed)));
+    if (unsaid) await announce(db, config, unsaid);
+    return;
+  }
   const [workbook] = await db.select().from(workbooks).where(eq(workbooks.id, row.workbookId)).limit(1);
   if (!workbook) return;
   const { workspaceId } = workbook;
@@ -255,16 +374,24 @@ export async function runExportJob(db: Db, config: Env, storage: ImportStorage, 
   let rows = 0;
   try {
     await withTempFile(async (file) => {
-      const chunks = csvChunks(db, row.workbookId, row.request as unknown as ExportRequest, async (done) => {
-        rows = done;
-        await db.update(workbookExports).set({ rowsDone: done, updatedAt: new Date() }).where(eq(workbookExports.id, row.id));
+      const chunks = csvChunks(db, row.workbookId, row.request as unknown as ExportRequest, async (done, written) => {
+        rows = written;
+        await onProgress?.(done);
+        const [going] = await db
+          .update(workbookExports)
+          .set({ rowsDone: done, updatedAt: new Date() })
+          .where(and(eq(workbookExports.id, row.id), eq(workbookExports.status, "processing")))
+          .returning({ id: workbookExports.id });
+        if (!going) throw new Stopped();
       });
       await pipeline(Readable.from(chunks, { objectMode: false }), createWriteStream(file, { mode: 0o600 }));
       await storage.put(key, file);
     });
   } catch (error) {
+    if (error instanceof Stopped) return;
     log.warn("export failed", { exportId, error: error instanceof Error ? error.name : "unknown" });
     if (!lastAttempt) throw error;
+    await storage.remove(key).catch(() => {});
     await fail(db, row, workspaceId, "The file could not be prepared.");
     return;
   }
@@ -272,35 +399,76 @@ export async function runExportJob(db: Db, config: Env, storage: ImportStorage, 
     .update(workbookExports)
     .set({ status: "ready", fileKey: key, rowsDone: rows, rowsTotal: rows, finishedAt: new Date(), updatedAt: new Date() })
     .where(and(eq(workbookExports.id, row.id), eq(workbookExports.status, "processing")))
-    .returning({ id: workbookExports.id });
-  if (!ready) return;
-  await recordExport(db, { workspaceId, userId: row.createdBy }, row.workbookId, { exportId: row.id, format: "csv", destination: "email", status: "completed", rows });
-  await email(db, config, row, workbook.name, rows);
+    .returning();
+  if (!ready) {
+    // Cancelled while the file was being stored.
+    await storage.remove(key);
+    return;
+  }
+  await announce(db, config, ready);
 }
 
-async function email(db: Db, config: Env, row: Stored, workbook: string, rows: number) {
-  let sent = false;
+/** Records a ready export, and tells its requester in the app and by email. */
+async function announce(db: Db, config: Env, row: Stored) {
+  const [workbook] = await db.select().from(workbooks).where(eq(workbooks.id, row.workbookId)).limit(1);
+  if (!workbook) return;
+  const { workspaceId } = workbook;
+  await record(db, { workspaceId, userId: row.createdBy }, row, "completed", { rows: row.rowsTotal });
+  await notify(db, workspaceId, row, "Export ready", `${row.rowsTotal.toLocaleString("en-US")} rows. Download within ${EXPORT_DAYS} days.`);
+  // The link is only for someone who could still use it.
+  const sent = (await stillAllowed(db, workspaceId, row.createdBy)) && (await email(db, config, row, workbook.name));
+  await db.update(workbookExports).set({ emailed: sent, updatedAt: new Date() }).where(eq(workbookExports.id, row.id));
+}
+
+async function email(db: Db, config: Env, row: Stored, workbook: string): Promise<boolean> {
   try {
     const [user] = await db.select({ email: users.email }).from(users).where(eq(users.id, row.createdBy));
-    if (user?.email) {
-      const link = `${productAppUrl(config.FRONTEND_URL ?? config.CORS_ORIGIN?.[0] ?? "http://localhost:3000")}/enrichment/workbooks-v2/${row.workbookId}?export=${row.id}`;
-      const words = `Your export of ${rows.toLocaleString("en-US")} rows from “${workbook}” is ready. Sign in to download it within ${EXPORT_DAYS} days.`;
-      sent = (
-        await sendMail(config, {
-          to: user.email,
-          subject: `Your export is ready: ${workbook}`,
-          text: `${words}\n\n${link}`,
-          html: renderTransactionalLayout({
-            preheader: words,
-            title: "Your export is ready",
-            bodyHtml: `<p>${escapeHtml(words)}</p><p>${ctaButton(link, "Download the CSV")}</p>`,
-            footerNote: "You're receiving this because you exported a workbook.",
-          }),
-        })
-      ).sent;
-    }
+    if (!user?.email) return false;
+    const link = `${productAppUrl(config.FRONTEND_URL ?? config.CORS_ORIGIN?.[0] ?? "http://localhost:3000")}/enrichment/workbooks-v2/${row.workbookId}?export=${row.id}`;
+    const words = `Your export of ${row.rowsTotal.toLocaleString("en-US")} rows from “${workbook}” is ready. Sign in to download it within ${EXPORT_DAYS} days.`;
+    const { sent } = await sendMail(config, {
+      to: user.email,
+      subject: `Your export is ready: ${workbook}`,
+      text: `${words}\n\n${link}`,
+      html: renderTransactionalLayout({
+        preheader: words,
+        title: "Your export is ready",
+        bodyHtml: `<p>${escapeHtml(words)}</p><p>${ctaButton(link, "Download the CSV")}</p>`,
+        footerNote: "You're receiving this because you exported a workbook.",
+      }),
+    });
+    return sent;
   } catch (error) {
     log.warn("could not email an export link", { exportId: row.id, error: error instanceof Error ? error.name : "unknown" });
+    return false;
   }
-  await db.update(workbookExports).set({ emailed: sent, updatedAt: new Date() }).where(eq(workbookExports.id, row.id));
+}
+
+/**
+ * What nobody is waiting on: gives up on interrupted exports, announces ready ones that were never announced, and
+ * removes files whose downloads have ended.
+ */
+export async function sweepExports(db: Db, config: Env, storage: ImportStorage, limit = 100): Promise<void> {
+  const now = Date.now();
+  const stale = new Date(now - STALE_MS);
+  const ended = new Date(now - EXPORT_DAYS * 86_400_000);
+  const each = async (rows: Stored[], act: (row: Stored) => Promise<unknown>) => {
+    for (const row of rows) await act(row).catch((error) => log.warn("could not tidy an export", { exportId: row.id, error: error instanceof Error ? error.name : "unknown" }));
+  };
+  const abandoned = await db.select().from(workbookExports).where(and(inArray(workbookExports.status, ["queued", "processing"]), lt(workbookExports.updatedAt, stale))).limit(limit);
+  await each(abandoned, async (row) => {
+    const [workbook] = await db.select({ workspaceId: workbooks.workspaceId }).from(workbooks).where(eq(workbooks.id, row.workbookId));
+    if (workbook) await fail(db, row, workbook.workspaceId, "The export was interrupted.");
+  });
+  const unsaid = await db
+    .select()
+    .from(workbookExports)
+    .where(and(eq(workbookExports.delivery, "email"), eq(workbookExports.status, "ready"), isNull(workbookExports.emailed), lt(workbookExports.updatedAt, stale), sql`${workbookExports.createdAt} >= ${ended.toISOString()}::timestamptz`))
+    .limit(limit);
+  await each(unsaid, (row) => announce(db, config, row));
+  const old = await db.select().from(workbookExports).where(and(isNotNull(workbookExports.fileKey), lt(workbookExports.createdAt, ended))).limit(limit);
+  await each(old, async (row) => {
+    await storage.remove(row.fileKey!);
+    await db.update(workbookExports).set({ fileKey: null, updatedAt: new Date() }).where(eq(workbookExports.id, row.id));
+  });
 }

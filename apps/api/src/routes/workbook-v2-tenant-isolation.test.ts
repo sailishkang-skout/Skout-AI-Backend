@@ -200,6 +200,8 @@ function notFoundCases(): Case[] {
   on("GET /workbooks-v2/:id/exports/:exportId", "read their export through my workbook", (m, t) => ({ method: "GET", path: `/${m.workbook}/exports/${t.export}` }));
   on("GET /workbooks-v2/:id/exports/:exportId/download", "download their export", (_, t) => ({ method: "GET", path: `/${t.workbook}/exports/${t.export}/download` }));
   on("GET /workbooks-v2/:id/exports/:exportId/download", "download their export through my workbook", (m, t) => ({ method: "GET", path: `/${m.workbook}/exports/${t.export}/download` }));
+  on("POST /workbooks-v2/:id/exports/:exportId/cancel", "cancel their export", (_, t) => ({ method: "POST", path: `/${t.workbook}/exports/${t.export}/cancel` }), 409);
+  on("POST /workbooks-v2/:id/exports/:exportId/cancel", "cancel their export through my workbook", (m, t) => ({ method: "POST", path: `/${m.workbook}/exports/${t.export}/cancel` }), 409);
   on("GET /workbooks-v2/:id/views", "list their saved views", (_, t) => ({ method: "GET", path: `/${t.workbook}/views` }));
   on("POST /workbooks-v2/:id/views", "save a view in their workbook", (_, t) => ({ method: "POST", path: `/${t.workbook}/views`, body: { name: "planted" } }));
   on("PATCH /workbooks-v2/:id/views/:viewId", "rename their view", (_, t) => ({ method: "PATCH", path: `/${t.workbook}/views/${t.view}`, body: { name: "taken over" } }));

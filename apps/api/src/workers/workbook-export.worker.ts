@@ -3,11 +3,12 @@ import { createDb } from "@skout/db";
 import { createLogger, withSpan } from "@skout/observability";
 import type { Env } from "../config/env.js";
 import { isRedisAvailable, redisBullMqConnection } from "../lib/redis.js";
-import { runExportJob } from "../services/workbook-exports.service.js";
+import { runExportJob, sweepExports } from "../services/workbook-exports.service.js";
 import { importStorage } from "../services/workbook-import-storage.js";
 import { WORKBOOK_EXPORT_QUEUE, closeWorkbookExportQueue } from "./workbook-export.queue.js";
 
 const log = createLogger("workbook-export.worker");
+const SWEEP_EVERY_MS = 10 * 60_000;
 
 export async function startWorkbookExportWorker(config: Env): Promise<() => Promise<void>> {
   const storage = importStorage(config);
@@ -29,8 +30,13 @@ export async function startWorkbookExportWorker(config: Env): Promise<() => Prom
     { connection: redisBullMqConnection(config.REDIS_URL), concurrency: 2 }
   );
   worker.on("failed", (job, err) => log.error("Workbook export job failed", err, { exportId: job?.data?.exportId }));
+  const sweep = () => void sweepExports(db, config, storage).catch((err) => log.error("Workbook export sweep failed", err));
+  const timer = setInterval(sweep, SWEEP_EVERY_MS);
+  timer.unref();
+  sweep();
   log.info("Workbook export worker started", { queue: WORKBOOK_EXPORT_QUEUE });
   return async () => {
+    clearInterval(timer);
     await worker.close();
     await closeWorkbookExportQueue();
     await sql.end();

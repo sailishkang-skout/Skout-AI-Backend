@@ -1,13 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { createDb, schema } from "@skout/db";
 import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv, type Env } from "../config/env.js";
 import { buildApp } from "../app.js";
-import { EXPORT_DAYS, STALE_MS, getExport, runExportJob } from "../services/workbook-exports.service.js";
+import { EMAIL_ABOVE, EXPORT_DAYS, NOTIFICATION_TYPE, STALE_MS, csvChunks, getExport, openExport, runExportJob, sweepExports } from "../services/workbook-exports.service.js";
 import { importStorage } from "../services/workbook-import-storage.js";
 import { useWorkbookExportQueue } from "../workers/workbook-export.queue.js";
 
@@ -24,7 +24,7 @@ vi.mock("../services/mail.service.js", async (original) => ({
 /** WB2-090 and WB2-091: exporting a workbook to CSV, safely, to the person who asked. */
 const base = loadEnv();
 const hasDatabase = Boolean(base.DATABASE_URL);
-const { users, workspaceMembers, workspaceMemberRoles, entitlements, workbookExports, workbookCells, workbookRows, auditLogs } = schema;
+const { users, workspaceMembers, workspaceMemberRoles, entitlements, workbookExports, workbookCells, workbookColumns, workbookRows, notifications, auditLogs } = schema;
 
 describe.skipIf(!hasDatabase)("Workbooks V2 exports", () => {
   const { db, sql } = createDb(base.DATABASE_URL!);
@@ -155,8 +155,93 @@ describe.skipIf(!hasDatabase)("Workbooks V2 exports", () => {
       expect((await call(u, "POST", `/${b.id}/exports`, body)).statusCode, JSON.stringify(body)).toBe(422);
     }
     expect((await call(u, "POST", `/${b.id}/exports`, { scope: "all", columnIds: [other.col[0]] })).json().code).toBe("UNKNOWN_COLUMN");
-    const foreign = await exported(u, b.id, { scope: "selected", columnIds: [b.col[0]], rowIds: other.rows });
-    expect((await download(u, b.id, foreign.id)).body).toBe('"Name"\r\n');
+    for (const rowIds of [other.rows, [...b.rows, ...other.rows]]) {
+      const refused = await call(u, "POST", `/${b.id}/exports`, { scope: "selected", columnIds: [b.col[0]], rowIds });
+      expect([refused.statusCode, refused.json().code, refused.json().details]).toEqual([422, "UNKNOWN_ROW", { missing: 1 }]);
+    }
+    // The same row named twice is one row.
+    expect((await exported(u, b.id, { scope: "selected", columnIds: [b.col[0]], rowIds: [b.rows[0], b.rows[0]] })).rows).toBe(1);
+    expect(await db.select().from(workbookExports).where(eq(workbookExports.workbookId, b.id))).toHaveLength(1);
+  });
+
+  it("guards every kind of column alike, and writes nothing a cell holds beside its value", async () => {
+    const u = await user();
+    const b = await book(u, [], ["Input", "Waterfall", "AI", "Formula", "Action", "Empty"]);
+    const types = ["input", "enrichment", "ai", "formula", "action"] as const;
+    for (const [i, type] of types.entries()) await db.update(workbookColumns).set({ type }).where(eq(workbookColumns.id, b.col[i]!));
+    const added = await call(u, "POST", `/${b.id}/rows/bulk`, { rows: [{ cells: { [b.col[0]!]: "x" } }] });
+    const rowId = (added.json().data.rows as Array<{ id: number }>)[0]!.id;
+    const values: unknown[] = ["=input", "+found", " @generated", "-computed", "\tsent"];
+    for (const [i, value] of values.entries()) {
+      const hidden = { value, state: "found" as const, internalProvenance: { provider: "secret-managed-provider" }, foundVia: "skout" as const, verification: "secret-verification" };
+      await db.insert(workbookCells).values({ workbookId: b.id, rowId, columnId: b.col[i]!, ...hidden }).onConflictDoUpdate({ target: [workbookCells.workbookId, workbookCells.rowId, workbookCells.columnId], set: hidden });
+    }
+    const made = await exported(u, b.id, { scope: "all", columnIds: b.col });
+    const body = (await download(u, b.id, made.id)).body;
+    expect(body.split("\r\n")[1]).toBe(`"'=input","'+found","' @generated","'-computed","'\tsent",""`);
+    expect(body).not.toMatch(/secret|skout|found_via/);
+  });
+
+  it("records which rows and columns were asked for, in order, and no cell contents", async () => {
+    const u = await user();
+    const b = await book(u, [{ Name: "Confidential Person", Score: 4242 }]);
+    const [name, score] = b.col as [string, string];
+    const made = await exported(u, b.id, { scope: "filtered", columnIds: [score, name], search: "Confidential" });
+    await download(u, b.id, made.id);
+    const records = await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, b.id), eq(auditLogs.action, "workbook.export"))).orderBy(asc(auditLogs.createdAt));
+    expect(records.map((r) => r.afterState)).toEqual([
+      { exportId: made.id, format: "csv", destination: "download", status: "started", rows: 1, scope: "filtered", columnIds: [score, name] },
+      { exportId: made.id, format: "csv", destination: "download", status: "completed", rows: 1, scope: "filtered", columnIds: [score, name] },
+    ]);
+    expect(records.map((r) => [r.workspaceId, r.actorId, r.createdAt instanceof Date])).toEqual([[u.workspaceId, u.userId, true], [u.workspaceId, u.userId, true]]);
+    expect(JSON.stringify(records)).not.toMatch(/Confidential|4242/);
+  });
+
+  it("records a download that broke off, and the one that then finished", async () => {
+    const u = await user();
+    const b = await book(u, [{ Name: "Ada" }]);
+    const made = await exported(u, b.id, { scope: "all", columnIds: [b.col[0]] });
+    const actor = { workspaceId: u.workspaceId, userId: u.userId };
+    const { body } = await openExport(db, null, actor, b.id, made.id);
+    for await (const _chunk of body) break; // the person leaves after the first piece
+    await vi.waitFor(async () => expect((await activity(b.id)).map((a) => a.status)).toEqual(["started", "cancelled"]));
+    await download(u, b.id, made.id);
+    await download(u, b.id, made.id);
+    expect((await activity(b.id)).map((a) => a.status)).toEqual(["started", "cancelled", "completed"]);
+  });
+
+  it("records a download whose connection closes part-way as cancelled", async () => {
+    const u = await user();
+    const b = await book(u, [], ["Name"]);
+    await sql`insert into workbook_rows (workbook_id, position, source) select ${b.id}, g, '{"type":"manual"}' from generate_series(1, ${EMAIL_ABOVE}) g`;
+    await sql`insert into workbook_cells (workbook_id, row_id, column_id, value, state) select r.workbook_id, r.id, ${b.col[0]!}, to_jsonb(repeat('x', 2000)), 'found' from workbook_rows r where r.workbook_id = ${b.id}`;
+    await sql`update workbooks set row_count = ${EMAIL_ABOVE} where id = ${b.id}`;
+    const made = await exported(u, b.id, { scope: "all", columnIds: [b.col[0]] });
+    const server = await buildApp(config);
+    try {
+      const address = await server.listen({ port: 0, host: "127.0.0.1" });
+      const leaving = new AbortController();
+      const res = await fetch(`${address}/api/v1/workbooks-v2/${b.id}/exports/${made.id}/download`, { headers: u.headers, signal: leaving.signal });
+      expect(res.status).toBe(200);
+      await res.body!.getReader().read();
+      leaving.abort();
+      await vi.waitFor(async () => expect((await activity(b.id)).map((a) => a.status)).toEqual(["started", "cancelled"]), { timeout: 10_000 });
+    } finally {
+      await server.close();
+    }
+  }, 30_000);
+
+  it("refuses, before sending anything, a download whose rows or columns are no longer right", async () => {
+    const u = await user();
+    const b = await book(u, [{ Name: "Ada" }]);
+    const made = await exported(u, b.id, { scope: "all", columnIds: [b.col[1]] });
+    await sql`insert into workbook_rows (workbook_id, position, source) select ${b.id}, g, '{"type":"manual"}' from generate_series(100, ${100 + EMAIL_ABOVE}) g`;
+    await sql`update workbooks set row_count = ${EMAIL_ABOVE + 2} where id = ${b.id}`;
+    expect((await download(u, b.id, made.id)).json().code).toBe("EXPORT_OUTGROWN");
+    await db.delete(workbookCells).where(eq(workbookCells.columnId, b.col[1]!));
+    await db.delete(workbookColumns).where(eq(workbookColumns.id, b.col[1]!));
+    const gone = await download(u, b.id, made.id);
+    expect([gone.statusCode, gone.json().code]).toEqual([422, "UNKNOWN_COLUMN"]);
   });
 
   it("is the requester's alone, needs edit access, and follows the workbook", async () => {
@@ -195,6 +280,103 @@ describe.skipIf(!hasDatabase)("Workbooks V2 exports", () => {
       await sql`update workbooks set row_count = 10001 where id = ${b.id}`;
     });
     const large = () => exported(u, b.id, { scope: "all", columnIds: [b.col[0]] });
+    // Each test starts with nothing in progress, so that asking again makes a new export.
+    beforeEach(async () => {
+      await db.update(workbookExports).set({ status: "cancelled" }).where(and(eq(workbookExports.workbookId, b.id), inArray(workbookExports.status, ["queued", "processing"])));
+    });
+    const notes = (exportId: string) => db.select().from(notifications).where(and(eq(notifications.userId, u.userId), eq(notifications.entityId, `${b.id}:${exportId}`)));
+    const stored = async (exportId: string) => {
+      const found = await importStorage(config)!.open(`workbook-exports/${u.workspaceId}/${exportId}.csv`);
+      found?.destroy();
+      return found !== null;
+    };
+    const cancel = (id: string, who: User = u) => call(who, "POST", `/${b.id}/exports/${id}/cancel`);
+
+    it("is written a thousand rows at a time", async () => {
+      const sizes: number[] = [];
+      for await (const chunk of csvChunks(db, b.id, { scope: "all", columnIds: [b.col[0]!] })) sizes.push(chunk.split("\r\n").length - 1);
+      expect(sizes).toEqual([1, ...Array.from({ length: 10 }, () => 1_000), 1]);
+    });
+
+    it("answers a repeated request with the export already being prepared", async () => {
+      const [first, second] = await Promise.all([large(), large()]);
+      expect(second.id).toBe(first.id);
+      expect(queued).toEqual([first.id]);
+      expect((await exported(u, b.id, { scope: "all", columnIds: [b.col[0]], sort: [{ field: "position", direction: "desc" }] })).id).not.toBe(first.id);
+    });
+
+    it("tells the person in the app, once, when it is ready or has failed", async () => {
+      const made = await large();
+      await runExportJob(db, config, importStorage(config)!, made.id, true);
+      await runExportJob(db, config, importStorage(config)!, made.id, true);
+      expect(await notes(made.id)).toEqual([expect.objectContaining({ type: NOTIFICATION_TYPE, workspaceId: u.workspaceId, entityType: "workbook_export", title: expect.stringContaining("Export ready"), body: expect.stringContaining("10,001 rows") })]);
+      const second = await large();
+      await runExportJob(db, config, { ...importStorage(config)!, put: async () => Promise.reject(new Error("gone")) }, second.id, true);
+      expect(await notes(second.id)).toEqual([expect.objectContaining({ title: expect.stringContaining("Export failed"), body: "The file could not be prepared." })]);
+    });
+
+    it("can be cancelled before it starts, making and sending nothing", async () => {
+      const made = await large();
+      expect((await cancel(made.id)).json().data.status).toBe("cancelled");
+      expect((await cancel(made.id)).statusCode).toBe(200);
+      await runExportJob(db, config, importStorage(config)!, made.id, true);
+      expect([await stored(made.id), mail.sent.length, await notes(made.id)]).toEqual([false, 0, []]);
+      expect((await download(u, b.id, made.id)).json().code).toBe("EXPORT_NOT_READY");
+      expect((await activity(b.id)).slice(-2).map((a) => a.status)).toEqual(["started", "cancelled"]);
+    });
+
+    it("stops, keeping no file, when cancelled while the file is being stored", async () => {
+      const made = await large();
+      const real = importStorage(config)!;
+      let temporary = "";
+      await runExportJob(db, config, { ...real, put: async (key, file) => ((temporary = file), await cancel(made.id), real.put(key, file)) }, made.id, true);
+      expect([(await read(made.id)).status, await stored(made.id), mail.sent.length]).toEqual(["cancelled", false, 0]);
+      await expect(stat(temporary)).rejects.toThrow();
+    });
+
+    it("stops writing at the next piece when cancelled part-way", async () => {
+      const made = await large();
+      const seen: number[] = [];
+      let puts = 0;
+      await runExportJob(db, config, { ...importStorage(config)!, put: async () => void (puts += 1) }, made.id, true, async (done) => {
+        seen.push(done);
+        if (done === 2_000) await cancel(made.id);
+      });
+      expect(seen).toEqual([1_000, 2_000]);
+      expect([(await read(made.id)).status, puts, mail.sent.length]).toEqual(["cancelled", 0, 0]);
+    });
+
+    it("cannot be cancelled once finished", async () => {
+      const made = await large();
+      await runExportJob(db, config, importStorage(config)!, made.id, true);
+      const res = await cancel(made.id);
+      expect([res.statusCode, res.json().code]).toEqual([409, "EXPORT_FINISHED"]);
+      expect((await read(made.id)).status).toBe("ready");
+    });
+
+    it("finishes telling the person when an earlier attempt died after storing the file", async () => {
+      const made = await large();
+      await db.update(workbookExports).set({ status: "ready", fileKey: "workbook-exports/none.csv", emailed: null, rowsDone: made.rows }).where(eq(workbookExports.id, made.id));
+      await runExportJob(db, config, importStorage(config)!, made.id, true);
+      await runExportJob(db, config, importStorage(config)!, made.id, true);
+      expect(mail.sent).toHaveLength(1);
+      expect(await notes(made.id)).toHaveLength(1);
+      expect((await activity(b.id)).slice(-1)[0]!.status).toBe("completed");
+    });
+
+    it("is tidied up: interrupted ones are reported, and files removed when downloads end", async () => {
+      const done = await large();
+      await runExportJob(db, config, importStorage(config)!, done.id, true);
+      const left = await large();
+      await db.update(workbookExports).set({ updatedAt: new Date(Date.now() - STALE_MS - 1_000) }).where(eq(workbookExports.id, left.id));
+      await sweepExports(db, config, importStorage(config)!);
+      expect([(await read(left.id)).status, await stored(done.id)]).toEqual(["failed", true]);
+      expect(await notes(left.id)).toHaveLength(1);
+      await db.update(workbookExports).set({ createdAt: new Date(Date.now() - (EXPORT_DAYS + 1) * 86_400_000) }).where(eq(workbookExports.id, done.id));
+      await sweepExports(db, config, importStorage(config)!);
+      expect(await stored(done.id)).toBe(false);
+      expect((await download(u, b.id, done.id)).json().code).toBe("EXPORT_EXPIRED");
+    });
     const read = async (id: string) => (await call(u, "GET", `/${b.id}/exports/${id}`)).json().data;
 
     it("is prepared in the background and emailed as a link to the app, then downloaded signed in", async () => {
