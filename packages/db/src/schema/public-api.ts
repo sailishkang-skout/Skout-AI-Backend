@@ -66,6 +66,12 @@ export const apiKeys = pgTable(
     }),
     /** After rotation the old key keeps working until this time, then it is revoked. */
     graceUntil: timestamp("grace_until", { withTimezone: true }),
+    /** Set when Skout ops suspend the key (PAPI-092, OPS-3); reversible, unlike revocation. */
+    suspendedAt: timestamp("suspended_at", { withTimezone: true }),
+    suspendedReason: text("suspended_reason"),
+    suspendedBy: uuid("suspended_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
