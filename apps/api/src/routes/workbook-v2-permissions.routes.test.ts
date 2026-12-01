@@ -18,7 +18,7 @@ const hasDatabase = Boolean(base.DATABASE_URL);
 const URL_BASE = "/api/v1/workbooks-v2";
 const MISSING = "00000000-0000-4000-8000-0000000000ff";
 const RUN = "enrichment.run";
-const { entitlements, workbooks, workbookColumns, workbookCells, workbookRuns, permissions, roles, rolePermissions, workspaceMemberRoles, workspaceMembers, creditBalances, creditTransactions } = schema;
+const { entitlements, workbooks, workbookColumns, workbookCells, workbookRuns, workbookExports, permissions, roles, rolePermissions, workspaceMemberRoles, workspaceMembers, creditBalances, creditTransactions } = schema;
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 /** "admin": workspace settings, for those who may manage the workspace (WB2-033). */
@@ -33,6 +33,11 @@ const ROUTES: Record<string, Access> = {
   "GET /workbooks-v2": "view",
   "GET /workbooks-v2/:id": "view",
   "GET /workbooks-v2/deleted": "edit",
+  "GET /workbooks-v2/data-sources": "view",
+  "POST /workbooks-v2/:id/exports": "edit",
+  "GET /workbooks-v2/:id/exports": "edit",
+  "GET /workbooks-v2/:id/exports/:exportId": "edit",
+  "GET /workbooks-v2/:id/exports/:exportId/download": "edit",
   "GET /workbooks-v2/:id/views": "view",
   "POST /workbooks-v2/:id/views": "edit",
   "PATCH /workbooks-v2/:id/views/:viewId": "edit",
@@ -209,7 +214,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     };
     return { done, waiting: await make("a\n1\n"), unwanted: await make("a\n1\n"), list: list!.id, smartList: smart!.id, pulled: await sheet(), forgotten: await sheet() };
   }
-  type Imports = Awaited<ReturnType<typeof importsFor>>;
+  type Imports = Awaited<ReturnType<typeof importsFor>> & { export?: string };
 
   interface Book {
     id: string;
@@ -573,6 +578,11 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
         ["GET /workbooks-v2/:id/changes", "GET", `/${b.id}/changes`],
         ["GET /workbooks-v2/:id/ai-templates", "GET", `/${b.id}/ai-templates`],
         ["GET /workbooks-v2/deleted", "GET", `/deleted`],
+        ["GET /workbooks-v2/data-sources", "GET", `/data-sources`],
+        ["POST /workbooks-v2/:id/exports", "POST", `/${b.id}/exports`, { scope: "all", columnIds: [b.input] }],
+        ["GET /workbooks-v2/:id/exports", "GET", `/${b.id}/exports`],
+        ["GET /workbooks-v2/:id/exports/:exportId", "GET", `/${b.id}/exports/${imports.export}`],
+        ["GET /workbooks-v2/:id/exports/:exportId/download", "GET", `/${b.id}/exports/${imports.export}/download`],
         ["GET /workbooks-v2/:id/views", "GET", `/${b.id}/views`],
         ["POST /workbooks-v2/:id/views", "POST", `/${b.id}/views`, { name: `v-${memberId.slice(0, 8)}-${Math.random()}` }],
         ["PATCH /workbooks-v2/:id/views/:viewId", "PATCH", `/${b.id}/views/${b.view}`, { name: `w-${Math.random()}` }],
@@ -593,7 +603,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
 
     async function sweep(owner: User, u: User, b: Book) {
       const results: Record<string, number> = {};
-      for (const [route, method, path, body] of requests(b, await importsFor(owner, b), u.userId)) {
+      // An export is its requester's alone, so the person being tried has one of their own.
+      const [made] = await db.insert(workbookExports).values({ workbookId: b.id, createdBy: u.userId, status: "ready", delivery: "download", request: { scope: "all", columnIds: [b.input] }, rowsTotal: 2 }).returning({ id: workbookExports.id });
+      for (const [route, method, path, body] of requests(b, { ...(await importsFor(owner, b)), export: made!.id }, u.userId)) {
         // The reorder list depends on what exists by then.
         const payload = route.endsWith("/columns/reorder") ? { columnIds: (await db.select().from(workbookColumns).where(eq(workbookColumns.workbookId, b.id))).sort((a, z) => a.position - z.position).map((c) => c.id) } : body;
         results[route] = (route === "POST /workbooks-v2/:id/imports" ? await uploadCsv(u, b.id, "a\n1\n") : await call(u, method, path, payload)).statusCode;

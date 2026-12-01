@@ -4,6 +4,7 @@ import { z } from "zod";
 import { schema } from "@skout/db";
 import { testAiColumn } from "../services/workbook-ai-test.service.js";
 import { aiTemplates } from "../services/workbook-ai-templates.js";
+import { workspaceDataSources } from "../services/workbook-data-sources.service.js";
 import { crmTarget } from "../services/workbook-crm-push.service.js";
 import { CRM_PROVIDERS } from "../services/workbook-v2-column-config.js";
 import { findLiveWorkbook } from "../services/workbook-v2.service.js";
@@ -28,6 +29,15 @@ const testBody = z
  */
 export async function workbookV2ColumnToolRoutes(app: FastifyInstance) {
   const { authorize, handle } = workbookRouteHelpers(app);
+
+  // The workspace's own connected provider keys, for ordering a column's sources. Skout's are never listed.
+  app.get(
+    "/workbooks-v2/data-sources",
+    handle(async (request) => {
+      const { db, actor } = await authorize(request, "enrichment:read");
+      return { status: 200, body: { data: await workspaceDataSources(db, actor.workspaceId) } };
+    })
+  );
 
   app.get(
     "/workbooks-v2/:id/ai-templates",

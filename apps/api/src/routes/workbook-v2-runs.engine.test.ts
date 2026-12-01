@@ -470,6 +470,50 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
     });
   });
 
+  describe("a partial run on a short balance", () => {
+    const startPartial = async (u: User, b: Book, allowPartial: boolean) => {
+      const seen = await preview(u, b);
+      const res = await call(u, "POST", `/${b.id}/runs`, { columnId: b.column, previewToken: seen.previewToken, ...(allowPartial ? { allowPartial: true } : {}) });
+      expect(res.statusCode, res.body).toBe(202);
+      return res.json().data.id as string;
+    };
+
+    it("runs, in order, as many rows as the balance covers, then pauses; resuming after a top-up finishes the rest", async () => {
+      const u = await user(25);
+      const b = await book(u, names(5));
+      const runId = await startPartial(u, b, true);
+      expect(await work(u, runId, engine({ rowsPerChunk: 100 }))).toMatchObject({ state: "paused" });
+      expect(await runOf(u, b, runId)).toMatchObject({ creditsUsed: 20, counts: { found: 2, queued: 3 } });
+      expect((await runOf(u, b, runId)).pauseReason).toContain("Not enough Data Credits");
+      expect(await balance(u)).toBe(5);
+      expect((await cellsOf(b)).slice(0, 2).map((c) => c!.state)).toEqual(["found", "found"]);
+      await db.update(creditBalances).set({ balance: 1_000 }).where(eq(creditBalances.workspaceId, u.workspaceId));
+      await call(u, "POST", `/${b.id}/runs/${runId}/resume`, {});
+      expect(await work(u, runId)).toEqual({ state: "completed" });
+      expect(await runOf(u, b, runId)).toMatchObject({ creditsUsed: 50, counts: { found: 5, queued: 0 } });
+      expect(await balance(u)).toBe(970);
+      expect(provider.calls).toHaveLength(5);
+    });
+
+    it("runs nothing on a short balance when the person did not choose a partial run", async () => {
+      const u = await user(25);
+      const b = await book(u, names(5));
+      const runId = await startPartial(u, b, false);
+      expect(await work(u, runId, engine({ rowsPerChunk: 100 }))).toMatchObject({ state: "paused" });
+      expect(await runOf(u, b, runId)).toMatchObject({ creditsUsed: 0, counts: { found: 0, queued: 5 } });
+      expect(await balance(u)).toBe(25);
+    });
+
+    it("pauses at once when not even one row is covered", async () => {
+      const u = await user(9);
+      const b = await book(u, names(3));
+      const runId = await startPartial(u, b, true);
+      expect(await work(u, runId)).toMatchObject({ state: "paused" });
+      expect(provider.calls).toHaveLength(0);
+      expect(await balance(u)).toBe(9);
+    });
+  });
+
   describe("pause, resume and cancel", () => {
     it("stops where it is on pause, delivers kept answers on resume without asking again", async () => {
       const u = await user();

@@ -379,6 +379,38 @@ export const workbookImportItems = pgTable(
   (t) => [primaryKey({ name: "workbook_import_items_pkey", columns: [t.importId, t.seq] })]
 );
 
+/** A CSV export of a workbook (WB2-090). Scoped through its workbook. */
+export const workbookExports = pgTable(
+  "workbook_exports",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workbookId: uuid("workbook_id")
+      .notNull()
+      .references(() => workbooks.id, { onDelete: "cascade" }),
+    /** Who asked for it: the only person who may read it. */
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** queued, processing, ready or failed. */
+    status: text("status").notNull(),
+    /** download (written as it is downloaded) or email (written in the background). */
+    delivery: text("delivery").notNull(),
+    /** The scope, columns, filters, search, sort and row ids asked for. */
+    request: jsonb("request").$type<Record<string, unknown>>().notNull(),
+    rowsTotal: integer("rows_total").notNull(),
+    rowsDone: integer("rows_done").notNull().default(0),
+    /** SERVER ONLY: where a background export's file is stored. */
+    fileKey: text("file_key"),
+    /** Safe to show. */
+    error: text("error"),
+    emailed: boolean("emailed"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [index("workbook_exports_owner_idx").on(t.workbookId, t.createdBy, t.createdAt)]
+);
+
 export const workbookViews = pgTable(
   "workbook_views",
   {

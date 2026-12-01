@@ -27,6 +27,7 @@ import type { ActionOperation, ColumnShape, Condition, EnrichmentOperation } fro
 import { rowsThatMayRun, runForRow } from "./workbook-v2-runs.service.js";
 import { WorkbookV2Error, findLiveWorkbook, lockLiveWorkbook, type WorkbookActor } from "./workbook-v2.service.js";
 import { buildRunProviders, runWorkbookCell, type ProviderPlan, type RunProviders } from "./workbook-waterfall.service.js";
+import { availableCredits } from "./api-credits.service.js";
 
 /**
  * Workbooks V2 runs (WB2-050; Workbooks PRD RUN-4, PRD §10).
@@ -85,6 +86,8 @@ interface RunSettings {
   reads?: string[];
   /** Actions: what the run was started against (such as the CRM account). */
   binding?: string;
+  /** The person chose to run as many rows as the balance covers: each chunk reserves only what fits. */
+  partial?: boolean;
   /** Actions on more than 100 rows: each row is acted on only as it was when confirmed (WB2-066). */
   confirmed?: { summary: string; rows: number };
 }
@@ -193,7 +196,7 @@ export async function startRun(
   deps: { queue: RunQueue; holds: WorkbookCreditHolds | null },
   actor: WorkbookActor,
   workbookId: string,
-  input: { columnId: string; scope: RunScope; rowIds?: number[]; previewToken: string; confirmOverwrite?: boolean; confirmationToken?: string }
+  input: { columnId: string; scope: RunScope; rowIds?: number[]; previewToken: string; confirmOverwrite?: boolean; confirmationToken?: string; allowPartial?: boolean }
 ): Promise<RunDto> {
   if (!(await deps.queue.ready())) throw unavailable();
   // Outside the transaction: checking an action may ask the CRM, which must not hold the workbook's lock.
@@ -240,6 +243,7 @@ export async function startRun(
           // An action's cell says what was last done, so a later result takes its place without asking.
           overwrite: input.confirmOverwrite === true || context.kind === "action",
           reads: context.reads,
+          ...(input.allowPartial && context.kind === "enrichment" ? { partial: true } : {}),
           ...(context.kind === "enrichment" ? {} : { config: context.settings, columns: context.columns }),
           ...(context.binding ? { binding: context.binding } : {}),
         } satisfies RunSettings as unknown as Record<string, unknown>,
@@ -518,6 +522,17 @@ async function pauseRun(db: Db, runId: string, owner: string, reason: string) {
     .where(and(eq(workbookRuns.id, runId), eq(workbookRuns.leaseOwner, owner), eq(workbookRuns.status, "running")));
 }
 
+/**
+ * The first rows whose ceilings together fit in `available`. When not even the first fits, it alone is returned, so
+ * that reserving for it is refused and the run pauses saying why.
+ */
+export function affordable<T extends { maxCredits: number }>(rows: T[], available: number): T[] {
+  let total = 0;
+  let count = 0;
+  while (count < rows.length && total + rows[count]!.maxCredits <= available) total += rows[count++]!.maxCredits;
+  return rows.slice(0, Math.max(count, 1));
+}
+
 /** One chunk of one run. Safe to call at any time, from any number of workers. */
 export async function processRunChunk(deps: EngineDeps, workspaceId: string, runId: string): Promise<ChunkOutcome> {
   const { db, config, holds } = deps;
@@ -556,7 +571,7 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
     }
     const blocked = blockedRows(claimed.workbookId, claimed.columnId, settings);
     const perChunk = deps.rowsPerChunk ?? ROWS_PER_CHUNK;
-    const rows = await db
+    let rows = await db
       .select()
       .from(workbookRunRows)
       .where(and(eq(workbookRunRows.runId, runId), ne(workbookRunRows.status, "done"), or(isNull(workbookRunRows.notBefore), lte(workbookRunRows.notBefore, now)), not(blocked)))
@@ -567,6 +582,8 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
 
     const chunk: Chunk = { deps, workspaceId, runId, workbookId: claimed.workbookId, columnId: claimed.columnId, owner, settings: settings!, userId: claimed.startedBy!, holdId: null };
     if (kind === "enrichment") {
+      // A run chosen as partial takes rows, in order, only as far as the balance covers the most they could cost.
+      if (settings?.partial) rows = affordable(rows, (await availableCredits(db, workspaceId)).available);
       // The most these rows can still cost, never past what the run was confirmed for.
       const amount = Math.min(
         rows.reduce((sum, r) => sum + r.maxCredits, 0),

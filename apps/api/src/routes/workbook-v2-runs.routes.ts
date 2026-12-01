@@ -31,6 +31,8 @@ const runBody = z
     confirmOverwrite: z.boolean().optional(),
     /** Required when an action's preview says confirmation is required (more than 100 rows). */
     confirmationToken: z.string().min(20).max(100).optional(),
+    /** Run only as many rows as the Data Credit balance covers, then pause. Chosen by the person, never assumed. */
+    allowPartial: z.boolean().optional(),
   })
   .strict()
   .refine(selected, SELECTED);
