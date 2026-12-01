@@ -12,8 +12,8 @@ import { HttpError } from "../utils/http.js";
 import { AdminConfigError } from "../services/cops-admin-config.service.js";
 
 /**
- * Gate for the CustomerOps public API routes (add-on approvals, per-workspace API settings, prices,
- * keys, abuse). These change what a customer's API can do, so they must come from Skout staff, never
+ * Gate for CustomerOps routes that change what a customer can do or spend (API add-on approvals,
+ * per-workspace API settings, prices, keys, abuse, credit adjustments). These change what a customer's API can do, so they must come from Skout staff, never
  * from the customer: besides the permission, the caller needs ops:access in the Skout workspace even
  * where the shared ops-access guard only logs (shadow mode). Customer Owners and Admins hold every
  * catalog permission, so the permission alone is not enough.
@@ -41,8 +41,7 @@ export function publicApiOpsGate(
     return reply.status(403).send(
       copsErrorBody({
         code: "FORBIDDEN",
-        message:
-          "Only Skout staff with Ops access can manage customers' API access.",
+        message: "Only Skout staff with Ops access can do this.",
         requestId,
       }),
     );
@@ -76,16 +75,14 @@ export async function copsRun<T>(
         .send(copsErrorBody({ code, message, requestId }));
     }
     if (err instanceof AdminConfigError) {
-      return reply
-        .status(err.status)
-        .send(
-          copsErrorBody({
-            code: err.code,
-            message: err.message,
-            requestId,
-            details: err.details,
-          }),
-        );
+      return reply.status(err.status).send(
+        copsErrorBody({
+          code: err.code,
+          message: err.message,
+          requestId,
+          details: err.details,
+        }),
+      );
     }
     throw err;
   }

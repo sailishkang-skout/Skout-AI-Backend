@@ -34,6 +34,9 @@ maybe("COPS-04 provisioning routes", () => {
     const [role] = await sql`select id from roles where key = ${roleKey} and workspace_id is null`;
     await sql`delete from workspace_member_roles where workspace_id = ${workspaceId} and user_id = ${userId}`;
     await sql`insert into workspace_member_roles (workspace_id, user_id, role_id) values (${workspaceId}, ${userId}, ${role.id})`;
+    // Skout staff always hold Ops access in the Skout workspace (COPS-15); credit changes require it (PAPI-093).
+    const [ops] = await sql`select id from roles where key = 'ops_access' and workspace_id is null`;
+    await sql`insert into workspace_member_roles (workspace_id, user_id, role_id) values (${workspaceId}, ${userId}, ${ops.id}) on conflict do nothing`;
   }
 
   async function account(fired = true) {
