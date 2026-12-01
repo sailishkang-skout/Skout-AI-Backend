@@ -137,6 +137,7 @@ export const workbookRows = pgTable(
   (t) => [
     unique("workbook_rows_workbook_id_id_key").on(t.workbookId, t.id),
     index("workbook_rows_workbook_position_idx").on(t.workbookId, t.position),
+    index("workbook_rows_prospect_idx").on(t.prospectId).where(sql`${t.prospectId} IS NOT NULL`),
     // A prospect is in a workbook once (WB2-021).
     uniqueIndex("workbook_rows_workbook_prospect_key").on(t.workbookId, t.prospectId).where(sql`${t.prospectId} IS NOT NULL`),
     // A CRM record is in a workbook once (WB2-023).
@@ -204,6 +205,16 @@ export const workbookRuns = pgTable(
     aiActionsUsed: integer("ai_actions_used").notNull().default(0),
     /** { queued, found, not_found, skipped, error } */
     counts: jsonb("counts").$type<Record<string, number>>().notNull().default({}),
+    /** SERVER ONLY: the column settings and prices the run started with (WB2-050), used for every row of it. */
+    settings: jsonb("settings").$type<Record<string, unknown>>(),
+    /** Why a paused or failed run stopped, in words for the person. */
+    pauseReason: text("pause_reason"),
+    /** SERVER ONLY: which worker is on the run, and until when; another may take over after that. */
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    /** Chunks started so far: each reserves credits once. */
+    chunk: integer("chunk").notNull().default(0),
+    rowsTotal: integer("rows_total").notNull().default(0),
     /** SERVER ONLY: the provider order this run was given when it started (WB2-044). Names Skout's providers. */
     providerPlan: jsonb("provider_plan").$type<Record<string, unknown>>(),
     startedBy: uuid("started_by").references(() => users.id, { onDelete: "set null" }),
@@ -220,6 +231,7 @@ export const workbookRuns = pgTable(
     }).onDelete("cascade"),
     index("workbook_runs_workbook_created_idx").on(t.workbookId, t.createdAt),
     index("workbook_runs_workbook_column_idx").on(t.workbookId, t.columnId),
+    index("workbook_runs_active_idx").on(t.updatedAt).where(sql`${t.status} IN ('queued','running')`),
     check("workbook_runs_scope_check", sql`${t.scope} IN ('all','empty','failed','selected','first10')`),
   ]
 );
@@ -444,5 +456,39 @@ export const workbookCreditLimits = pgTable(
     uniqueIndex("workbook_credit_limits_workspace_key").on(t.workspaceId).where(sql`${t.userId} IS NULL`),
     uniqueIndex("workbook_credit_limits_member_key").on(t.workspaceId, t.userId).where(sql`${t.userId} IS NOT NULL`),
     check("workbook_credit_limits_amount_check", sql`${t.monthlyLimit} >= 0`),
+  ]
+);
+
+/**
+ * The rows a run chose, and how far each has got (WB2-050). Written when the run starts, so the same rows are worked
+ * however the workbook changes, and a restarted worker continues from the last committed row.
+ */
+export const workbookRunRows = pgTable(
+  "workbook_run_rows",
+  {
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => workbookRuns.id, { onDelete: "cascade" }),
+    /** Not a foreign key: a row deleted during the run is noted as such when its turn comes. */
+    rowId: bigint("row_id", { mode: "number" }).notNull(),
+    seq: integer("seq").notNull(),
+    /** What the row was when the run started: run, reuse, missing_input, condition, suppressed or max_credits. */
+    plannedAs: text("planned_as").notNull(),
+    /** pending → calling → answered → done */
+    status: text("status").notNull().default("pending"),
+    /** found, not_found, skipped or error, once done. */
+    outcome: text("outcome"),
+    /** The most this row may cost in this run. */
+    maxCredits: integer("max_credits").notNull().default(0),
+    chargedCredits: integer("charged_credits").notNull().default(0),
+    /** SERVER ONLY: a stored value to reuse, or the providers' answer not yet delivered. */
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    attempts: integer("attempts").notNull().default(0),
+    notBefore: timestamp("not_before", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: "workbook_run_rows_pkey", columns: [t.runId, t.rowId] }),
+    index("workbook_run_rows_next_idx").on(t.runId, t.seq).where(sql`${t.status} <> 'done'`),
   ]
 );

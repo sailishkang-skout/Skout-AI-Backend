@@ -45,8 +45,8 @@ export function identifiersIn(ref: number, value: unknown, holdsPhone: boolean):
   });
 }
 
-/** Which of these rows of one workbook belong to someone who has opted out, read from the records as they are now. */
-async function optedOutRows(db: Db, workspaceId: string, workbookId: string, rowIds: number[]): Promise<Set<number>> {
+/** Which of these rows of one workbook belong to someone who has opted out, read from the records as they are now. Writes nothing. */
+export async function optedOutRows(db: Db, workspaceId: string, workbookId: string, rowIds: number[]): Promise<Set<number>> {
   const rows = await db
     .select({ id: workbookRows.id, prospectId: workbookRows.prospectId, crmRef: workbookRows.crmRef })
     .from(workbookRows)

@@ -9,6 +9,7 @@ import { createDb, schema } from "@skout/db";
 import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
+import { useWorkbookV2RunQueue } from "../workers/workbook-run.queue.js";
 
 /** WB2-014: `enrichment.run` decides who may run columns and push to a CRM. Editing does not need it. */
 const base = loadEnv();
@@ -76,6 +77,13 @@ const ROUTES: Record<string, Access> = {
   "PATCH /workbooks-v2/:id/columns/:columnId": "edit",
   "DELETE /workbooks-v2/:id/columns/:columnId": "edit",
   "POST /workbooks-v2/:id/runs": "run",
+  "POST /workbooks-v2/:id/runs/preview": "run",
+  "POST /workbooks-v2/:id/runs/:runId/pause": "run",
+  "POST /workbooks-v2/:id/runs/:runId/resume": "run",
+  "POST /workbooks-v2/:id/runs/:runId/cancel": "run",
+  "GET /workbooks-v2/:id/runs": "view",
+  "GET /workbooks-v2/:id/runs/:runId": "view",
+  "GET /workbooks-v2/:id/columns/input-suggestions": "view",
   "POST /workbooks-v2/:id/crm-push": "run",
   "GET /workbooks-v2/credit-limits": "admin",
   "PUT /workbooks-v2/credit-limits/workspace": "admin",
@@ -198,6 +206,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     ai: string;
     action: string;
     crm: string;
+    /** A finished run. */
+    run: string;
     rows: number[];
   }
 
@@ -221,7 +231,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     expect(added.statusCode, added.body).toBe(201);
     const [balance] = await db.select().from(creditBalances).where(eq(creditBalances.workspaceId, owner.workspaceId));
     if (!balance) await db.insert(creditBalances).values({ workspaceId: owner.workspaceId, balance: 500 });
-    return { id, ...ids, rows: (added.json().data.rows as Array<{ id: number }>).map((r) => r.id) };
+    const [finished] = await db.insert(workbookRuns).values({ workbookId: id, columnId: ids.enrichment, scope: "all", status: "completed", startedBy: owner.userId }).returning();
+    return { id, ...ids, run: finished!.id, rows: (added.json().data.rows as Array<{ id: number }>).map((r) => r.id) };
   }
 
   /** Everything a run or a push could change: credits, runs, queued jobs and the workbook itself. */
@@ -255,12 +266,16 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     }
   }
 
-  /** Permitted and well formed: past every check, and refused only because there is no engine yet. */
+  /**
+   * Permitted and well formed: past every permission check. An enrichment column then needs a preview first; what
+   * can't be run yet says so.
+   */
   async function expectAllowed(u: User, b: Book, who: string) {
     for (const [path, body] of runAttempts(b)) {
       const res = await call(u, "POST", path, body);
-      expect(res.statusCode, `${who} ${path} ${res.body}`).toBe(501);
-      expect(res.json()).toMatchObject({ code: "NOT_IMPLEMENTED", retryable: false });
+      const enrichment = path.endsWith("/runs") && body.columnId === b.enrichment;
+      expect(res.statusCode, `${who} ${path} ${res.body}`).toBe(enrichment ? 422 : 501);
+      expect(res.json()).toMatchObject({ code: enrichment ? "PREVIEW_REQUIRED" : "NOT_IMPLEMENTED" });
     }
   }
 
@@ -269,6 +284,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
   beforeAll(async () => {
     importDir = await mkdtemp(path.join(os.tmpdir(), "wb2-perm-imports-"));
     process.env.WORKBOOK_IMPORTS_LOCAL_DIR = importDir;
+    useWorkbookV2RunQueue({ ready: async () => true, enqueue: async () => {} });
     app = await buildApp({ ...base, CLERK_SECRET_KEY: undefined, LOG_LEVEL: "fatal", OPENSEARCH_URL: undefined, EARLY_ACCESS_GATE_ENABLED: "true", RATE_LIMIT_MAX: 10_000, PLATFORM_ADMIN_EMAILS: [], EXPORTS_BUCKET: undefined });
   });
   afterAll(async () => {
@@ -535,6 +551,13 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
         ["POST /workbooks-v2/:id/columns/reorder", "POST", `/${b.id}/columns/reorder`, { columnIds: [] }],
         ["PATCH /workbooks-v2/:id/columns/:columnId", "PATCH", `/${b.id}/columns/${b.formula}`, { config: { fn: "change_case", source: { columnId: b.input }, case: "upper" } }],
         ["DELETE /workbooks-v2/:id/columns/:columnId", "DELETE", `/${b.id}/columns/${b.spare}`],
+        ["POST /workbooks-v2/:id/runs/preview", "POST", `/${b.id}/runs/preview`, { columnId: b.enrichment }],
+        ["POST /workbooks-v2/:id/runs/:runId/pause", "POST", `/${b.id}/runs/${b.run}/pause`, {}],
+        ["POST /workbooks-v2/:id/runs/:runId/resume", "POST", `/${b.id}/runs/${b.run}/resume`, {}],
+        ["POST /workbooks-v2/:id/runs/:runId/cancel", "POST", `/${b.id}/runs/${b.run}/cancel`, {}],
+        ["GET /workbooks-v2/:id/runs", "GET", `/${b.id}/runs`],
+        ["GET /workbooks-v2/:id/runs/:runId", "GET", `/${b.id}/runs/${b.run}`],
+        ["GET /workbooks-v2/:id/columns/input-suggestions", "GET", `/${b.id}/columns/input-suggestions?operation=find_email`],
         ["DELETE /workbooks-v2/:id", "DELETE", `/${b.id}`],
         ["POST /workbooks-v2/:id/restore", "POST", `/${b.id}/restore`],
         ["POST /workbooks-v2/:id/runs", "POST", `/${b.id}/runs`, { columnId: b.enrichment }],
@@ -555,7 +578,17 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
       return results;
     }
 
-    const expected = (outcome: Record<Access, number | "ok">) => Object.fromEntries(Object.entries(ROUTES).map(([route, access]) => [route, outcome[access]]));
+    /** What a permitted caller gets from each run route here: 501 stands for "let through". */
+    const LET_THROUGH: Record<string, number | "ok"> = {
+      "POST /workbooks-v2/:id/runs": 422,
+      "POST /workbooks-v2/:id/runs/preview": "ok",
+      "POST /workbooks-v2/:id/crm-push": 501,
+      "POST /workbooks-v2/:id/runs/:runId/pause": 409,
+      "POST /workbooks-v2/:id/runs/:runId/resume": 409,
+      "POST /workbooks-v2/:id/runs/:runId/cancel": 409,
+    };
+    const expected = (outcome: Record<Access, number | "ok">) =>
+      Object.fromEntries(Object.entries(ROUTES).map(([route, access]) => [route, access === "run" && outcome.run === 501 ? LET_THROUGH[route]! : outcome[access]]));
     /** No CRM, Apollo or Google is connected here: being told so (409) means the caller was let through. */
     const NEEDS_CONNECTION = new Set(["GET /workbooks-v2/:id/crm-sources/:provider/:object", "POST /workbooks-v2/:id/crm-imports", "POST /workbooks-v2/:id/apollo-imports", "POST /workbooks-v2/:id/sheets/inspect", "POST /workbooks-v2/:id/sheets-imports", "POST /workbooks-v2/:id/sheet-sources/:sourceId/pull"]);
     const simplify = (results: Record<string, number>) =>

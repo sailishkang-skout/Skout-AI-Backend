@@ -110,7 +110,7 @@ Performance on 100,000 rows: [`workbooks-v2-rows-performance.md`](workbooks-v2-r
 
 ## Credits and spending limits
 
-Prices, ledger entries, reservations and the per-column waterfall are described in [`workbooks-v2-billing.md`](workbooks-v2-billing.md). Nothing runs a column yet, so nothing is charged.
+Prices, ledger entries, reservations and the per-column waterfall are described in [`workbooks-v2-billing.md`](workbooks-v2-billing.md).
 
 All three routes need `workspace:manage` (owners and admins). `monthlyLimit` is a whole number of Data Credits from 0, or `null` to remove the limit; the month is the UTC calendar month.
 
@@ -122,13 +122,17 @@ All three routes need `workspace:manage` (owners and admins). `monthlyLimit` is 
 
 `Limits = { periodStart, resetsAt, workspace: { monthlyLimit, spent }, members: [{ userId, email, monthlyLimit, spent }] }`. `spent` is what workbooks charged this month, less refunds. `members` lists those with a limit; a member's spend is that of the runs they started.
 
+## Running columns
+
+Previews, runs, input mapping, conditions and reuse are described in [`workbooks-v2-runs.md`](workbooks-v2-runs.md).
+
 ## Provider order and own keys
 
 How a run's providers are chosen, Skout's managed order, own-key connections and what a browser may see are in [`workbooks-v2-waterfall.md`](workbooks-v2-waterfall.md).
 
 ## Columns
 
-Columns are read with the workbook (`GET /:id`, in position order). Changing them needs `enrichment:capture`. Nothing here runs a column.
+Columns are read with the workbook (`GET /:id`, in position order). Changing them needs `enrichment:capture`. Nothing here runs a column ([running](workbooks-v2-runs.md) is separate).
 
 | Method and path | Body | Success | Errors besides 401/403/422 validation |
 |---|---|---|---|
@@ -202,17 +206,13 @@ Whatever runs these later must still enforce what saving cannot: webhook address
 
 ## Running and CRM push
 
-| Method and path | Body | Permission |
-|---|---|---|
-| `POST /:id/runs` | `{ columnId, scope = "all", rowIds? }`; `scope`: `all`, `empty`, `failed`, `selected` (with 1–10,000 `rowIds`), `first10` | `enrichment.run` |
-| `POST /:id/crm-push` | the same; `columnId` must be a `push_to_crm` action column | `enrichment.run` |
+Previewing, starting and controlling enrichment runs: [`workbooks-v2-runs.md`](workbooks-v2-runs.md). All of it needs `enrichment.run`; reading runs needs `enrichment:read`.
 
-**There is no run engine yet.** A permitted, valid request answers `501 NOT_IMPLEMENTED`; nothing is written, queued, sent or charged. Other answers: `403` without the permission (checked before anything else), `404` for a workbook or column outside the workspace, or a selected row that is not in the workbook, `422 VALIDATION_FAILED`, `422 COLUMN_NOT_RUNNABLE` (input and formula columns are not run; `crm-push` on another column).
+`POST /:id/crm-push` (`{ columnId, scope = "all", rowIds? }`, `columnId` a `push_to_crm` action column) and starting an AI or action column **have no engine yet**: a permitted, valid request answers `501 NOT_IMPLEMENTED` and nothing is written, sent or charged. Other answers: `403` without the permission (checked before anything else), `404` for a workbook or column outside the workspace or a selected row that is not in the workbook, `422 VALIDATION_FAILED`, `422 COLUMN_NOT_RUNNABLE` (input and formula columns are not run; `crm-push` on another column).
 
-### For whoever builds the engine
-- Keep `enrichment.run` and the checks in `findRunTarget` in front of it, and put any new route that executes or resumes a run behind the same permission. `workbook-v2-permissions.routes.test.ts` fails until each new V2 route is classified.
-- A scheduled or background run must check the permission of whoever started it.
-- Check the row and credit limits, and suppression.
+### For whoever adds another column type to the engine
+- Keep `enrichment.run` and the checks in `findRunTarget` in front of it. `workbook-v2-permissions.routes.test.ts` fails until each new V2 route is classified.
+- The engine checks the starter's permission before every chunk, and suppression and credit limits; keep that.
 
 ### Giving a member the permission
 Built-in roles: change the person's team role to admin (which also grants everything else an admin can do) and back again to remove it. Custom roles (`/cops/roles`) can carry `enrichment.run`, but in production those routes are open only to Skout's internal workspace, so **customer workspaces cannot grant it to a single member**.
@@ -777,9 +777,9 @@ Whenever a row is added or its values change: typing, the rows API, paste, CSV, 
 Apollo, Google Sheets and webhooks. A copy of a workbook keeps the marks. **An opt-out recorded later does not
 re-mark existing rows by itself**; the mark is brought up to date when the row is edited or a run checks it.
 
-### For whoever builds the run engine (WB2-050)
+### For the run engine and later actions
 
-No column runs yet; the run routes answer `501`. Every run scope, retry, resumed job and action must use
+The enrichment run engine does this. Every run scope, retry, resumed job and action must use
 `workbook-v2-runs.service.ts`:
 
 1. `rowsThatMayRun(db, workspaceId, workbookId, columnId, rowIds)` for a chunk **before reserving credits or AI
