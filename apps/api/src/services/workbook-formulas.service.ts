@@ -11,6 +11,13 @@ import { trackingCellChanges } from "./workbook-cell-changes.js";
 const { workbookColumns, workbookCells, workbookRows } = schema;
 
 export const FORMULA_BATCH = 2_000;
+/** Formula work done without a break, after which other requests get their turn. */
+export const FORMULA_SLICE_MS = 25;
+/**
+ * How long one change may spend on pattern formulas altogether. A pattern can be written to take its whole step limit
+ * on every row; past this, its remaining cells say it takes too long. Mutable for tests.
+ */
+export const formulaLimits = { patternBudgetMs: 20_000 };
 
 interface Wanted {
   r: number;
@@ -37,6 +44,10 @@ export async function refreshFormulas(tx: Db, workbookId: string, rows: number[]
   const wantedColumns = [...new Set([...formulas.map((f) => f.id), ...formulas.flatMap((f) => formulaReads(f.config))])].filter((id) => exists.has(id));
   const formulaIds = new Set(formulas.map((f) => f.id));
   const wantedRows = rows === "all" ? null : [...new Set(rows)].sort((a, b) => a - b);
+  const patterns = formulas.filter((f) => f.config.fn === "regex_extract");
+  const others = formulas.filter((f) => f.config.fn !== "regex_extract");
+  let patternMs = 0;
+  let sliceStarted = performance.now();
   let after = 0;
   for (let offset = 0; ; offset += FORMULA_BATCH) {
     let batch: number[];
@@ -67,7 +78,18 @@ export async function refreshFormulas(tx: Db, workbookId: string, rows: number[]
     const clear: Array<{ r: number; c: string }> = [];
     for (const [rowId, own] of byRow) {
       const inputs = new Map<string, FormulaCell>([...own].filter(([id]) => !formulaIds.has(id)));
-      for (const [columnId, result] of evaluateRow(formulas, inputs, exists)) {
+      // Pattern work is what can be made slow, so it is timed, and stops once it has had its share.
+      const spent = patterns.length > 0 && patternMs >= formulaLimits.patternBudgetMs;
+      const started = performance.now();
+      const results = evaluateRow(spent ? others : formulas, inputs, exists);
+      const took = performance.now() - started;
+      if (patterns.length) patternMs += took;
+      if (spent) for (const pattern of patterns) results.set(pattern.id, { ok: false, error: "pattern_too_complex" });
+      if (performance.now() - sliceStarted >= FORMULA_SLICE_MS) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        sliceStarted = performance.now();
+      }
+      for (const [columnId, result] of results) {
         const next = stored(rowId, columnId, result);
         const held = own.get(columnId);
         if (!next) {

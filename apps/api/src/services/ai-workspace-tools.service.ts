@@ -20,6 +20,8 @@ import type { z } from "zod";
 import { getWorkspaceIcp, getWorkspaceIcpVersion } from "./icp.service.js";
 import { createSearchService } from "./search.service.js";
 import { startWorkbookRun } from "./workbook-run.service.js";
+import { auditLegacyWorkbook } from "./legacy-workbook-audit.js";
+import { getMemberPermissions } from "@skout/auth";
 import { ARCHIVED_CODE, ARCHIVED_MESSAGE, WorkbookArchivedError } from "./legacy-workbook-access.js";
 import { getWorkbook } from "./workbook.service.js";
 import { aiService } from "./ai.service.js";
@@ -1093,12 +1095,20 @@ export function createWorkspaceToolRunner(
       const selectedProspectIds = Array.isArray(args.selectedProspectIds)
         ? (args.selectedProspectIds as unknown[]).map(String)
         : undefined;
+      // The same permission as the route that starts a run: the assistant gives nobody more than they have.
+      if (userId && !(await getMemberPermissions(db, workspaceId, userId)).includes("enrichment:capture")) {
+        return { error: "permission_denied", message: "You need permission to manage enrichment to start a run." };
+      }
       try {
         const run = await startWorkbookRun(db, config, workspaceId, workbookId, {
           listId,
           mode: mode as "sample" | "selected" | "changed_rows" | "scheduled",
           selectedProspectIds,
         });
+        // The run has started: a record that can't be written must not be reported as a run that didn't.
+        await auditLegacyWorkbook(db, { workspaceId, userId: userId ?? null }, workbookId, "legacy_workbook.change_requested", { tool: "start_enrichment_run", runId: run.id }).catch((error) =>
+          log.error("could not record a run the assistant started", undefined, { runId: run.id, error: error instanceof Error ? error.name : "unknown" })
+        );
         return {
           success: true,
           runId: run.id,

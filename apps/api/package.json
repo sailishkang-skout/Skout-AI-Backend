@@ -12,6 +12,7 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
+    "security:workbooks": "vitest run workbook-security workbook-v2-tenant-isolation workbook-v2-permissions workbook-v2-suppression workbook-v2-waterfall workbook-v2-webhook workbook-webhook webhook-url-guard guarded-post workbook-import-csv workbook-v2-exports workbook-v2-imports workbook-formula google-sheets",
     "legacy-workbooks:retirement": "node dist/legacy-workbook-retirement.js",
     "lint": "eslint src",
     "openapi": "tsx scripts/generate-openapi.ts",

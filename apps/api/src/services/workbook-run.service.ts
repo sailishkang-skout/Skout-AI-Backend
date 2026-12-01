@@ -171,7 +171,13 @@ async function createAndEnqueueRun(
     })
     .returning();
 
-  await enqueueWorkbookRunJob(config, { runId: row!.id, workspaceId });
+  try {
+    await enqueueWorkbookRunJob(config, { runId: row!.id, workspaceId });
+  } catch {
+    // A run nobody will work on is ended, not left waiting for ever.
+    await db.update(enrichmentWorkbookRuns).set({ status: "failed", errorMessage: "queue_unavailable", completedAt: new Date() }).where(eq(enrichmentWorkbookRuns.id, row!.id));
+    throw new HttpError("runs_unavailable", 503);
+  }
   return serialize(row!);
 }
 
@@ -287,7 +293,12 @@ export async function resumeWorkbookRun(
     .set({ status: "running", pausedAt: null })
     .where(eq(enrichmentWorkbookRuns.id, runId))
     .returning();
-  await enqueueWorkbookRunJob(config, { runId, workspaceId });
+  try {
+    await enqueueWorkbookRunJob(config, { runId, workspaceId });
+  } catch {
+    await db.update(enrichmentWorkbookRuns).set({ status: "paused", pausedAt: new Date() }).where(eq(enrichmentWorkbookRuns.id, runId));
+    throw new HttpError("runs_unavailable", 503);
+  }
   return serialize(row!);
 }
 

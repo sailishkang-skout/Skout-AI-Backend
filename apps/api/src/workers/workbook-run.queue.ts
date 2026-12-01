@@ -39,7 +39,18 @@ export async function enqueueWorkbookRunJob(config: Env, payload: WorkbookRunJob
   const q = getWorkbookRunQueue(config);
   // BullMQ rejects a custom jobId containing ":" ("Custom Id cannot contain :") — it's
   // reserved for BullMQ's own internal id namespacing.
-  await q.add("run-workbook", payload, { jobId: `${payload.runId}-${Date.now()}` });
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    // With Redis down a queue call waits for it to come back; a request must not.
+    await Promise.race([
+      q.add("run-workbook", payload, { jobId: `${payload.runId}-${Date.now()}` }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("the queue did not answer in time")), ENQUEUE_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
