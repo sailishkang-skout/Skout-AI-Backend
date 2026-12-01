@@ -184,7 +184,11 @@ export async function queryRowIds(db: Db, workbookId: string, query: RowQuery, d
   const filtered = isFiltered(query);
   if (!filtered && query.offset >= total) return { ids: [] as number[], matched: total };
   // Sorting and filtering a whole workbook joins and sorts about 100,000 rows; give it room not to spill to disk.
-  if (filtered || query.sort.length) await db.execute(sql`SET LOCAL work_mem = '32MB'`);
+  // Compiling the plan costs more than it saves on a query this short.
+  if (filtered || query.sort.length) {
+    await db.execute(sql`SET LOCAL work_mem = '32MB'`);
+    await db.execute(sql`SET LOCAL jit = off`);
+  }
   const page = (await db.execute(pageStatement(workbookId, query, dataTypes))) as unknown as Array<{ id: string | number; matched?: number }>;
   const ids = page.map((r) => Number(r.id));
   if (!filtered) return { ids, matched: total };

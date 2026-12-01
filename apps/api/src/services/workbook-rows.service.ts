@@ -350,7 +350,7 @@ export async function getRowWindow(db: Db, workspaceId: string, workbookId: stri
   return db.transaction(
     async (rawTx) => {
       const tx = rawTx as unknown as Db;
-      await findLiveWorkbook(tx, workspaceId, workbookId);
+      const workbook = await findLiveWorkbook(tx, workspaceId, workbookId);
       const cursor = encodeCursor({ snapshot: await currentSnapshot(tx), at: Date.now(), runs: "" });
       const columns = await columnsOf(tx, workbookId);
       const columnIds = query.columnIds?.map((id) => id.toLowerCase());
@@ -359,7 +359,9 @@ export async function getRowWindow(db: Db, workspaceId: string, workbookId: stri
       );
       if (unknown.length) throw new WorkbookV2Error("UNKNOWN_COLUMN", 422, "This workbook has no such column", { columnIds: [...new Set(unknown)] });
 
-      const total = await countRows(tx, workbookId);
+      // Kept with the workbook by everything that adds or removes rows: counting 100,000 rows for every window costs more
+      // than reading the window.
+      const total = workbook.rowCount;
       const dataTypes = new Map([...columns.values()].map((c) => [c.id, c.type === "input" ? inputDataType(c.config) : undefined]));
       const { ids, matched } = await queryRowIds(tx, workbookId, query, dataTypes, total);
       const rows = await loadRows(tx, workbookId, ids, columnIds);
