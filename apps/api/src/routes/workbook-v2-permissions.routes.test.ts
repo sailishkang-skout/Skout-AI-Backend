@@ -10,6 +10,7 @@ import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
 import { useWorkbookV2RunQueue } from "../workers/workbook-run.queue.js";
+import { liveTiming } from "./workbook-v2-live.routes.js";
 
 /** WB2-014: `enrichment.run` decides who may run columns and push to a CRM. Editing does not need it. */
 const base = loadEnv();
@@ -83,6 +84,8 @@ const ROUTES: Record<string, Access> = {
   "POST /workbooks-v2/:id/runs/:runId/cancel": "run",
   "GET /workbooks-v2/:id/runs": "view",
   "GET /workbooks-v2/:id/runs/:runId": "view",
+  "GET /workbooks-v2/:id/changes": "view",
+  "GET /workbooks-v2/:id/events": "view",
   "GET /workbooks-v2/:id/columns/input-suggestions": "view",
   "POST /workbooks-v2/:id/crm-push": "run",
   "GET /workbooks-v2/credit-limits": "admin",
@@ -101,6 +104,9 @@ describe("Workbooks V2 route inventory", () => {
 });
 
 describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
+  // An event stream otherwise stays open for a minute.
+  liveTiming.streamMs = 0;
+  liveTiming.checkMs = 1;
   const { db, sql } = createDb(base.DATABASE_URL!);
   const suffix = Math.random().toString(36).slice(2, 10);
   let n = 0;
@@ -557,6 +563,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
         ["POST /workbooks-v2/:id/runs/:runId/cancel", "POST", `/${b.id}/runs/${b.run}/cancel`, {}],
         ["GET /workbooks-v2/:id/runs", "GET", `/${b.id}/runs`],
         ["GET /workbooks-v2/:id/runs/:runId", "GET", `/${b.id}/runs/${b.run}`],
+        ["GET /workbooks-v2/:id/changes", "GET", `/${b.id}/changes`],
+        ["GET /workbooks-v2/:id/events", "GET", `/${b.id}/events`],
         ["GET /workbooks-v2/:id/columns/input-suggestions", "GET", `/${b.id}/columns/input-suggestions?operation=find_email`],
         ["DELETE /workbooks-v2/:id", "DELETE", `/${b.id}`],
         ["POST /workbooks-v2/:id/restore", "POST", `/${b.id}/restore`],

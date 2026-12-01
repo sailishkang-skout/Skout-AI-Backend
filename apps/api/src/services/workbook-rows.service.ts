@@ -7,6 +7,7 @@ import { cellReason } from "./workbook-inputs.js";
 import { recordWorkbookActivity } from "./workbook-activity-log.js";
 import { queryRowIds, type RowQuery } from "./workbook-rows.query.js";
 import { markRowSuppression } from "./workbook-suppression.service.js";
+import { currentSnapshot, encodeCursor } from "./workbook-cell-changes.js";
 
 /**
  * Workbook rows (WB2-012). A row belongs to one workbook; each value is a row in `workbook_cells`, and an empty cell
@@ -71,6 +72,8 @@ export interface RowWindow {
     hasMore: boolean;
     nextOffset: number | null;
   };
+  /** Where `/changes` carries on from. */
+  cursor: string;
 }
 
 interface Column {
@@ -92,6 +95,19 @@ export async function countRows(db: Db, workbookId: string): Promise<number> {
   return r?.n ?? 0;
 }
 
+/** A stored cell, read with `publicWorkbookCellColumns`, as the browser is given it. */
+export function toCellDto(c: Pick<typeof workbookCells.$inferSelect, keyof typeof publicWorkbookCellColumns>): CellDto {
+  return {
+    value: c.value,
+    state: c.state,
+    confidence: c.confidence,
+    creditsCharged: c.creditsCharged,
+    ...publicCellProvenance(c),
+    ...cellReason(c.errorCode),
+    updatedAt: c.updatedAt.toISOString(),
+  };
+}
+
 /** Rows (in the order of `ids`) with their cells, never including server-only provenance. */
 async function loadRows(db: Db, workbookId: string, ids: number[], columnIds?: string[]): Promise<RowDto[]> {
   if (!ids.length) return [];
@@ -110,15 +126,7 @@ async function loadRows(db: Db, workbookId: string, ids: number[], columnIds?: s
   for (const c of cells) {
     let entry = byRow.get(c.rowId);
     if (!entry) byRow.set(c.rowId, (entry = {}));
-    entry[c.columnId] = {
-      value: c.value,
-      state: c.state,
-      confidence: c.confidence,
-      creditsCharged: c.creditsCharged,
-      ...publicCellProvenance(c),
-      ...cellReason(c.errorCode),
-      updatedAt: c.updatedAt.toISOString(),
-    };
+    entry[c.columnId] = toCellDto(c);
   }
   const found = new Map(rows.map((r) => [r.id, r]));
   return ids.flatMap((id) => {
@@ -337,6 +345,7 @@ export async function getRowWindow(db: Db, workspaceId: string, workbookId: stri
     async (rawTx) => {
       const tx = rawTx as unknown as Db;
       await findLiveWorkbook(tx, workspaceId, workbookId);
+      const cursor = encodeCursor({ snapshot: await currentSnapshot(tx), at: Date.now(), runs: "" });
       const columns = await columnsOf(tx, workbookId);
       const columnIds = query.columnIds?.map((id) => id.toLowerCase());
       const unknown = [...(columnIds ?? []), ...query.sort.flatMap((s) => ("columnId" in s ? [s.columnId] : [])), ...query.filters.flatMap((f) => ("columnId" in f && f.columnId ? [f.columnId] : []))].filter(
@@ -352,6 +361,8 @@ export async function getRowWindow(db: Db, workspaceId: string, workbookId: stri
       return {
         data: rows.map((r, i) => ({ ...r, index: query.offset + i })),
         window: { offset: query.offset, limit: query.limit, returned: rows.length, matched, total, hasMore: next < matched, nextOffset: next < matched ? next : null },
+        // Changes made after this window was read are what `/changes` gives from here (WB2-055).
+        cursor,
       };
     },
     // One snapshot, so the counts and the rows describe the same moment.

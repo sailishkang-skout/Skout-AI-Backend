@@ -52,6 +52,9 @@ const exactJsonb = customType<{ data: unknown; driverData: unknown }>({
   fromDriver: (value) => value,
 });
 
+/** A transaction id that never wraps around. */
+const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
+
 export const WORKBOOK_COLUMN_TYPES_V2 = ["input", "enrichment", "ai", "formula", "action"] as const;
 export type WorkbookColumnTypeV2 = (typeof WORKBOOK_COLUMN_TYPES_V2)[number];
 
@@ -222,6 +225,11 @@ export const workbookRuns = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
+    /** When the person who started the run was told, in the app, that it ended (WB2-056). */
+    notifiedAt: timestamp("notified_at", { withTimezone: true }),
+    /** not_needed, pending, sending, sent, retry, failed or unavailable, once notified. */
+    emailState: text("email_state"),
+    emailAttempts: integer("email_attempts").notNull().default(0),
   },
   (t) => [
     foreignKey({
@@ -232,6 +240,9 @@ export const workbookRuns = pgTable(
     index("workbook_runs_workbook_created_idx").on(t.workbookId, t.createdAt),
     index("workbook_runs_workbook_column_idx").on(t.workbookId, t.columnId),
     index("workbook_runs_active_idx").on(t.updatedAt).where(sql`${t.status} IN ('queued','running')`),
+    index("workbook_runs_unannounced_idx")
+      .on(t.finishedAt)
+      .where(sql`${t.finishedAt} IS NOT NULL AND (${t.notifiedAt} IS NULL OR ${t.emailState} IN ('pending','retry'))`),
     check("workbook_runs_scope_check", sql`${t.scope} IN ('all','empty','failed','selected','first10')`),
   ]
 );
@@ -490,5 +501,25 @@ export const workbookRunRows = pgTable(
   (t) => [
     primaryKey({ name: "workbook_run_rows_pkey", columns: [t.runId, t.rowId] }),
     index("workbook_run_rows_next_idx").on(t.runId, t.seq).where(sql`${t.status} <> 'done'`),
+  ]
+);
+
+/** Which cells runs have changed, and in which transaction, so that open browsers can be told (WB2-055). */
+export const workbookCellChanges = pgTable(
+  "workbook_cell_changes",
+  {
+    workbookId: uuid("workbook_id")
+      .notNull()
+      .references(() => workbooks.id, { onDelete: "cascade" }),
+    /** Not foreign keys: a change to a cell since removed is still a change. */
+    rowId: bigint("row_id", { mode: "number" }).notNull(),
+    columnId: uuid("column_id").notNull(),
+    xid: xid8("xid").notNull().default(sql`pg_current_xact_id()`),
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: "workbook_cell_changes_pkey", columns: [t.workbookId, t.rowId, t.columnId] }),
+    index("workbook_cell_changes_since_idx").on(t.workbookId, t.xid),
+    index("workbook_cell_changes_age_idx").on(t.changedAt),
   ]
 );
