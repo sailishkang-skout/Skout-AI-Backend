@@ -1,7 +1,7 @@
 import { createWriteStream } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { and, desc, eq, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { createLogger } from "@skout/observability";
 import type { Env } from "../config/env.js";
@@ -22,7 +22,8 @@ import { WorkbookV2Error, findLiveWorkbook, type WorkbookActor } from "./workboo
  * written to storage in the background and the person is emailed a link to the app, where they download it signed in.
  * Every value goes through `csvLine`, which stops a spreadsheet running it as a formula. Only values are read from
  * cells: never where they came from. An export is its requester's alone. One still being prepared can be cancelled;
- * files are removed when their downloads end.
+ * files are removed, with any older versions, when their downloads end. A stored file's key is noted before the file
+ * is written, so that a copy left by a job that died is still found.
  */
 const { workbookExports, workbookCells, workbookColumns, workbookRows, workbooks, users, entitlements, workspaceMembers, notifications } = schema;
 const log = createLogger("workbook-exports");
@@ -347,6 +348,7 @@ async function stillAllowed(db: Db, workspaceId: string, userId: string): Promis
   return Boolean(member) && (await getMemberPermissions(db, workspaceId, userId)).includes(EXPORT_PERMISSION);
 }
 
+export const ERASED_AFTER_WRITING = "A person was erased and this file may have held them, so it was removed. Export again.";
 export const ERASED_WHILE_WRITING = "A person was erased while this file was being prepared, so it was not kept. Export again.";
 
 /**
@@ -388,6 +390,8 @@ export async function runExportJob(db: Db, config: Env, storage: ImportStorage, 
     return;
   }
   const key = `workbook-exports/${workspaceId}/${row.id}.csv`;
+  const [noted] = await db.update(workbookExports).set({ fileKey: key }).where(and(eq(workbookExports.id, row.id), eq(workbookExports.status, "processing"))).returning({ id: workbookExports.id });
+  if (!noted) return;
   let rows = 0;
   try {
     await withTempFile(async (file) => {
@@ -402,24 +406,27 @@ export async function runExportJob(db: Db, config: Env, storage: ImportStorage, 
         if (!going) throw new Stopped();
       });
       await pipeline(Readable.from(chunks, { objectMode: false }), createWriteStream(file, { mode: 0o600 }));
+      // What an earlier attempt stored must not live on as an older version. Only an attempt that recorded the key can have stored one.
+      if (row.fileKey) await storage.purge(key);
       await storage.put(key, file);
     });
   } catch (error) {
-    if (error instanceof Stopped) return;
+    // An earlier attempt may have stored a file. The sweep tries again if this fails.
+    if (error instanceof Stopped) return void (await storage.purge(key).catch(() => {}));
     log.warn("export failed", { exportId, error: error instanceof Error ? error.name : "unknown" });
     if (!lastAttempt) throw error;
-    await storage.remove(key).catch(() => {});
+    await storage.purge(key).catch(() => {});
     await fail(db, row, workspaceId, "The file could not be prepared.");
     return;
   }
   const [ready] = await db
     .update(workbookExports)
-    .set({ status: "ready", fileKey: key, rowsDone: rows, rowsTotal: rows, finishedAt: new Date(), updatedAt: new Date() })
+    .set({ status: "ready", rowsDone: rows, rowsTotal: rows, finishedAt: new Date(), updatedAt: new Date() })
     .where(and(eq(workbookExports.id, row.id), eq(workbookExports.status, "processing")))
     .returning();
   if (!ready) {
     // Cancelled while the file was being stored.
-    await storage.remove(key);
+    await storage.purge(key);
     return;
   }
   await announce(db, config, ready);
@@ -463,7 +470,7 @@ async function email(db: Db, config: Env, row: Stored, workbook: string): Promis
 
 /**
  * What nobody is waiting on: gives up on interrupted exports, announces ready ones that were never announced, and
- * removes files whose downloads have ended.
+ * removes files whose downloads have ended, or whose export failed or was cancelled a while ago.
  */
 export async function sweepExports(db: Db, config: Env, storage: ImportStorage, limit = 100): Promise<void> {
   const now = Date.now();
@@ -483,9 +490,11 @@ export async function sweepExports(db: Db, config: Env, storage: ImportStorage, 
     .where(and(eq(workbookExports.delivery, "email"), eq(workbookExports.status, "ready"), isNull(workbookExports.emailed), lt(workbookExports.updatedAt, stale), sql`${workbookExports.createdAt} >= ${ended.toISOString()}::timestamptz`))
     .limit(limit);
   await each(unsaid, (row) => announce(db, config, row));
-  const old = await db.select().from(workbookExports).where(and(isNotNull(workbookExports.fileKey), lt(workbookExports.createdAt, ended))).limit(limit);
+  // A stopped export is left a while first: its job may still be storing the file.
+  const unwanted = or(lt(workbookExports.createdAt, ended), and(inArray(workbookExports.status, ["failed", "cancelled"]), lt(workbookExports.updatedAt, stale)));
+  const old = await db.select().from(workbookExports).where(and(isNotNull(workbookExports.fileKey), unwanted)).limit(limit);
   await each(old, async (row) => {
-    await storage.remove(row.fileKey!);
+    await storage.purge(row.fileKey!);
     await db.update(workbookExports).set({ fileKey: null, updatedAt: new Date() }).where(eq(workbookExports.id, row.id));
   });
 }
