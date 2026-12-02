@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, scopedById, scopedTo } from "@skout/db";
 import { HttpError } from "../utils/http.js";
+import { eraseFromApiRecords } from "./api-datum-cache.service.js";
 import { addSuppression } from "./suppression.service.js";
 import { auditErasure, erasureSubject, eraseFromImportFiles, eraseFromWorkbooks, type ErasureCounts, type ImportFileCounts, eraseFromExportsAfter } from "./workbook-erasure.service.js";
 import type { ImportStorage } from "./workbook-import-storage.js";
@@ -184,7 +185,9 @@ export class DsarService {
       const actor = { workspaceId, userId: context.userId, requestId: context.requestId };
       // First, so that a row arriving while workbooks are being cleared is already marked.
       await addSuppression(tx, workspaceId, request.subjectEmail, DSAR_ERASURE_REASON);
-      const removed = await eraseFromWorkbooks(tx, actor, await erasureSubject(tx, workspaceId, known));
+      const subject = await erasureSubject(tx, workspaceId, known);
+      const removed = await eraseFromWorkbooks(tx, actor, subject);
+      await eraseFromApiRecords(tx, workspaceId, subject);
       const erasure = { ...removed, ...files };
       await auditErasure(tx, actor, { type: "dsar_request", id: request.id }, erasure);
       return { ...(await this.saveStatus(tx, workspaceId, request.id, "completed", notes)), erasure };
