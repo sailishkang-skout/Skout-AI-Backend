@@ -14,6 +14,7 @@ import { writeCopsAudit } from "./cops-platform.service.js";
 import { recordWorkbookActivity, type ActivityActor } from "./workbook-activity-log.js";
 import { csvLine, csvRecords, type CsvDelimiter } from "./workbook-import-csv.js";
 import { saveStream, withTempFile, type ImportStorage } from "./workbook-import-storage.js";
+import { stopExportsBeingWritten } from "./workbook-exports.service.js";
 import { cancelImport } from "./workbook-imports.service.js";
 import { linkedinKey } from "./workbook-suppression.service.js";
 import { refreshFormulas } from "./workbook-formulas.service.js";
@@ -359,11 +360,18 @@ export async function eraseFromImportFiles(db: Db, storage: ImportStorage | null
       totals.previewsCancelled += 1;
     }
   }
+  totals.exportsRemoved += await removeExportsHolding(db, storage, workspaceId, wanted);
+  return totals;
+}
+
+/** Removes the finished export files of a workspace that hold the person. */
+async function removeExportsHolding(db: Db, storage: ImportStorage, workspaceId: string, wanted: Wanted): Promise<number> {
   const files = await db
     .select({ id: workbookExports.id, fileKey: workbookExports.fileKey })
     .from(workbookExports)
     .innerJoin(workbooks, eq(workbooks.id, workbookExports.workbookId))
     .where(and(eq(workbooks.workspaceId, workspaceId), isNotNull(workbookExports.fileKey)));
+  let removed = 0;
   for (const item of files) {
     const stored = await storage.open(item.fileKey!);
     if (!stored) continue;
@@ -374,9 +382,29 @@ export async function eraseFromImportFiles(db: Db, storage: ImportStorage | null
     if (!named) continue;
     await storage.remove(item.fileKey!);
     await db.update(workbookExports).set({ fileKey: null, updatedAt: new Date() }).where(eq(workbookExports.id, item.id));
-    totals.exportsRemoved += 1;
+    removed += 1;
   }
-  return totals;
+  return removed;
+}
+
+export interface LateExportCounts {
+  /** Exports that were being written when the person was erased, and were not kept. */
+  exportsStopped: number;
+  /** Export files finished while the erasure was happening, that held the person. */
+  exportsRemoved: number;
+}
+
+/**
+ * The second look at exports, once the erasure has been saved (SEC-8). `eraseFromImportFiles` runs before it, so an
+ * export could still have been reading the person, or have finished with them in it, in between. From here on a new
+ * export reads data without them. `subject` must be the one read before the erasure: afterwards less is known.
+ */
+export async function eraseFromExportsAfter(db: Db, storage: ImportStorage | null, workspaceId: string, subject: ErasureSubject): Promise<LateExportCounts> {
+  if (!storage || isEmpty(subject)) return { exportsStopped: 0, exportsRemoved: 0 };
+  // Stopped first: one that finishes before it is stopped has a file for the check below.
+  const exportsStopped = await stopExportsBeingWritten(db, workspaceId);
+  const wanted: Wanted = { emails: new Set(subject.emails), keys: new Set(subject.linkedinKeys), ids: new Set(subject.prospectIds) };
+  return { exportsStopped, exportsRemoved: await removeExportsHolding(db, storage, workspaceId, wanted) };
 }
 
 /** Counts of what an erasure removed, in the audit log. Nothing about who it was. */

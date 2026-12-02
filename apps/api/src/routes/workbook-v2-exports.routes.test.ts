@@ -10,6 +10,8 @@ import { loadEnv, type Env } from "../config/env.js";
 import { buildApp } from "../app.js";
 import { EMAIL_ABOVE, EXPORT_DAYS, NOTIFICATION_TYPE, STALE_MS, csvChunks, getExport, openExport, runExportJob, sweepExports } from "../services/workbook-exports.service.js";
 import { importStorage } from "../services/workbook-import-storage.js";
+import { buildDsarService } from "../services/dsar.service.js";
+import { erasureSubject, eraseFromExportsAfter, eraseFromImportFiles } from "../services/workbook-erasure.service.js";
 import { useWorkbookExportQueue } from "../workers/workbook-export.queue.js";
 
 const mail = vi.hoisted(() => ({ sent: [] as Array<{ to: string; subject: string; text: string }>, answer: "send" as "send" | "off" }));
@@ -25,7 +27,7 @@ vi.mock("../services/mail.service.js", async (original) => ({
 /** WB2-090 and WB2-091: exporting a workbook to CSV, safely, to the person who asked. */
 const base = loadEnv();
 const hasDatabase = Boolean(base.DATABASE_URL);
-const { users, workspaceMembers, workspaceMemberRoles, entitlements, workbookExports, workbookCells, workbookColumns, workbookRows, notifications, auditLogs } = schema;
+const { dataSubjectRequests, users, workspaceMembers, workspaceMemberRoles, entitlements, workbookExports, workbookCells, workbookColumns, workbookRows, notifications, auditLogs } = schema;
 
 describe.skipIf(!hasDatabase)("Workbooks V2 exports", () => {
   const { db, sql } = createDb(base.DATABASE_URL!);
@@ -276,6 +278,73 @@ describe.skipIf(!hasDatabase)("Workbooks V2 exports", () => {
     await db.update(workbookExports).set({ createdAt: new Date(), delivery: "email", status: "processing", updatedAt: new Date(Date.now() - STALE_MS - 1_000) }).where(eq(workbookExports.id, made.id));
     const late = await getExport(db, { workspaceId: u.workspaceId, userId: u.userId }, b.id, made.id);
     expect(late).toMatchObject({ status: "failed", error: "The export was interrupted." });
+  });
+
+  describe("a person erased while exports exist (SEC-8)", () => {
+    const email = "erase.me@acme.com";
+    /** Its own workspace and workbook: erasing someone changes both. */
+    async function bigBook() {
+      const u = await user();
+      const b = await book(u, [], ["Name"]);
+      await sql`insert into workbook_rows (workbook_id, position, source) select ${b.id}, g, '{"type":"manual"}' from generate_series(1, 10002) g`;
+      await sql`insert into workbook_cells (workbook_id, row_id, column_id, value, state) select r.workbook_id, r.id, ${b.col[0]!}, to_jsonb(case when r.position = 1 then ${email}::text else 'p' || r.position end), 'found' from workbook_rows r where r.workbook_id = ${b.id}`;
+      await sql`update workbooks set row_count = 10002 where id = ${b.id}`;
+      const [request] = await db.insert(dataSubjectRequests).values({ workspaceId: u.workspaceId, requestType: "erasure", subjectEmail: email }).returning();
+      const erase = () => buildDsarService(db)!.updateStatus(u.workspaceId, request!.id, "completed", undefined, { storage: importStorage(config), userId: u.userId, requestId: "erase-test" });
+      return { u, b, erase, start: () => exported(u, b.id, { scope: "all", columnIds: [b.col[0]] }) };
+    }
+    const stored = async (workspaceId: string, exportId: string) => {
+      const found = await importStorage(config)!.open(`workbook-exports/${workspaceId}/${exportId}.csv`);
+      found?.destroy();
+      return found !== null;
+    };
+
+    it("keeps no file from an export that was being written", async () => {
+      const { u, b, erase, start } = await bigBook();
+      const made = await start();
+      mail.sent.length = 0;
+      let erased: unknown;
+      // The first thousand rows, the person among them, are already in the file when the erasure completes.
+      await runExportJob(db, config, importStorage(config)!, made.id, true, async () => {
+        erased ??= await erase();
+      });
+      expect(erased).toMatchObject({ status: "completed", erasure: { exportsStopped: 1 } });
+      expect(await stored(u.workspaceId, made.id)).toBe(false);
+      expect((await call(u, "GET", `/${b.id}/exports/${made.id}`)).json().data).toMatchObject({ status: "failed", error: expect.stringContaining("erased") });
+      expect(mail.sent).toEqual([]);
+      expect((await download(u, b.id, made.id)).json().code).toBe("EXPORT_NOT_READY");
+      // Exporting again works, and holds nothing of the person.
+      const next = await start();
+      await runExportJob(db, config, importStorage(config)!, next.id, true);
+      const file = await download(u, b.id, next.id);
+      expect(file.statusCode).toBe(200);
+      expect(file.body).not.toContain(email);
+    }, 90_000);
+
+    it("removes a file that was finished between the first look and the erasure being saved", async () => {
+      const { u, erase, start } = await bigBook();
+      const made = await start();
+      const real = importStorage(config)!;
+      const subject = await erasureSubject(db, u.workspaceId, { email });
+      // The first look finds nothing, as the export has not been written yet; it is written before the second.
+      await eraseFromImportFiles(db, real, u.workspaceId, subject);
+      await runExportJob(db, config, real, made.id, true);
+      expect(await stored(u.workspaceId, made.id)).toBe(true);
+      expect(await eraseFromExportsAfter(db, real, u.workspaceId, subject)).toEqual({ exportsStopped: 0, exportsRemoved: 1 });
+      expect(await stored(u.workspaceId, made.id)).toBe(false);
+      expect((await erase()).status).toBe("completed");
+    }, 90_000);
+
+    it("leaves another workspace's exports being written alone", async () => {
+      const mine = await bigBook();
+      const theirs = await bigBook();
+      const other = await theirs.start();
+      await db.update(workbookExports).set({ status: "processing" }).where(eq(workbookExports.id, other.id));
+      expect(await mine.erase()).toMatchObject({ erasure: { exportsStopped: 0 } });
+      const [row] = await db.select().from(workbookExports).where(eq(workbookExports.id, other.id));
+      expect(row!.status).toBe("processing");
+      await db.update(workbookExports).set({ status: "cancelled" }).where(eq(workbookExports.id, other.id));
+    }, 90_000);
   });
 
   describe("more than 10,000 rows", () => {
