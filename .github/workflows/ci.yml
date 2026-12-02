@@ -73,6 +73,32 @@ jobs:
       - name: Lint the spec (Spectral, .spectral.yaml)
         run: npx --yes @stoplight/spectral-cli@6.14.2 lint openapi/v1.json --fail-severity=error
 
+      # The API docs (website repo, /docs/api/reference) are built from a copy of this spec, and the
+      # website has no CI. Compare that copy with this one: a warning on PRs and develop, since the
+      # website is synced after the backend changes; a failure on a push to main, the release.
+      - name: Check out the website's copy of the spec
+        uses: actions/checkout@v4
+        with:
+          repository: sailishkang-skout/website
+          ref: main
+          path: .website
+          sparse-checkout: |
+            scripts/sync-openapi.mjs
+            src/content/api/openapi-v1.json
+          sparse-checkout-cone-mode: false
+
+      - name: Website docs use this spec (run `pnpm openapi:sync` in the website if this fails)
+        env:
+          RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          if [ ! -f .website/scripts/sync-openapi.mjs ]; then
+            echo "::notice::The website's main branch has no API docs yet; nothing to compare."
+            exit 0
+          fi
+          if node .website/scripts/sync-openapi.mjs --check openapi/v1.json; then exit 0; fi
+          if [ "$RELEASE" = "true" ]; then exit 1; fi
+          echo "::warning title=Website API docs are behind::The website's src/content/api/openapi-v1.json differs from openapi/v1.json. After this merges, run pnpm openapi:sync in the website and open a PR there. A push to main fails on this."
+
       - name: Publish openapi/v1.json
         if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
         uses: actions/upload-artifact@v4
