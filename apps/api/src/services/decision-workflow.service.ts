@@ -4,6 +4,17 @@ import { schema, scopedTo, scopedById } from "@skout/db";
 import { HttpError } from "../utils/http.js";
 import { incrJourneyMetric } from "./journey-metrics.js";
 
+/**
+ * Section 7.1 / Section 5 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
+ * docs/adr/0003-read-model-exceptions.md for the audit and rationale.
+ *   - Tables touched directly: contacts, deals (owned by apps/crm) - read only
+ *   - Owning service: apps/crm (apps/api has direct Postgres access via the shared instance)
+ *   - Reason: decisions show the name of the contact or deal they are about. One batched,
+ *     workspace-scoped name lookup per page of decisions; an HTTP call into apps/crm would add a
+ *     round trip to every Decisions and Dashboard load for two columns
+ *   - Review date: move to the internal CRM API (docs/api-crm-internal-contract.md) once it offers a
+ *     batch name lookup for contacts and deals
+ */
 const { decisionViews, nextBestActionSuggestions, workflowRuns, asyncJobs, contacts, deals } = schema;
 
 type DecisionRow = typeof decisionViews.$inferSelect;

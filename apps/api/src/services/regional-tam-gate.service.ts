@@ -3,6 +3,15 @@ import type { Db } from "@skout/db";
 import { schema, scopedTo } from "@skout/db";
 import { HttpError } from "../utils/http.js";
 
+/**
+ * Section 7.1 / Section 5 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
+ * docs/adr/0003-read-model-exceptions.md for the audit and rationale.
+ *   - Tables touched directly: deals (owned by apps/crm) - read only
+ *   - Owning service: apps/crm (apps/api has direct Postgres access via the shared instance)
+ *   - Reason: the regional TAM gate counts closed (won or lost) CRM deals alongside manual
+ *     win/loss entries; a single workspace-scoped count, read on the TAM and competitive pages
+ *   - Review date: move to the CRM win/loss endpoint (GET /deals/win-loss) through the internal CRM API
+ */
 const { competitiveWinLossDeals, deals } = schema;
 
 /** §2 / §3 — Regional TAM marketing gate clears at ≥4 closed (won or lost) CRM deals. */

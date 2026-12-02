@@ -258,3 +258,13 @@ for a row, and an erasure removes rows in one transaction with its request's sta
 take part in those transactions, and one call per row would be far too slow. Both service files carry the formal
 exception comment block.
 
+## Ember redesign additions (2026-12-02)
+
+| File | Tables | Access |
+| --- | --- | --- |
+| `apps/api/src/services/decision-workflow.service.ts` | contacts, deals | read only: the names of the contacts and deals decisions are about, one batched lookup per page |
+| `apps/api/src/services/regional-tam-gate.service.ts` | deals | read only: the count of closed (won or lost) CRM deals for the regional TAM gate |
+| `apps/api/src/services/regional-tam-gate.service.test.ts` | deals | test fixtures |
+
+Both are small, workspace-scoped reads. Each file carries the formal exception comment block; both should move to the
+internal CRM API once it offers a batch name lookup and the win/loss endpoint.

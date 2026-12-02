@@ -2,6 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import { schema } from "@skout/db";
 import { getRegionalTamGate } from "./regional-tam-gate.service.js";
 
+/**
+ * Section 7.1 / Section 5 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
+ * docs/adr/0003-read-model-exceptions.md for the audit and rationale.
+ *   - Tables touched directly: deals (owned by apps/crm) - read only
+ *   - Owning service: apps/crm (apps/api has direct Postgres access via the shared instance)
+ *   - Reason: test fixtures for the regional TAM gate above, which reads deals under the same exception
+ *   - Review date: with regional-tam-gate.service.ts
+ */
 function dbWith(crm: number, manual: number) {
   return {
     select: vi.fn(() => ({
