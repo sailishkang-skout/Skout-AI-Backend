@@ -46,6 +46,41 @@ jobs:
       - name: Secret scan (no env files, dumps, captured data or pasted credentials)
         run: node scripts/check-no-secrets.mjs
 
+  # PAPI-100 (DOC-2): the public API's OpenAPI 3.1 spec. The committed openapi/v1.json must match what
+  # the endpoint definitions generate, pass Spectral, and is published as an artifact on every push
+  # to develop (the website builds its API reference from it).
+  public-api-spec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile || pnpm install
+
+      - name: Build workspace packages the API uses
+        run: pnpm --filter @skout/api^... build
+
+      - name: Spec is up to date (run `pnpm --filter @skout/api openapi` if this fails)
+        run: pnpm --filter @skout/api openapi:check
+
+      - name: Lint the spec (Spectral, .spectral.yaml)
+        run: npx --yes @stoplight/spectral-cli@6.14.2 lint openapi/v1.json --fail-severity=error
+
+      - name: Publish openapi/v1.json
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openapi-v1
+          path: openapi/v1.json
+          if-no-files-found: error
+
   test-and-build:
     runs-on: ubuntu-latest
     services:
@@ -59,6 +94,15 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -97,6 +141,7 @@ jobs:
         run: pnpm test
         env:
           COPS_TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
+          PAPI_TEST_REDIS_URL: redis://localhost:6379
 
       - name: Typecheck
         run: pnpm typecheck

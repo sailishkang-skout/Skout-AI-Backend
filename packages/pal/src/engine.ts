@@ -13,6 +13,9 @@ import {
   type ProviderRegistry,
 } from "./types.js";
 
+/** One workbook column's own waterfall (WB2-040). `EnrichmentEngine.enrich` below is the old fixed sequence. */
+export * from "./column-waterfall.js";
+
 const DEFAULT_FIELDS: EnrichField[] = ["company", "email", "validation"];
 
 function billingQuarters(source: CredentialSource): number {

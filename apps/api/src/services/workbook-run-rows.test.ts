@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { createDb, schema } from "@skout/db";
 import { loadEnv } from "../config/env.js";
+import { publicColumnError } from "./workbook-column.service.js";
 import { getRunRows } from "./workbook-run.service.js";
 
 const { workspaces, enrichmentWorkbooks, enrichmentWorkbookRuns, workbookColumnDefinitions, workbookColumnValues, prospectActivations } =
@@ -110,5 +111,22 @@ describe("getRunRows", () => {
     expect(rowB.companyName).toBe("Buildco"); // falls back to the flat `companyName` field
     expect(rowB.email).toBeNull();
     expect(rowB.columns).toEqual({}); // no column value computed for this prospect yet
+  });
+
+  it("never passes on a failure's own words, which can name an outside service", async () => {
+    const [col] = await db.select().from(workbookColumnDefinitions).where(eq(workbookColumnDefinitions.workbookId, workbookId));
+    await db.insert(workbookColumnValues).values({
+      workspaceId,
+      workbookRunId: runId,
+      columnDefinitionId: col!.id,
+      prospectId: prospectB,
+      status: "failed",
+      error: "401 from secret-managed-provider: key rejected",
+    });
+    const rows = await getRunRows(db, workspaceId, runId);
+    expect(rows!.find((r) => r.prospectId === prospectB)!.columns.summary).toEqual({ status: "failed", value: null, error: "column_failed" });
+    expect(JSON.stringify(rows)).not.toContain("secret-managed-provider");
+    for (const own of ["ai_not_configured", "ai_empty_response", "missing reference(s): company, email", null]) expect(publicColumnError(own)).toBe(own);
+    expect(publicColumnError("missing reference(s): x. Upstream: https://vendor.example")).toBe("column_failed");
   });
 });

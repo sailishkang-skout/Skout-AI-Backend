@@ -20,6 +20,10 @@ import {
  * positions, references and cells are decided one request at a time. Column positions are always 0, 1, 2 … with frozen
  * columns first: the grid pins a leading block, so a column cannot be frozen in the middle of unfrozen ones.
  */
+import { USABLE_KEY_STATUSES } from "./enrichment/provider-connections.service.js";
+import { refreshFormulas } from "./workbook-formulas.service.js";
+import { resolvesToBlockedAddress, webhookUrlProblem } from "./webhook-url-guard.js";
+import { webhookNetwork } from "./workbook-webhook-action.service.js";
 const { workbooks, workbookColumns, workbookCells, workbookViews, workspaceIntegrations, sequences, lists, crmConnections } = schema;
 
 /** Matches the number of columns the rows API reads and writes per row. */
@@ -90,7 +94,8 @@ async function targetProblems(db: Db, workspaceId: string, targets: ExternalTarg
         scopedTo(
           workspaceIntegrations,
           workspaceId,
-          eq(workspaceIntegrations.status, "active"),
+          // "unverified": connected, but of a kind whose keys can't be tested.
+          inArray(workspaceIntegrations.status, [...USABLE_KEY_STATUSES]),
           inArray(
             workspaceIntegrations.provider,
             ownKeys.map((k) => k.provider)
@@ -233,7 +238,19 @@ async function change(tx: Db, workbookId: string, columnId: string): Promise<Col
   return { data: columns.find((c) => c.id === columnId)!, columns };
 }
 
+/**
+ * A webhook address that resolves somewhere we don't send is refused when saved (SEC-6). Looked up before the
+ * workbook is locked, so a slow name server holds nobody up.
+ */
+async function assertWebhookResolves(config: unknown) {
+  const url = (config as { url?: unknown } | null | undefined)?.url;
+  // An address that isn't well formed is refused by the settings check, with its own message.
+  if (typeof url !== "string" || webhookUrlProblem(url)) return;
+  if (await resolvesToBlockedAddress(url, webhookNetwork)) throw invalidConfig([{ path: "url", message: "Must be a public address; this host resolves to a private or reserved one" }]);
+}
+
 export async function addColumn(db: Db, actor: WorkbookActor, workbookId: string, input: NewColumn): Promise<ColumnChange> {
+  if (input.type === "action" && input.operation === "send_to_webhook") await assertWebhookResolves(input.config);
   return withColumns(db, actor, workbookId, async (tx, columns) => {
     if (columns.length >= MAX_COLUMNS) {
       throw new WorkbookV2Error("COLUMN_LIMIT_EXCEEDED", 422, `A workbook can have ${MAX_COLUMNS} columns.`, { limit: MAX_COLUMNS, columns: columns.length });
@@ -263,6 +280,7 @@ export async function addColumn(db: Db, actor: WorkbookActor, workbookId: string
       frozen,
     });
     await writeOrder(tx, workbookId, order);
+    if (input.type === "formula") await refreshFormulas(tx, workbookId, "all");
     await touchWorkbook(tx, workbookId);
     await recordWorkbookActivity(tx, actor, workbookId, {
       action: "workbook.column.added",
@@ -306,6 +324,8 @@ async function revalidateCells(tx: Db, workbookId: string, columnId: string, dat
 }
 
 export async function updateColumn(db: Db, actor: WorkbookActor, workbookId: string, columnId: string, patch: ColumnPatch): Promise<ColumnChange> {
+  // Only webhook settings have an address; the column's own checks run under the lock.
+  if (patch.config !== undefined) await assertWebhookResolves(patch.config);
   return withColumns(db, actor, workbookId, async (tx, columns) => {
     const column = columns.find((c) => c.id === columnId.toLowerCase());
     if (!column) throw columnNotFound();
@@ -323,6 +343,8 @@ export async function updateColumn(db: Db, actor: WorkbookActor, workbookId: str
       .update(workbookColumns)
       .set({ name: patch.name, config, width: patch.width, hidden: patch.hidden, frozen: patch.frozen, updatedAt: sql`now()` })
       .where(and(eq(workbookColumns.workbookId, workbookId), eq(workbookColumns.id, column.id)));
+    // A formula's settings, or a column's stored values, may have changed what formulas give.
+    if (config && (column.type === "formula" || column.type === "input")) await refreshFormulas(tx, workbookId, "all");
 
     if (patch.frozen !== undefined && patch.frozen !== column.frozen) {
       // Freezing moves the column to the end of the frozen block; unfreezing to the start of the rest. Both are that edge.

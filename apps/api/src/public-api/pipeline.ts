@@ -102,6 +102,8 @@ export interface RequestLogEntry {
   priceApplied: Record<string, number> | null;
   latencyMs: number;
   ip: string;
+  /** Two-letter country from the trusted edge header, or null (PAPI-094). */
+  country?: string | null;
   userAgent: string | null;
 }
 

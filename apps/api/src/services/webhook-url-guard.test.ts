@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { BlockedAddressError, isPrivateAddress, webhookUrlProblem, type LookupAllFn } from "./webhook-url-guard.js";
+import { BlockedAddressError, isPrivateAddress, resolvesToBlockedAddress, webhookUrlProblem, type LookupAllFn } from "./webhook-url-guard.js";
 import { deliverOnce } from "../workers/webhook-delivery.worker.js";
 import { createCreateWebhookEndpoint } from "../public-api/endpoints/webhooks.js";
 
@@ -32,6 +32,12 @@ describe("isPrivateAddress", () => {
     "fe80::1",
     "fe80::1%eth0",
     "64:ff9b::a00:1", // NAT64 to 10.0.0.1
+    "::ffff:0:a00:1", // IPv4-translated 10.0.0.1
+    "168.63.129.16", // Azure platform and metadata
+    "2001:2::1",
+    "2001:20::1",
+    "3fff::1",
+    "5f00::1",
     "not-an-ip",
   ])("blocks %s", (ip) => {
     expect(isPrivateAddress(ip)).toBe(true);
@@ -56,6 +62,8 @@ describe("webhookUrlProblem (save time)", () => {
     "http://hooks.example.com/hook",
     "https://user:pass@hooks.example.com/hook",
     "not a url",
+    "https://a..example.com/hook",
+    "https://bad!host.example.com/hook",
   ])("rejects %s", (url) => {
     expect(webhookUrlProblem(url)).not.toBeNull();
   });
@@ -71,6 +79,21 @@ describe("webhookUrlProblem (save time)", () => {
       expect(parse(bad).success, bad).toBe(false);
     }
     expect(parse("https://hooks.example.com/h").success).toBe(true);
+  });
+});
+
+describe("resolvesToBlockedAddress (save time and before a run, after DNS resolution)", () => {
+  const to = (...addresses: string[]) => ({ resolve: ((_h, _o, done) => done(null, addresses.map((address) => ({ address, family: address.includes(":") ? 6 : 4 })))) as LookupAllFn });
+
+  it("refuses a name when any of its addresses is blocked", async () => {
+    expect(await resolvesToBlockedAddress("https://hooks.example.com/x", to("93.184.216.34", "10.0.0.1"))).toBe(true);
+    expect(await resolvesToBlockedAddress("https://hooks.example.com/x", to("93.184.216.34", "2606:4700:4700::1111"))).toBe(false);
+    expect(await resolvesToBlockedAddress("https://[::1]/x")).toBe(true);
+  });
+
+  it("leaves a name it can't resolve in time to the check inside the connection", async () => {
+    expect(await resolvesToBlockedAddress("https://hooks.example.com/x", { resolve: (_h, _o, done) => done(new Error("ENOTFOUND"), []) })).toBe(false);
+    expect(await resolvesToBlockedAddress("https://hooks.example.com/x", { resolve: () => {}, timeoutMs: 50 })).toBe(false);
   });
 });
 

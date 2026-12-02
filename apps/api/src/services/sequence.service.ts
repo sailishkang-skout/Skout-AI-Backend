@@ -735,7 +735,8 @@ export class SequenceService {
       // §5.2 — ensure prospect↔CRM contact link on enroll (best-effort)
       try {
         const { ensureContactLinkedToProspect } = await import("./prospect-crm-link.service.js");
-        await ensureContactLinkedToProspect(this.db, workspaceId, prospectId);
+        // Its own transaction (a savepoint when the caller has one), so that its failing can't spoil theirs.
+        await this.db.transaction((tx) => ensureContactLinkedToProspect(tx as unknown as Db, workspaceId, prospectId));
       } catch (err) {
         log.warn("prospect↔CRM link on enroll failed", { err, prospectId });
       }

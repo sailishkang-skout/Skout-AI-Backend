@@ -52,6 +52,9 @@ const exactJsonb = customType<{ data: unknown; driverData: unknown }>({
   fromDriver: (value) => value,
 });
 
+/** A transaction id that never wraps around. */
+const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
+
 export const WORKBOOK_COLUMN_TYPES_V2 = ["input", "enrichment", "ai", "formula", "action"] as const;
 export type WorkbookColumnTypeV2 = (typeof WORKBOOK_COLUMN_TYPES_V2)[number];
 
@@ -137,6 +140,7 @@ export const workbookRows = pgTable(
   (t) => [
     unique("workbook_rows_workbook_id_id_key").on(t.workbookId, t.id),
     index("workbook_rows_workbook_position_idx").on(t.workbookId, t.position),
+    index("workbook_rows_prospect_idx").on(t.prospectId).where(sql`${t.prospectId} IS NOT NULL`),
     // A prospect is in a workbook once (WB2-021).
     uniqueIndex("workbook_rows_workbook_prospect_key").on(t.workbookId, t.prospectId).where(sql`${t.prospectId} IS NOT NULL`),
     // A CRM record is in a workbook once (WB2-023).
@@ -167,6 +171,8 @@ export const workbookCells = pgTable(
     /** SERVER ONLY: managed provider name and retrieval time. Never send to a browser (PRD SEC-3). */
     internalProvenance: jsonb("internal_provenance").$type<Record<string, unknown>>(),
     errorCode: text("error_code"),
+    /** What the browser may see about how the value came about: an AI answer's web sources, an action's record ids (WB2-060 to 064). */
+    details: jsonb("details").$type<Record<string, unknown>>(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -204,11 +210,28 @@ export const workbookRuns = pgTable(
     aiActionsUsed: integer("ai_actions_used").notNull().default(0),
     /** { queued, found, not_found, skipped, error } */
     counts: jsonb("counts").$type<Record<string, number>>().notNull().default({}),
+    /** SERVER ONLY: the column settings and prices the run started with (WB2-050), used for every row of it. */
+    settings: jsonb("settings").$type<Record<string, unknown>>(),
+    /** Why a paused or failed run stopped, in words for the person. */
+    pauseReason: text("pause_reason"),
+    /** SERVER ONLY: which worker is on the run, and until when; another may take over after that. */
+    leaseOwner: text("lease_owner"),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    /** Chunks started so far: each reserves credits once. */
+    chunk: integer("chunk").notNull().default(0),
+    rowsTotal: integer("rows_total").notNull().default(0),
+    /** SERVER ONLY: the provider order this run was given when it started (WB2-044). Names Skout's providers. */
+    providerPlan: jsonb("provider_plan").$type<Record<string, unknown>>(),
     startedBy: uuid("started_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
+    /** When the person who started the run was told, in the app, that it ended (WB2-056). */
+    notifiedAt: timestamp("notified_at", { withTimezone: true }),
+    /** not_needed, pending, sending, sent, retry, failed or unavailable, once notified. */
+    emailState: text("email_state"),
+    emailAttempts: integer("email_attempts").notNull().default(0),
   },
   (t) => [
     foreignKey({
@@ -218,6 +241,10 @@ export const workbookRuns = pgTable(
     }).onDelete("cascade"),
     index("workbook_runs_workbook_created_idx").on(t.workbookId, t.createdAt),
     index("workbook_runs_workbook_column_idx").on(t.workbookId, t.columnId),
+    index("workbook_runs_active_idx").on(t.updatedAt).where(sql`${t.status} IN ('queued','running')`),
+    index("workbook_runs_unannounced_idx")
+      .on(t.finishedAt)
+      .where(sql`${t.finishedAt} IS NOT NULL AND (${t.notifiedAt} IS NULL OR ${t.emailState} IN ('pending','retry'))`),
     check("workbook_runs_scope_check", sql`${t.scope} IN ('all','empty','failed','selected','first10')`),
   ]
 );
@@ -352,6 +379,38 @@ export const workbookImportItems = pgTable(
   (t) => [primaryKey({ name: "workbook_import_items_pkey", columns: [t.importId, t.seq] })]
 );
 
+/** A CSV export of a workbook (WB2-090). Scoped through its workbook. */
+export const workbookExports = pgTable(
+  "workbook_exports",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workbookId: uuid("workbook_id")
+      .notNull()
+      .references(() => workbooks.id, { onDelete: "cascade" }),
+    /** Who asked for it: the only person who may read it. */
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** queued, processing, ready or failed. */
+    status: text("status").notNull(),
+    /** download (written as it is downloaded) or email (written in the background). */
+    delivery: text("delivery").notNull(),
+    /** The scope, columns, filters, search, sort and row ids asked for. */
+    request: jsonb("request").$type<Record<string, unknown>>().notNull(),
+    rowsTotal: integer("rows_total").notNull(),
+    rowsDone: integer("rows_done").notNull().default(0),
+    /** SERVER ONLY: where a background export's file is stored. */
+    fileKey: text("file_key"),
+    /** Safe to show. */
+    error: text("error"),
+    emailed: boolean("emailed"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [index("workbook_exports_owner_idx").on(t.workbookId, t.createdBy, t.createdAt)]
+);
+
 export const workbookViews = pgTable(
   "workbook_views",
   {
@@ -413,6 +472,7 @@ export const publicWorkbookCellColumns = {
   foundVia: workbookCells.foundVia,
   verification: workbookCells.verification,
   errorCode: workbookCells.errorCode,
+  details: workbookCells.details,
   updatedAt: workbookCells.updatedAt,
 } as const;
 
@@ -420,3 +480,168 @@ export const publicWorkbookCellColumns = {
 export type WorkbookCellRecord = typeof workbookCells.$inferSelect;
 /** A cell as it may leave the server. */
 export type PublicWorkbookCell = Omit<WorkbookCellRecord, "internalProvenance">;
+
+/**
+ * Monthly limits on what workbooks may spend (WB2-033, PRD RUN-8), set by a workspace admin. A row without a user is
+ * the whole workspace's limit; otherwise one member's. No row: no limit.
+ */
+export const workbookCreditLimits = pgTable(
+  "workbook_credit_limits",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    /** Data Credits per UTC calendar month. */
+    monthlyLimit: integer("monthly_limit").notNull(),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("workbook_credit_limits_workspace_key").on(t.workspaceId).where(sql`${t.userId} IS NULL`),
+    uniqueIndex("workbook_credit_limits_member_key").on(t.workspaceId, t.userId).where(sql`${t.userId} IS NOT NULL`),
+    check("workbook_credit_limits_amount_check", sql`${t.monthlyLimit} >= 0`),
+  ]
+);
+
+/**
+ * The rows a run chose, and how far each has got (WB2-050). Written when the run starts, so the same rows are worked
+ * however the workbook changes, and a restarted worker continues from the last committed row.
+ */
+export const workbookRunRows = pgTable(
+  "workbook_run_rows",
+  {
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => workbookRuns.id, { onDelete: "cascade" }),
+    /** Not a foreign key: a row deleted during the run is noted as such when its turn comes. */
+    rowId: bigint("row_id", { mode: "number" }).notNull(),
+    seq: integer("seq").notNull(),
+    /** What the row was when the run started: run, reuse, missing_input, condition, suppressed or max_credits. */
+    plannedAs: text("planned_as").notNull(),
+    /** pending → calling → answered → done */
+    status: text("status").notNull().default("pending"),
+    /** found, not_found, skipped or error, once done. */
+    outcome: text("outcome"),
+    /** The most this row may cost in this run. */
+    maxCredits: integer("max_credits").notNull().default(0),
+    chargedCredits: integer("charged_credits").notNull().default(0),
+    /** The AI allowance counted for this row and not yet earned or given back: { period, premium } (WB2-060). */
+    metered: jsonb("metered").$type<{ period: string; premium: boolean }>(),
+    /** SERVER ONLY: a stored value to reuse, or the providers' answer not yet delivered. */
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    attempts: integer("attempts").notNull().default(0),
+    notBefore: timestamp("not_before", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: "workbook_run_rows_pkey", columns: [t.runId, t.rowId] }),
+    index("workbook_run_rows_next_idx").on(t.runId, t.seq).where(sql`${t.status} <> 'done'`),
+    // The few rows being worked on, counted for every browser following a run (WB2-110).
+    index("workbook_run_rows_working_idx").on(t.runId).where(sql`${t.status} IN ('calling', 'answered')`),
+  ]
+);
+
+/**
+ * What a person was shown before an action on more than 100 rows, and the run they confirmed it into (WB2-066). Only a
+ * hash of the token is kept.
+ */
+export const workbookActionConfirmations = pgTable(
+  "workbook_action_confirmations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    workbookId: uuid("workbook_id")
+      .notNull()
+      .references(() => workbooks.id, { onDelete: "cascade" }),
+    /** Not a foreign key: who confirmed what stays on record after the column goes. */
+    columnId: uuid("column_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull(),
+    /** The preview token of the plan that was shown. */
+    planToken: text("plan_token").notNull(),
+    summary: text("summary").notNull(),
+    rowCount: integer("row_count").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    runId: uuid("run_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("workbook_action_confirmations_token_key").on(t.tokenHash),
+    index("workbook_action_confirmations_column_idx").on(t.workbookId, t.columnId, t.userId),
+  ]
+);
+
+/**
+ * The CRM record behind each email or domain a workspace's workbooks have pushed (WB2-064), claimed before a record is
+ * created so that no key gets two. A row without a record id is a creation whose answer never came.
+ */
+export const workbookCrmPushes = pgTable(
+  "workbook_crm_pushes",
+  {
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    /** The CRM account the record id belongs to. */
+    accountId: text("account_id").notNull(),
+    object: text("object").notNull(),
+    matchKey: text("match_key").notNull(),
+    recordId: text("record_id"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ name: "workbook_crm_pushes_pkey", columns: [t.workspaceId, t.provider, t.accountId, t.object, t.matchKey] })]
+);
+
+/** Which cells runs have changed, and in which transaction, so that open browsers can be told (WB2-055). */
+export const workbookCellChanges = pgTable(
+  "workbook_cell_changes",
+  {
+    workbookId: uuid("workbook_id")
+      .notNull()
+      .references(() => workbooks.id, { onDelete: "cascade" }),
+    /** Not foreign keys: a change to a cell since removed is still a change. */
+    rowId: bigint("row_id", { mode: "number" }).notNull(),
+    columnId: uuid("column_id").notNull(),
+    xid: xid8("xid").notNull().default(sql`pg_current_xact_id()`),
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: "workbook_cell_changes_pkey", columns: [t.workbookId, t.rowId, t.columnId] }),
+    index("workbook_cell_changes_since_idx").on(t.workbookId, t.xid),
+    index("workbook_cell_changes_age_idx").on(t.changedAt),
+  ]
+);
+
+/**
+ * An old (`enrichment_workbooks`) workbook being, or having been, converted to a workbook here (WB2-101). One per old
+ * workbook. `plan` and `report` are the server's own working notes.
+ */
+export const workbookLegacyConversions = pgTable(
+  "workbook_legacy_conversions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    legacyWorkbookId: uuid("legacy_workbook_id").notNull(),
+    workbookId: uuid("workbook_id").references(() => workbooks.id, { onDelete: "set null" }),
+    status: text("status").$type<"queued" | "processing" | "completed" | "failed">().notNull(),
+    totalRows: integer("total_rows").notNull().default(0),
+    doneRows: integer("done_rows").notNull().default(0),
+    plan: jsonb("plan").$type<Record<string, unknown>>(),
+    report: jsonb("report").$type<Record<string, unknown>>(),
+    error: text("error"),
+    requestedBy: uuid("requested_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [uniqueIndex("workbook_legacy_conversions_source_key").on(t.legacyWorkbookId), index("workbook_legacy_conversions_workspace_idx").on(t.workspaceId)]
+);

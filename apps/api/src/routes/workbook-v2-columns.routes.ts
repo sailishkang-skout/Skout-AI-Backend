@@ -3,6 +3,8 @@ import { z } from "zod";
 import { schema } from "@skout/db";
 import { COLUMN_WIDTH_MAX, COLUMN_WIDTH_MIN, MAX_COLUMNS, addColumn, deleteColumn, reorderColumns, updateColumn } from "../services/workbook-v2-columns.service.js";
 import { WORKBOOK_NAME_MAX } from "../services/workbook-v2.service.js";
+import { ENRICHMENT_OPERATIONS } from "../services/workbook-v2-column-config.js";
+import { suggestColumnInputs } from "../services/workbook-input-suggestions.js";
 import { workbookRouteHelpers } from "./workbook-v2.common.js";
 
 const uuid = z.string().uuid();
@@ -51,6 +53,18 @@ const reorderBody = z.object({ columnIds: columnList, previousColumnIds: columnL
  */
 export async function workbookV2ColumnRoutes(app: FastifyInstance) {
   const { authorize, handle, handleOnce } = workbookRouteHelpers(app);
+
+  // Which input columns an enrichment column would read, going by their names and types (WB2-047). A suggestion only:
+  // the mapping is whatever is saved in the column's settings.
+  app.get(
+    "/workbooks-v2/:id/columns/input-suggestions",
+    handle(async (request) => {
+      const { db, actor } = await authorize(request, "enrichment:read");
+      const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+      const { operation } = z.object({ operation: z.enum(ENRICHMENT_OPERATIONS) }).strict().parse(request.query ?? {});
+      return { status: 200, body: { data: await suggestColumnInputs(db, actor.workspaceId, id, operation) } };
+    })
+  );
 
   app.post(
     "/workbooks-v2/:id/columns",

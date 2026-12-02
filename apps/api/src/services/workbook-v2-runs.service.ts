@@ -2,11 +2,11 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { WorkbookV2Error, findLiveWorkbook } from "./workbook-v2.service.js";
 import { SUPPRESSED_REASON, markRowSuppression } from "./workbook-suppression.service.js";
+import { trackingCellChanges } from "./workbook-cell-changes.js";
 
 /**
- * Starting a column run or a CRM push (WB2-014). Only the checks exist: there is no execution engine yet (WB2-050),
- * so a permitted, well-formed request is answered "not implemented". Nothing is written, queued, sent or charged.
- * Whoever builds the engine replaces `notImplemented` and keeps the checks before it.
+ * What every column run or CRM push passes first (WB2-014). Enrichment columns are run by `workbook-run-engine.ts`;
+ * AI and action columns and CRM pushes have no engine yet and are answered "not implemented".
  *
  * **Suppressed rows (WB2-027, PRD SEC-8).** Every column type that runs (enrichment, AI, action, CRM push), every run
  * scope, retry and resumed job goes through both of these:
@@ -77,13 +77,15 @@ async function rowsPresent(db: Db, workspaceId: string, workbookId: string, rowI
  */
 async function recordSuppressedSkips(db: Db, workbookId: string, columnId: string, rowIds: number[]): Promise<void> {
   if (!rowIds.length) return;
-  await db.execute(sql`
-    INSERT INTO workbook_cells (workbook_id, row_id, column_id, state, error_code)
-    SELECT r.workbook_id, r.id, ${columnId}::uuid, 'skipped', ${SUPPRESSED_REASON}
-    FROM workbook_rows r
-    WHERE r.workbook_id = ${workbookId}::uuid AND r.id IN (SELECT x::bigint FROM jsonb_array_elements_text(${JSON.stringify(rowIds)}::text::jsonb) AS x)
-    ON CONFLICT (workbook_id, row_id, column_id) DO UPDATE SET state = 'skipped', error_code = ${SUPPRESSED_REASON}, updated_at = now()
-    WHERE workbook_cells.value IS NULL`);
+  await db.execute(
+    trackingCellChanges(sql`
+      INSERT INTO workbook_cells (workbook_id, row_id, column_id, state, error_code)
+      SELECT r.workbook_id, r.id, ${columnId}::uuid, 'skipped', ${SUPPRESSED_REASON}
+      FROM workbook_rows r
+      WHERE r.workbook_id = ${workbookId}::uuid AND r.id IN (SELECT x::bigint FROM jsonb_array_elements_text(${JSON.stringify(rowIds)}::text::jsonb) AS x)
+      ON CONFLICT (workbook_id, row_id, column_id) DO UPDATE SET state = 'skipped', error_code = ${SUPPRESSED_REASON}, updated_at = now()
+      WHERE workbook_cells.value IS NULL`)
+  );
 }
 
 /**

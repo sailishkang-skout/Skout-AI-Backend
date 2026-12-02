@@ -20,6 +20,9 @@ import type { z } from "zod";
 import { getWorkspaceIcp, getWorkspaceIcpVersion } from "./icp.service.js";
 import { createSearchService } from "./search.service.js";
 import { startWorkbookRun } from "./workbook-run.service.js";
+import { auditLegacyWorkbook } from "./legacy-workbook-audit.js";
+import { getMemberPermissions } from "@skout/auth";
+import { ARCHIVED_CODE, ARCHIVED_MESSAGE, WorkbookArchivedError } from "./legacy-workbook-access.js";
 import { getWorkbook } from "./workbook.service.js";
 import { aiService } from "./ai.service.js";
 import { computeSignalStackScore, listSignalsForEntity, signalStackWeightsFromEnv } from "./signal.service.js";
@@ -93,7 +96,8 @@ const APP_ROUTES = [
   { path: "/ai/review", purpose: "Approve/reject AI email drafts" },
   { path: "/analytics", purpose: "Usage and performance analytics" },
   { path: "/settings/integrations?open=hubspot", purpose: "HubSpot connect / import / export" },
-  { path: "/settings/integrations", purpose: "BYOK enrichment API keys" },
+  { path: "/settings/integrations", purpose: "Messaging and import integrations" },
+  { path: "/settings/data-providers", purpose: "BYOK enrichment API keys" },
   { path: "/settings/team", purpose: "Invite teammates and manage roles" },
   { path: "/settings/workspace", purpose: "Workspace name, credits, billing" },
 ] as const;
@@ -1091,12 +1095,20 @@ export function createWorkspaceToolRunner(
       const selectedProspectIds = Array.isArray(args.selectedProspectIds)
         ? (args.selectedProspectIds as unknown[]).map(String)
         : undefined;
+      // The same permission as the route that starts a run: the assistant gives nobody more than they have.
+      if (userId && !(await getMemberPermissions(db, workspaceId, userId)).includes("enrichment:capture")) {
+        return { error: "permission_denied", message: "You need permission to manage enrichment to start a run." };
+      }
       try {
         const run = await startWorkbookRun(db, config, workspaceId, workbookId, {
           listId,
           mode: mode as "sample" | "selected" | "changed_rows" | "scheduled",
           selectedProspectIds,
         });
+        // The run has started: a record that can't be written must not be reported as a run that didn't.
+        await auditLegacyWorkbook(db, { workspaceId, userId: userId ?? null }, workbookId, "legacy_workbook.change_requested", { tool: "start_enrichment_run", runId: run.id }).catch((error) =>
+          log.error("could not record a run the assistant started", undefined, { runId: run.id, error: error instanceof Error ? error.name : "unknown" })
+        );
         return {
           success: true,
           runId: run.id,
@@ -1106,6 +1118,7 @@ export function createWorkspaceToolRunner(
           message: `Enrichment run started — processing ${run.totalRows} row(s).`,
         };
       } catch (err) {
+        if (err instanceof WorkbookArchivedError) return { error: ARCHIVED_CODE, message: ARCHIVED_MESSAGE };
         return { error: err instanceof Error ? err.message : "failed_to_start_run" };
       }
     },

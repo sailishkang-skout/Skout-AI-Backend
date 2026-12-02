@@ -479,7 +479,11 @@ describe.skipIf(!hasDatabase)("Workbooks V2 columns routes", () => {
       expect(res.json().data).toMatchObject({ id: formula.id, name: "New name", position: formula.position, config: { fn: "change_case", case: "upper" } });
       expect(res.json().columns).toHaveLength(7);
       const after = await snapshot(wb);
-      expect(after.cells).toEqual(before.cells);
+      // Only the formula's own cell is worked out again.
+      const others = (cells: typeof after.cells) => cells.filter((c) => c.columnId !== formula.id);
+      expect(others(after.cells)).toEqual(others(before.cells));
+      expect(before.cells.find((c) => c.columnId === formula.id)?.value).toBe("Ada");
+      expect(after.cells.find((c) => c.columnId === formula.id)?.value).toBe("ADA");
       expect(after.columns.filter((c) => c.id !== formula.id)).toEqual(before.columns.filter((c) => c.id !== formula.id));
       expect(after.workbook.updatedAt.getTime()).toBeGreaterThan(before.workbook.updatedAt.getTime());
     });

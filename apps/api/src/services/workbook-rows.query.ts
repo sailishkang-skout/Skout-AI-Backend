@@ -1,6 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import type { InputDataType } from "./workbook-cell-values.js";
+import { UNKNOWN_ROW_SOURCE, WORKBOOK_ROW_SOURCE_TYPES, type WorkbookRowSourceFilter } from "./workbook-row-source.js";
 
 /**
  * Server-side filter, search and sort over every row of a workbook (PRD GRID-2).
@@ -25,7 +26,7 @@ export type RowFilter =
   | { type: "value"; columnId: string; op: "is_empty" | "has_value" }
   /** The state of one column's cell or, without a column, of any cell in the row. */
   | { type: "state"; columnId?: string; states: string[] }
-  | { type: "source"; sources: string[] };
+  | { type: "source"; sources: WorkbookRowSourceFilter[] };
 
 export type RowSort = { columnId: string; direction: "asc" | "desc" } | { field: "position" | "createdAt" | "source"; direction: "asc" | "desc" };
 
@@ -35,6 +36,8 @@ export interface RowQuery {
   sort: RowSort[];
   filters: RowFilter[];
   search?: string;
+  /** Only these rows, wherever they now are. Rows that are gone, or belong to another workbook, match nothing. */
+  rowIds?: number[];
   /** Cells to return; all when omitted. Does not affect filtering, search or sorting. */
   columnIds?: string[];
 }
@@ -98,12 +101,22 @@ const cellJoin = (alias: string, workbookId: string, columnId: string) => {
   return sql`LEFT JOIN workbook_cells ${a} ON ${a}.workbook_id = ${workbookId}::uuid AND ${a}.row_id = r.id AND ${a}.column_id = ${columnId}::uuid`;
 };
 
+/** Any of these sources. "unknown" matches a row whose source is missing or not one the server writes. */
+function sourcePredicate(sources: WorkbookRowSourceFilter[]): SQL {
+  const type = sql`(r.source ->> 'type')`;
+  const named = sources.filter((s) => s !== UNKNOWN_ROW_SOURCE);
+  const any: SQL[] = named.length ? [sql`${type} IN (${list(named)})`] : [];
+  if (sources.includes(UNKNOWN_ROW_SOURCE)) any.push(sql`coalesce(${type} NOT IN (${list(WORKBOOK_ROW_SOURCE_TYPES)}), true)`);
+  return sql`(${sql.join(any, sql` OR `)})`;
+}
+
 function filterParts(workbookId: string, query: RowQuery) {
   const joins: SQL[] = [];
   const where: SQL[] = [sql`r.workbook_id = ${workbookId}::uuid`];
+  if (query.rowIds) where.push(sql`r.id IN (${list(query.rowIds)})`);
   query.filters.forEach((filter, i) => {
     if (filter.type === "source") {
-      where.push(sql`r.source ->> 'type' IN (${list(filter.sources)})`);
+      where.push(sourcePredicate(filter.sources));
     } else if (filter.type === "state" && !filter.columnId) {
       where.push(sql`r.id IN (SELECT x.row_id FROM workbook_cells x WHERE x.workbook_id = ${workbookId}::uuid AND x.state IN (${list(filter.states)}))`);
     } else {
@@ -145,7 +158,7 @@ function sortParts(workbookId: string, query: RowQuery, dataTypes: ReadonlyMap<s
   return { joins, order };
 }
 
-const isFiltered = (query: RowQuery) => query.filters.length > 0 || query.search !== undefined;
+const isFiltered = (query: RowQuery) => query.filters.length > 0 || query.search !== undefined || query.rowIds !== undefined;
 
 /**
  * The statement for one page of row ids. With filters or a search, each id also carries the number of matching rows,
@@ -171,7 +184,11 @@ export async function queryRowIds(db: Db, workbookId: string, query: RowQuery, d
   const filtered = isFiltered(query);
   if (!filtered && query.offset >= total) return { ids: [] as number[], matched: total };
   // Sorting and filtering a whole workbook joins and sorts about 100,000 rows; give it room not to spill to disk.
-  if (filtered || query.sort.length) await db.execute(sql`SET LOCAL work_mem = '32MB'`);
+  // Compiling the plan costs more than it saves on a query this short.
+  if (filtered || query.sort.length) {
+    await db.execute(sql`SET LOCAL work_mem = '32MB'`);
+    await db.execute(sql`SET LOCAL jit = off`);
+  }
   const page = (await db.execute(pageStatement(workbookId, query, dataTypes))) as unknown as Array<{ id: string | number; matched?: number }>;
   const ids = page.map((r) => Number(r.id));
   if (!filtered) return { ids, matched: total };

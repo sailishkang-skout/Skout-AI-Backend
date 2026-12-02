@@ -26,10 +26,49 @@ const PG_INTEGER_MAX = 2_147_483_647;
 
 export type WorkbookV2ErrorCode =
   | "NOT_FOUND"
+  | "CREDIT_LIMIT_REACHED"
+  | "INSUFFICIENT_CREDITS"
+  | "CHARGE_MISMATCH"
+  | "CHARGE_OVER_HOLD"
+  | "HOLD_RELEASED"
+  | "PREVIEW_REQUIRED"
+  | "PREVIEW_STALE"
+  | "OVERWRITE_CONFIRMATION_REQUIRED"
+  | "DEPENDENCY_CYCLE"
+  | "ACTION_UNAVAILABLE"
+  | "CRM_CONNECTION_REQUIRED"
+  | "CRM_PROVIDER_UNAVAILABLE"
+  | "INVALID_CRM_MAPPING"
+  | "AI_UNAVAILABLE"
+  | "AI_ALLOWANCE_REQUIRED"
+  | "WEBHOOK_URL_NOT_ALLOWED"
+  | "CONFIRMATION_REQUIRED"
+  | "CONFIRMATION_INVALID"
+  | "CONFIRMATION_EXPIRED"
+  | "CONFIRMATION_USED"
+  | "CONFIRMATION_STALE"
+  | "TOO_MANY_SUBSCRIPTIONS"
+  | "ACCESS_REVOKED"
+  | "NOTHING_TO_RUN"
+  | "NO_PROVIDERS"
+  | "RUN_ALREADY_ACTIVE"
+  | "RUN_STATE_CONFLICT"
+  | "RUNS_UNAVAILABLE"
   | "ROW_LIMIT_EXCEEDED"
   | "RESTORE_WINDOW_EXPIRED"
   | "WORKBOOK_NOT_DELETED"
   | "UNKNOWN_COLUMN"
+  | "VIEW_NAME_TAKEN"
+  | "VIEW_LIMIT_EXCEEDED"
+  | "EXPORT_NEEDS_PERSON"
+  | "EXPORTS_UNAVAILABLE"
+  | "EXPORT_NOT_READY"
+  | "EXPORT_EXPIRED"
+  | "EXPORT_FINISHED"
+  | "WORKBOOK_ARCHIVED"
+  | "CONVERSION_UNAVAILABLE"
+  | "EXPORT_OUTGROWN"
+  | "UNKNOWN_ROW"
   | "NOT_AN_INPUT_COLUMN"
   | "INVALID_CELL_VALUE"
   | "INVALID_COLUMN_CONFIG"
@@ -281,6 +320,21 @@ export async function listWorkbooks(db: Db, workspaceId: string, page: number, p
   return { data: await summarize(db, rows, rowLimit), total: totalRow?.n ?? 0, page, pageSize };
 }
 
+export type DeletedWorkbook = WorkbookSummary & { deletedAt: string; restorableUntil: string };
+
+/** Deleted workbooks that can still be restored, most recently deleted first. */
+export async function listDeletedWorkbooks(db: Db, workspaceId: string, page: number, pageSize: number) {
+  const where = scopedTo(workbooks, workspaceId, sql`${workbooks.deletedAt} > now() - make_interval(days => ${WORKBOOK_RESTORE_DAYS})`);
+  const [rows, [totalRow], rowLimit] = await Promise.all([
+    db.select().from(workbooks).where(where).orderBy(desc(workbooks.deletedAt), desc(workbooks.id)).limit(pageSize).offset((page - 1) * pageSize),
+    db.select({ n: count() }).from(workbooks).where(where),
+    getWorkspaceRowLimit(db, workspaceId),
+  ]);
+  const summaries = await summarize(db, rows, rowLimit);
+  const data: DeletedWorkbook[] = summaries.map((s, i) => ({ ...s, deletedAt: rows[i]!.deletedAt!.toISOString(), restorableUntil: restorableUntil(rows[i]!.deletedAt!) }));
+  return { data, total: totalRow?.n ?? 0, page, pageSize };
+}
+
 export async function getWorkbook(db: Db, workspaceId: string, id: string): Promise<WorkbookDetail> {
   return detail(db, await findLiveWorkbook(db, workspaceId, id));
 }
@@ -398,14 +452,14 @@ async function copyRowsAndCells(tx: Db, sourceId: string, targetId: string, colu
       FROM (SELECT id FROM workbook_rows WHERE workbook_id = ${sourceId} ORDER BY id) r
     ),
     new_rows AS (
-      INSERT INTO workbook_rows (id, workbook_id, position, source, prospect_id, crm_ref, suppressed)
+      INSERT INTO workbook_rows (id, workbook_id, position, source, prospect_id, crm_ref, suppressed, created_at)
       OVERRIDING SYSTEM VALUE
-      SELECT m.new_id, ${targetId}::uuid, r.position, r.source, r.prospect_id, r.crm_ref, r.suppressed
+      SELECT m.new_id, ${targetId}::uuid, r.position, r.source, r.prospect_id, r.crm_ref, r.suppressed, r.created_at
       FROM row_map m JOIN workbook_rows r ON r.id = m.old_id AND r.workbook_id = ${sourceId}
     ),
     column_map (old_id, new_id) AS (VALUES ${columnMap})
-    INSERT INTO workbook_cells (workbook_id, row_id, column_id, value, state, confidence, credits_charged, found_via, verification, internal_provenance, error_code, updated_at)
-    SELECT ${targetId}::uuid, m.new_id, cm.new_id, c.value, c.state, c.confidence, 0, c.found_via, c.verification, c.internal_provenance, c.error_code, c.updated_at
+    INSERT INTO workbook_cells (workbook_id, row_id, column_id, value, state, confidence, credits_charged, found_via, verification, internal_provenance, error_code, details, updated_at)
+    SELECT ${targetId}::uuid, m.new_id, cm.new_id, c.value, c.state, c.confidence, 0, c.found_via, c.verification, c.internal_provenance, c.error_code, c.details, c.updated_at
     FROM workbook_cells c
     JOIN row_map m ON m.old_id = c.row_id
     JOIN column_map cm ON cm.old_id = c.column_id

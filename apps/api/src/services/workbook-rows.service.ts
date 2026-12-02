@@ -2,9 +2,13 @@ import { and, count, eq, inArray, max, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { WorkbookV2Error, findLiveWorkbook, getWorkspaceRowLimit, lockLiveWorkbook, type WorkbookActor } from "./workbook-v2.service.js";
 import { inputDataType, normalizeInputValue, type NormalizedCell } from "./workbook-cell-values.js";
+import { publicCellProvenance } from "./workbook-cell-provenance.js";
+import { cellReason } from "./workbook-inputs.js";
 import { recordWorkbookActivity } from "./workbook-activity-log.js";
 import { queryRowIds, type RowQuery } from "./workbook-rows.query.js";
 import { markRowSuppression } from "./workbook-suppression.service.js";
+import { currentSnapshot, encodeCursor } from "./workbook-cell-changes.js";
+import { refreshFormulas } from "./workbook-formulas.service.js";
 
 /**
  * Workbook rows (WB2-012). A row belongs to one workbook; each value is a row in `workbook_cells`, and an empty cell
@@ -25,6 +29,7 @@ const MAX_SOURCES_PER_REQUEST = 20;
 
 export interface NewRow {
   cells?: Record<string, unknown>;
+  /** Set only by server code that creates rows, never from a request body. A row without one is `manual`. */
   source?: Record<string, unknown> & { type: string };
   crmRef?: { provider: string; id: string };
 }
@@ -37,7 +42,11 @@ export interface CellDto {
   foundVia: string | null;
   verification: string | null;
   errorCode: string | null;
+  /** Why a cell did not run, in words, e.g. "Needs: company domain". */
+  reason?: string;
   updatedAt: string;
+  /** An AI answer's web sources, or the ids an action made or found. */
+  details?: Record<string, unknown>;
 }
 
 export interface RowDto {
@@ -66,6 +75,8 @@ export interface RowWindow {
     hasMore: boolean;
     nextOffset: number | null;
   };
+  /** Where `/changes` carries on from. */
+  cursor: string;
 }
 
 interface Column {
@@ -87,6 +98,20 @@ export async function countRows(db: Db, workbookId: string): Promise<number> {
   return r?.n ?? 0;
 }
 
+/** A stored cell, read with `publicWorkbookCellColumns`, as the browser is given it. */
+export function toCellDto(c: Pick<typeof workbookCells.$inferSelect, keyof typeof publicWorkbookCellColumns>): CellDto {
+  return {
+    value: c.value,
+    state: c.state,
+    confidence: c.confidence,
+    creditsCharged: c.creditsCharged,
+    ...publicCellProvenance(c),
+    ...cellReason(c.errorCode),
+    ...(c.details ? { details: c.details } : {}),
+    updatedAt: c.updatedAt.toISOString(),
+  };
+}
+
 /** Rows (in the order of `ids`) with their cells, never including server-only provenance. */
 async function loadRows(db: Db, workbookId: string, ids: number[], columnIds?: string[]): Promise<RowDto[]> {
   if (!ids.length) return [];
@@ -105,16 +130,7 @@ async function loadRows(db: Db, workbookId: string, ids: number[], columnIds?: s
   for (const c of cells) {
     let entry = byRow.get(c.rowId);
     if (!entry) byRow.set(c.rowId, (entry = {}));
-    entry[c.columnId] = {
-      value: c.value,
-      state: c.state,
-      confidence: c.confidence,
-      creditsCharged: c.creditsCharged,
-      foundVia: c.foundVia,
-      verification: c.verification,
-      errorCode: c.errorCode,
-      updatedAt: c.updatedAt.toISOString(),
-    };
+    entry[c.columnId] = toCellDto(c);
   }
   const found = new Map(rows.map((r) => [r.id, r]));
   return ids.flatMap((id) => {
@@ -245,6 +261,7 @@ export async function addRows(
       rowCells.flatMap(({ columnId, cell }) => (cell.kind === "value" ? [cellRecord(workbookId, idAt.get(first + i)!, columnId, cell)] : []))
     );
     for (let i = 0; i < cells.length; i += CELL_INSERT_CHUNK) await tx.insert(workbookCells).values(cells.slice(i, i + CELL_INSERT_CHUNK));
+    await refreshFormulas(tx, workbookId, [...idAt.values()]);
     await markRowSuppression(tx, actor.workspaceId, workbookId, [...idAt.values()]);
 
     const rowCount = existing + input.length;
@@ -289,6 +306,7 @@ export async function updateRowCells(db: Db, actor: WorkbookActor, workbookId: s
         .values({ workbookId, rowId, columnId, ...fields })
         .onConflictDoUpdate({ target: [workbookCells.workbookId, workbookCells.rowId, workbookCells.columnId], set: { ...fields, updatedAt: sql`now()` } });
     }
+    await refreshFormulas(tx, workbookId, [rowId]);
     // The row may now identify someone else.
     await markRowSuppression(tx, actor.workspaceId, workbookId, [rowId]);
     await touchWorkbook(tx, workbookId);
@@ -332,7 +350,8 @@ export async function getRowWindow(db: Db, workspaceId: string, workbookId: stri
   return db.transaction(
     async (rawTx) => {
       const tx = rawTx as unknown as Db;
-      await findLiveWorkbook(tx, workspaceId, workbookId);
+      const workbook = await findLiveWorkbook(tx, workspaceId, workbookId);
+      const cursor = encodeCursor({ snapshot: await currentSnapshot(tx), at: Date.now(), runs: "" });
       const columns = await columnsOf(tx, workbookId);
       const columnIds = query.columnIds?.map((id) => id.toLowerCase());
       const unknown = [...(columnIds ?? []), ...query.sort.flatMap((s) => ("columnId" in s ? [s.columnId] : [])), ...query.filters.flatMap((f) => ("columnId" in f && f.columnId ? [f.columnId] : []))].filter(
@@ -340,7 +359,9 @@ export async function getRowWindow(db: Db, workspaceId: string, workbookId: stri
       );
       if (unknown.length) throw new WorkbookV2Error("UNKNOWN_COLUMN", 422, "This workbook has no such column", { columnIds: [...new Set(unknown)] });
 
-      const total = await countRows(tx, workbookId);
+      // Kept with the workbook by everything that adds or removes rows: counting 100,000 rows for every window costs more
+      // than reading the window.
+      const total = workbook.rowCount;
       const dataTypes = new Map([...columns.values()].map((c) => [c.id, c.type === "input" ? inputDataType(c.config) : undefined]));
       const { ids, matched } = await queryRowIds(tx, workbookId, query, dataTypes, total);
       const rows = await loadRows(tx, workbookId, ids, columnIds);
@@ -348,6 +369,8 @@ export async function getRowWindow(db: Db, workspaceId: string, workbookId: stri
       return {
         data: rows.map((r, i) => ({ ...r, index: query.offset + i })),
         window: { offset: query.offset, limit: query.limit, returned: rows.length, matched, total, hasMore: next < matched, nextOffset: next < matched ? next : null },
+        // Changes made after this window was read are what `/changes` gives from here (WB2-055).
+        cursor,
       };
     },
     // One snapshot, so the counts and the rows describe the same moment.

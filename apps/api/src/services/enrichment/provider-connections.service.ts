@@ -1,6 +1,8 @@
 import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema } from "@skout/db";
+import { OWN_KEY_DATA_PROVIDERS } from "@skout/shared";
+import { platformProviderKey, providerBaseUrl } from "./provider-adapters.js";
 import { recordPrivilegedAction } from "@skout/auth";
 import { createLogger } from "@skout/observability";
 import type { Env } from "../../config/env.js";
@@ -73,6 +75,38 @@ function defaultAccountLister(config: Env): AccountLister {
     unipileListAccounts({ ...config, UNIPILE_API_KEY: credential.apiKey, UNIPILE_DSN: credential.baseUrl });
 }
 
+/** A saved key in one of these states may be used. "error": the provider has rejected it. */
+export const USABLE_KEY_STATUSES = ["active", "unverified"] as const;
+
+type DataProvider = (typeof OWN_KEY_DATA_PROVIDERS)[number];
+const isDataProvider = (provider: string): provider is DataProvider => (OWN_KEY_DATA_PROVIDERS as readonly string[]).includes(provider);
+
+/**
+ * The workspace's own data provider keys that may be used, decrypted (WB2-043). For server-side calls only; a stored
+ * key that can no longer be read is left out.
+ */
+export async function loadWorkspaceProviderKeys(db: Db, config: Env, workspaceId: string): Promise<Map<DataProvider, string>> {
+  const integrations = createIntegrationService(db, config);
+  const keys = new Map<DataProvider, string>();
+  for (const provider of OWN_KEY_DATA_PROVIDERS) {
+    const saved = await integrations.getProviderConnection(workspaceId, provider);
+    if (saved?.apiKey && (USABLE_KEY_STATUSES as readonly string[]).includes(saved.status)) keys.set(provider, saved.apiKey);
+  }
+  return keys;
+}
+
+async function resolveDataProviderCredential(db: Db, config: Env, workspaceId: string, kind: string | undefined, provider: DataProvider): Promise<ResolvedProviderCredential | null> {
+  if (kind === "workspace_integration") {
+    const apiKey = (await loadWorkspaceProviderKeys(db, config, workspaceId)).get(provider);
+    return apiKey ? { apiKey, baseUrl: providerBaseUrl(config, provider), source: "workspace" } : null;
+  }
+  if (kind === "platform") {
+    const apiKey = platformProviderKey(config, provider);
+    return apiKey ? { apiKey, baseUrl: providerBaseUrl(config, provider), source: "platform" } : null;
+  }
+  return null;
+}
+
 /**
  * Resolves the credential a reference points at. Returns null when the referenced secret is
  * missing — a removed workspace key, or a platform key that is no longer configured.
@@ -84,6 +118,7 @@ export async function resolveCredentialRef(
   credentialRef: string
 ): Promise<ResolvedProviderCredential | null> {
   const [kind, provider] = credentialRef.split(":");
+  if (provider && isDataProvider(provider)) return resolveDataProviderCredential(db, config, workspaceId, kind, provider);
   if (provider !== "unipile") return null;
   if (kind === "workspace_integration") {
     const creds = await createIntegrationService(db, config).loadWorkspaceUnipileCredentials(workspaceId);

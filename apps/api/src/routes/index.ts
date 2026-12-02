@@ -12,6 +12,7 @@ import { workbookColumnRoutes } from "./workbook-column.routes.js";
 import { webhookRoutes } from "./webhooks.routes.js";
 import { developerApiAddonRoutes } from "./developer-api-addon.routes.js";
 import { developerApiKeysRoutes } from "./developer-api-keys.routes.js";
+import { developerUsageRoutes } from "./developer-usage.routes.js";
 import { enrichmentRoutes } from "./enrichment.routes.js";
 import { enrichmentCaptureRoutes } from "./enrichment-capture.routes.js";
 import { enrichmentResearchRoutes } from "./enrichment-research.routes.js";
@@ -55,8 +56,14 @@ import { importAdapterRoutes } from "./import-adapter.routes.js";
 import { workbookRoutes } from "./workbook.routes.js";
 import { workbookV2Routes } from "./workbook-v2.routes.js";
 import { workbookV2RowRoutes } from "./workbook-v2-rows.routes.js";
+import { workbookV2CreditLimitRoutes } from "./workbook-v2-credit-limits.routes.js";
 import { workbookV2ColumnRoutes } from "./workbook-v2-columns.routes.js";
 import { workbookV2RunRoutes } from "./workbook-v2-runs.routes.js";
+import { workbookV2LiveRoutes } from "./workbook-v2-live.routes.js";
+import { workbookV2ColumnToolRoutes } from "./workbook-v2-column-tools.routes.js";
+import { workbookV2ViewRoutes } from "./workbook-v2-views.routes.js";
+import { workbookV2ArchiveRoutes } from "./workbook-v2-archive.routes.js";
+import { workbookV2ExportRoutes } from "./workbook-v2-exports.routes.js";
 import { workbookV2ActivityRoutes } from "./workbook-v2-activity.routes.js";
 import { workbookV2ImportRoutes } from "./workbook-v2-imports.routes.js";
 import { workbookV2ProspectRoutes } from "./workbook-v2-prospects.routes.js";
@@ -113,11 +120,17 @@ import { accountScopeGuard } from "../services/cops-data-scope.service.js";
 import { accessGuard } from "../services/access-guard.js";
 import { accessRoutes } from "./access.routes.js";
 import { copsAccessRoutes } from "./cops-access.routes.js";
+import { copsApiAddonRoutes } from "./cops-api-addon.routes.js";
+import { copsApiSettingsRoutes } from "./cops-api-settings.routes.js";
+import { copsApiPricesRoutes } from "./cops-api-prices.routes.js";
+import { copsPublicApiKeysRoutes } from "./cops-public-api-keys.routes.js";
+import { copsApiAbuseRoutes } from "./cops-api-abuse.routes.js";
 import { opsAccessGuard } from "../services/ops-access.service.js";
 import { isPublicRoute } from "../plugins/auth.js";
 import { complianceRoutes } from "./compliance.routes.js";
 import { enterpriseControlPlaneRoutes } from "./enterprise-control-plane.routes.js";
 import { jwksRoutes } from "./jwks.routes.js";
+import { githubSecretScanningRoutes } from "./github-secret-scanning.routes.js";
 import { authCoreRoutes } from "./auth-core.routes.js";
 import { authRecoveryRoutes } from "./auth-recovery.routes.js";
 import { authGoogleRoutes } from "./auth-google.routes.js";
@@ -130,6 +143,8 @@ export async function registerRoutes(app: FastifyInstance) {
   await registerPublicApi(app);
   // AUTH-BE-12 — true root path, not under /api/v1 (standard .well-known convention).
   await app.register(jwksRoutes);
+  // PAPI-110: signed by GitHub, so outside the member-auth scope below.
+  await app.register(githubSecretScanningRoutes);
 
   await app.register(async (v1) => {
     // Early access: a workspace not approved yet reaches only sign-in and its own request; a
@@ -176,6 +191,7 @@ export async function registerRoutes(app: FastifyInstance) {
     await v1.register(webhookRoutes);
     await v1.register(developerApiAddonRoutes);
     await v1.register(developerApiKeysRoutes);
+    await v1.register(developerUsageRoutes);
     await v1.register(integrationRoutes);
     await v1.register(trackingRoutes);
     await v1.register(unsubscribeRoutes);
@@ -200,8 +216,14 @@ export async function registerRoutes(app: FastifyInstance) {
     await v1.register(workbookColumnRoutes);
     await v1.register(workbookV2Routes);
     await v1.register(workbookV2RowRoutes);
+    await v1.register(workbookV2CreditLimitRoutes);
     await v1.register(workbookV2ColumnRoutes);
     await v1.register(workbookV2RunRoutes);
+    await v1.register(workbookV2LiveRoutes);
+    await v1.register(workbookV2ColumnToolRoutes);
+    await v1.register(workbookV2ViewRoutes);
+    await v1.register(workbookV2ExportRoutes);
+    await v1.register(workbookV2ArchiveRoutes);
     await v1.register(workbookV2ActivityRoutes);
     await v1.register(workbookV2ImportRoutes);
     await v1.register(workbookV2ProspectRoutes);
@@ -267,6 +289,11 @@ export async function registerRoutes(app: FastifyInstance) {
       await ops(copsAppsRoutes);
       await ops(copsUsageRoutes);
       await ops(copsAccessRoutes, { db: app.db });
+      await ops(copsApiAddonRoutes, { db: app.db });
+      await ops(copsApiSettingsRoutes, { db: app.db });
+      await ops(copsApiPricesRoutes, { db: app.db });
+      await ops(copsPublicApiKeysRoutes, { db: app.db });
+      await ops(copsApiAbuseRoutes, { db: app.db });
     } else {
       app.log.warn("COPS audit and outbox routes disabled because DATABASE_URL is not configured");
     }

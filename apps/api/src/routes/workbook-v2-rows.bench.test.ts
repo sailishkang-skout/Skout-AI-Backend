@@ -185,6 +185,7 @@ describe.skipIf(!enabled)("WB2-012 rows benchmark (100,000 rows x 20 columns)", 
     ["filter state, one column", () => ({ filters: [{ type: "state", columnId: col.workEmail, states: ["error"] }] })],
     ["filter state, any column", () => ({ filters: [{ type: "state", states: ["error"] }] })],
     ["filter row source", () => ({ filters: [{ type: "source", sources: ["hubspot"] }] })],
+    ["filter several row sources and unknown, deep offset", () => ({ filters: [{ type: "source", sources: ["csv", "list", "unknown"] }], offset: 80_000 })],
     ["filter matching nothing", () => ({ filters: [value("company", "equals", "no such company")] })],
     ["filter + sort", () => ({ filters: [value("score", "gt", 20)], sort: [by("company")] })],
     [

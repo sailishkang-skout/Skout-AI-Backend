@@ -52,7 +52,7 @@ Same access rules as above: reading (including `rows/query`) needs `enrichment:r
 | Method and path | Body | Success | Errors besides 401/403/422 validation |
 |---|---|---|---|
 | `GET /:id/rows?offset=&limit=&columnIds=a,b` | | `200 Window` | `404`, `422 UNKNOWN_COLUMN` |
-| `POST /:id/rows/query` | `{ offset?, limit?, sort?, filters?, search?, columnIds? }` | `200 Window` | `404`, `422 UNKNOWN_COLUMN` |
+| `POST /:id/rows/query` | `{ offset?, limit?, sort?, filters?, search?, rowIds?, columnIds? }` | `200 Window` | `404`, `422 UNKNOWN_COLUMN` |
 | `POST /:id/rows` | `NewRow` | `201 { data: Row, rowCount }` | `404`, cell errors, `422 ROW_LIMIT_EXCEEDED` |
 | `POST /:id/rows/bulk` | `{ rows: NewRow[] }`, 1–1,000, body ≤ 5 MB | `201 { data: { added, rowCount, rows: [{ id, position }], invalidCells } }` | as above, `413` |
 | `PATCH /:id/rows/:rowId` | `{ cells }`, at least one | `200 { data: Row }` | `404`, cell errors |
@@ -61,15 +61,14 @@ Same access rules as above: reading (including `rows/query`) needs `enrichment:r
 
 ```ts
 NewRow = { cells?: { [columnId]: string | number | boolean | null },   // at most 200
-           source?: { type: string, ...up to 19 text/number/boolean/null fields },  // default { type: "manual" }
            crmRef?: { provider: string, id: string } }
 Row    = { id, position, source, prospectId, crmRef, suppressed, createdAt,
            cells: { [columnId]: { value, state, confidence, creditsCharged, foundVia, verification, errorCode, updatedAt } } }
 Window = { data: (Row & { index })[],
-           window: { offset, limit, returned, matched, total, hasMore, nextOffset } }
+           window: { offset, limit, returned, matched, total, hasMore, nextOffset }, cursor }
 ```
 
-`position`, `prospectId`, `suppressed` and ids are set by the server; unknown fields are refused. Internal cell provenance is never returned, filtered on or searched.
+`source`, `position`, `prospectId`, `suppressed`, `createdAt` and ids are set by the server; unknown fields are refused. A row added through these routes has `source: { type: "manual" }`. Internal cell provenance is never returned, filtered on or searched.
 
 ### Writing
 - Every write is one transaction that locks the workbook, so parallel requests cannot pass the row limit, share a position or leave `rowCount` wrong. A request with any bad cell, unknown row id or too many rows changes nothing.
@@ -83,19 +82,58 @@ Window = { data: (Row & { index })[],
 - `limit` is 1–500 (default 200); `offset` counts rows in the filtered, sorted list. Past the end returns `data: []` with the true `matched`. Continue with `nextOffset` while `hasMore`.
 - `columnIds` limits the cells returned (not what is filtered, sorted or searched). A 200 × 20 window is about 785 KB, so a grid should ask for visible columns.
 - All of it runs in the database over every row of the workbook. Each response comes from one snapshot, but rows added or deleted between two requests shift later offsets.
+- `cursor`, beside `data` and `window`, is where [following run changes](workbooks-v2-runs.md#following-changes-wb2-055) starts from.
 - `sort`: up to 3 of `{ columnId, direction }` or `{ field: "position" | "createdAt" | "source", direction }`. Empty cells are last in both directions; in a `number` column flagged text follows the numbers; text order follows the database collation; ties keep row order.
 - `filters`: up to 10, all must match.
   - `{ type: "value", columnId, op, value }` with `equals`, `not_equals`, `contains`, `not_contains`, `starts_with` (text ignores case), `in` (up to 100 values), `gt`/`gte`/`lt`/`lte` (a number, or an ISO date compared as text, so `2026-01-01T09:00` is after `2026-01-01`), `is_empty`, `has_value` (no `value`).
   - `{ type: "state", columnId?, states }`: that column's cell state, or any cell of the row without `columnId`.
-  - `{ type: "source", sources }`: the row's `source.type`.
+  - `{ type: "source", sources }`: the row's `source.type`, any of those listed under [Row sources](#row-sources). Any other value is refused.
 - Empty means no cell, `null` or `""`, which includes queued, running and failed cells with no value. `not_equals` and `not_contains` include empty cells.
 - `search` (up to 200 characters): substring, ignoring case, of any text, number or true/false cell value. Object and list values are not searched. `%` and `_` are ordinary characters.
 
+### Row sources
+Every row records where it came from in `source`, and when it was added in `createdAt`. The server writes both; neither changes when cells are edited, and a copied workbook keeps both. Source metadata holds no credentials.
+
+| `source.type` | Other fields |
+|---|---|
+| `manual` | |
+| `paste` | `pasteId`, one per paste |
+| `csv` | `fileName`, `importId`, `importedAt` |
+| `google_sheets` | `spreadsheetId`, `spreadsheetName`, `sheetId`, `tabName`, `sourceId`, `importId`, `importedAt`, `rowKey` (how the row is recognised again: a hash of its ID or identity columns), `sheetRow` (its row number when read) |
+| `list`, `smart_list` | `listId` and `listName`, or `smartListId` and `smartListName`; `importId`, `addedAt` |
+| `search` | `importId`, `addedAt` |
+| `hubspot`, `apollo` | `object`, `importId`, `importedAt`, and how the records were chosen; the record is in `crmRef` |
+| `webhook` | `webhookId`, `requestRef` (one per request), `receivedAt` |
+
+`salesforce` and `pipedrive` can be filtered by, but nothing imports from them yet. The filter value `unknown` matches rows whose source is missing or not in this list. Rows added before these fields existed do not have `pasteId`, `requestRef`, `rowKey` or `sheetRow`; nothing is filled in for them.
+
 Performance on 100,000 rows: [`workbooks-v2-rows-performance.md`](workbooks-v2-rows-performance.md).
+
+## Credits and spending limits
+
+Prices, ledger entries, reservations and the per-column waterfall are described in [`workbooks-v2-billing.md`](workbooks-v2-billing.md).
+
+All three routes need `workspace:manage` (owners and admins). `monthlyLimit` is a whole number of Data Credits from 0, or `null` to remove the limit; the month is the UTC calendar month.
+
+| Method and path | Body | Success | Errors besides 401/403/422 validation |
+|---|---|---|---|
+| `GET /credit-limits` | | `200 { data: Limits }` | |
+| `PUT /credit-limits/workspace` | `{ monthlyLimit }` | `200 { data: Limits }` | |
+| `PUT /credit-limits/members/:userId` | `{ monthlyLimit }` | `200 { data: Limits }` | `404` not a member of the workspace |
+
+`Limits = { periodStart, resetsAt, workspace: { monthlyLimit, spent }, members: [{ userId, email, monthlyLimit, spent }] }`. `spent` is what workbooks charged this month, less refunds. `members` lists those with a limit; a member's spend is that of the runs they started.
+
+## Running columns
+
+Previews, runs, input mapping, conditions and reuse are described in [`workbooks-v2-runs.md`](workbooks-v2-runs.md).
+
+## Provider order and own keys
+
+How a run's providers are chosen, Skout's managed order, own-key connections and what a browser may see are in [`workbooks-v2-waterfall.md`](workbooks-v2-waterfall.md).
 
 ## Columns
 
-Columns are read with the workbook (`GET /:id`, in position order). Changing them needs `enrichment:capture`. Nothing here runs a column.
+Columns are read with the workbook (`GET /:id`, in position order). Changing them needs `enrichment:capture`. Nothing here runs a column ([running](workbooks-v2-runs.md) is separate).
 
 | Method and path | Body | Success | Errors besides 401/403/422 validation |
 |---|---|---|---|
@@ -140,7 +178,7 @@ Unknown keys are refused, so settings of one type never pass as another's.
 
 **`ai`** (no operation): `{ prompt (1–8000), output, webResearch = false, template?, condition? }`. `output` is `{ type: "text" | "number" | "yes_no" }`, `{ type: "category", options: [2–50] }` or `{ type: "fields", fields: [{ name, type: "text"|"number"|"yes_no", description? }] }`. `template`: `first_line`, `icp_fit`, `summarise_company`, `classify_industry`, `tech_stack` (a label; the prompt is what is stored).
 
-**`formula`** (no operation): `{ fn, … }`. Text in a formula is data; nothing is evaluated as code.
+**`formula`** (no operation): `{ fn, … }`. Text in a formula is data; nothing is evaluated as code. Results are stored for every row; see [formulas](workbooks-v2-columns-run.md#formulas).
 
 | `fn` | Settings |
 |---|---|
@@ -160,29 +198,43 @@ Unknown keys are refused, so settings of one type never pass as another's.
 
 | `operation` | Settings |
 |---|---|
-| `add_to_sequence` | `sequenceId` (this workspace's), `emailColumn` |
-| `add_to_list` | `listId` (this workspace's) |
+| `add_to_sequence` | `sequenceId` (this workspace's), `emailColumn`, `inputs?` |
+| `add_to_list` | `listId` (this workspace's), `inputs?` (`email`, `linkedinUrl`, `fullName` or `firstName`+`lastName`, `companyName`, `companyDomain`) |
 | `push_to_crm` | `provider`: `hubspot`\|`salesforce`\|`pipedrive` (connected), `object`: `contact`\|`company`, `mapping: [{ crmField, columnId, field? }]` |
 | `send_to_webhook` | `url` (public HTTPS, no credentials), `columns: [reference]` |
 
-Whatever runs these later must still enforce what saving cannot: webhook addresses after DNS resolution (SEC-6), a time limit on regular expressions (SEC-10), suppression (SEC-8), and that targets and keys still exist.
+A webhook address that resolves to a private or reserved address is refused when saved, and checked again on every send (see [actions](workbooks-v2-columns-run.md#actions)). Runs also enforce suppression (SEC-8) and that targets and keys still exist.
 
 ## Running and CRM push
 
-| Method and path | Body | Permission |
-|---|---|---|
-| `POST /:id/runs` | `{ columnId, scope = "all", rowIds? }`; `scope`: `all`, `empty`, `failed`, `selected` (with 1–10,000 `rowIds`), `first10` | `enrichment.run` |
-| `POST /:id/crm-push` | the same; `columnId` must be a `push_to_crm` action column | `enrichment.run` |
+Previewing, starting and controlling enrichment runs: [`workbooks-v2-runs.md`](workbooks-v2-runs.md). All of it needs `enrichment.run`; reading runs needs `enrichment:read`.
 
-**There is no run engine yet.** A permitted, valid request answers `501 NOT_IMPLEMENTED`; nothing is written, queued, sent or charged. Other answers: `403` without the permission (checked before anything else), `404` for a workbook or column outside the workspace, or a selected row that is not in the workbook, `422 VALIDATION_FAILED`, `422 COLUMN_NOT_RUNNABLE` (input and formula columns are not run; `crm-push` on another column).
+`POST /:id/crm-push` starts a Push to CRM column's run, and AI and action columns run like enrichment ones: see [`workbooks-v2-columns-run.md`](workbooks-v2-columns-run.md). Other answers: `403` without the permission (checked before anything else), `404` for a workbook or column outside the workspace or a selected row that is not in the workbook, `422 VALIDATION_FAILED`, `422 COLUMN_NOT_RUNNABLE` (input and formula columns are not run; `crm-push` on another column).
 
-### For whoever builds the engine
-- Keep `enrichment.run` and the checks in `findRunTarget` in front of it, and put any new route that executes or resumes a run behind the same permission. `workbook-v2-permissions.routes.test.ts` fails until each new V2 route is classified.
-- A scheduled or background run must check the permission of whoever started it.
-- Check the row and credit limits, and suppression.
+### For whoever adds another column type to the engine
+- Keep `enrichment.run` and the checks in `findRunTarget` in front of it. `workbook-v2-permissions.routes.test.ts` fails until each new V2 route is classified.
+- The engine checks the starter's permission before every chunk, and suppression and credit limits; keep that.
 
 ### Giving a member the permission
 Built-in roles: change the person's team role to admin (which also grants everything else an admin can do) and back again to remove it. Custom roles (`/cops/roles`) can carry `enrichment.run`, but in production those routes are open only to Skout's internal workspace, so **customer workspaces cannot grant it to a single member**.
+
+
+## Saved views (WB2-072)
+
+A view is a named filter, sort and set of hidden columns, shared by everyone who can open the workbook. Reading needs `enrichment:read`; the rest `enrichment:capture`.
+
+| Method and path | Body | Success |
+|---|---|---|
+| `GET /:id/views` | | `200 { data: View[] }`, oldest first |
+| `POST /:id/views` | `{ name, filters?, sorts?, hiddenColumns? }` (`Idempotency-Key` optional) | `201 { data: View }` |
+| `PATCH /:id/views/:viewId` | any of those, at least one | `200 { data: View }` |
+| `DELETE /:id/views/:viewId` | | `200 { data: { id } }` |
+
+`View = { id, name, filters, sorts, hiddenColumns, updatedAt }`. Filters (up to 10) and sorts (up to 3) have the shapes `POST /:id/rows/query` takes; columns must be the workbook's (`422 UNKNOWN_COLUMN`). Names are unique in a workbook, ignoring case (`409 VIEW_NAME_TAKEN`); 50 views at most (`422 VIEW_LIMIT_EXCEEDED`). Deleting a column removes it from views. Search text is not part of a view.
+
+## Deleted workbooks (WB2-070)
+
+`GET /deleted?page=&pageSize=` (`enrichment:capture`): the workbooks deleted in the last 30 days, newest first, each as in the list plus `deletedAt` and `restorableUntil`. Restore with `POST /:id/restore`.
 
 ## Activity
 
@@ -208,7 +260,7 @@ Event = { id, type, occurredAt, actor: { id, name, email } | null, details }
 | `workbook.deleted` / `workbook.restored` | `name` / none (deleted workbooks show their log again once restored) |
 | `run.started` | `runId`, `columnId`, `columnName`, `scope`, `rows`, `maxCredits`, `actualCredits: null` |
 | `run.finished` | the same without `scope`, plus `status` (`completed`, `failed`, `cancelled`, `interrupted`) and `actualCredits` |
-| `export` | `exportId`, `format`, `destination` (`download`, `email`), `status`, `rows` (`null` unless started or completed) |
+| `export` | `exportId`, `format`, `destination` (`download`, `email`), `status`, `rows` (`null` unless started or completed), `scope`, `columnIds` |
 | `crm_push` | `runId`, `columnId`, `columnName`, `provider`, `status`, `attempted`, `succeeded`, `failed`, `skipped` |
 
 **Nothing emits `run.*`, `export` or `crm_push` yet**: Workbooks V2 has no run engine, export or CRM push.
@@ -224,7 +276,7 @@ Call these from `services/workbook-activity.service.ts`. Each returns `{ recorde
 | `recordRunStarted(db, workspaceId, runId, { rows })` | A run is accepted; pass the accepting transaction as `db`. The maximum cost is the run's `max_credits`, the person its `started_by` |
 | `recordRunFinished(db, workspaceId, runId, { status, attempt? })` | It stops. `failed` only when it will not be retried; `interrupted` with the job's attempt number when it may resume. The first final status stands |
 | `recordCrmPush(db, workspaceId, runId, { status, attempt?, attempted, succeeded, failed, skipped })` | A Push to CRM run stops |
-| `recordExport(db, actor, workbookId, { exportId, format, destination, status, rows? })` | An export starts, completes, fails or is cancelled |
+| `recordExport(db, actor, workbookId, { exportId, format, destination, status, rows?, scope?, columnIds?, rerun? })` | An export starts, completes, fails or is cancelled |
 
 **Billing requirement.** Every credit ledger entry a run creates must set `referenceId` to `workbookRunLedgerReference(workbookId, runId, rowId)`: `workbook:<workbookId>:run:<runId>[:row:<rowId>]`. `actualCredits` is the net of those entries and of entries that correct them (`compensates_id`), read from the ledger each time. A charge without that reference shows as costing nothing. The ledger has no index on `reference_id` or `compensates_id`, so this read grows with the workspace's ledger; the billing owner may want one.
 
@@ -349,7 +401,7 @@ is one request.
   `details.columns[]` of `{ columnId, dataType, values, invalid, looksLike }`.
 - A value a cell cannot hold (over 10,000 characters, or containing NUL) is not stored; the cell keeps what it had.
 - Past the row limit nothing is pasted (`422 ROW_LIMIT_EXCEEDED`).
-- The paste is one transaction. It starts no enrichment, AI, formula or action work.
+- The paste is one transaction. It starts no enrichment, AI or action work; formula columns are worked out again, free.
 - Rows are not deduplicated (only imports are).
 
 The answer:
@@ -623,7 +675,7 @@ Calendar and mailbox app would disconnect those too.
 ## Inbound webhook
 
 An outside system adds rows to one workbook by posting JSON to that workbook's webhook (WB2-026, PRD ROW-7 and SEC-5).
-Receiving rows only adds them: no enrichment, formula, AI or action column runs, and nothing is charged (D6).
+Receiving rows only adds them: no enrichment, AI or action column runs, and nothing is charged (D6). Formula columns are worked out for them, free.
 
 ### Managing it
 
@@ -713,7 +765,7 @@ values. Row codes: `NOT_AN_OBJECT`, `INVALID_VALUE`, `REPEATED_FIELD`, `AMBIGUOU
 ### Records
 
 - Added rows: a `rows.added` activity entry with `source: "webhook"`, `rows`, `rowCount`, `duplicates`, `skipped` and
-  `rejected`. Each row's `source` is `{ type: "webhook", webhookId, receivedAt }`.
+  `rejected`. Each row's `source` is `{ type: "webhook", webhookId, requestRef, receivedAt }`.
 - Audit log, action `workbook.webhook.*`: `created`, `token_regenerated`, `enabled`, `disabled`, `settings_changed`,
   `request_accepted` (counts), `request_rejected` (the code, for an authenticated request refused as a whole) and
   `rate_limited` (at most once a minute). Requests with a bad token are not audited.
@@ -744,9 +796,9 @@ Whenever a row is added or its values change: typing, the rows API, paste, CSV, 
 Apollo, Google Sheets and webhooks. A copy of a workbook keeps the marks. **An opt-out recorded later does not
 re-mark existing rows by itself**; the mark is brought up to date when the row is edited or a run checks it.
 
-### For whoever builds the run engine (WB2-050)
+### For the run engine and later actions
 
-No column runs yet; the run routes answer `501`. Every run scope, retry, resumed job and action must use
+The enrichment run engine does this. Every run scope, retry, resumed job and action must use
 `workbook-v2-runs.service.ts`:
 
 1. `rowsThatMayRun(db, workspaceId, workbookId, columnId, rowIds)` for a chunk **before reserving credits or AI

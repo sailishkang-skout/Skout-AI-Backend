@@ -477,9 +477,11 @@ describe.skipIf(!hasDatabase)("Workbooks V2 suppression", () => {
       const { u, b, out } = await runnable();
       const before = [await spent(u, b), await db.select().from(workbookCells).where(eq(workbookCells.workbookId, b.id))];
       for (const body of [...["all", "empty", "failed", "first10"].map((scope) => ({ columnId: b.col.find_email, scope })), { columnId: b.col.find_email, scope: "selected", rowIds: [out] }]) {
-        expect((await call(u, "POST", `/${b.id}/runs`, body)).statusCode, body.scope).toBe(501);
+        // Without a confirmed preview nothing starts.
+        const res = await call(u, "POST", `/${b.id}/runs`, body);
+        expect([res.statusCode, res.json().code], body.scope).toEqual([422, "PREVIEW_REQUIRED"]);
       }
-      expect((await call(u, "POST", `/${b.id}/crm-push`, { columnId: b.col.push_to_crm })).statusCode).toBe(501);
+      expect((await call(u, "POST", `/${b.id}/crm-push`, { columnId: b.col.push_to_crm })).json().code).toBe("PREVIEW_REQUIRED");
       expect([await spent(u, b), await db.select().from(workbookCells).where(eq(workbookCells.workbookId, b.id))]).toEqual(before);
     });
 

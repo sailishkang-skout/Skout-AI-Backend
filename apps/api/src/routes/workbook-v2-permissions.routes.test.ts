@@ -9,6 +9,9 @@ import { createDb, schema } from "@skout/db";
 import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
+import { useWorkbookV2RunQueue } from "../workers/workbook-run.queue.js";
+import { useLegacyConversionQueue } from "../workers/legacy-workbook-conversion.queue.js";
+import { liveTiming } from "./workbook-v2-live.routes.js";
 
 /** WB2-014: `enrichment.run` decides who may run columns and push to a CRM. Editing does not need it. */
 const base = loadEnv();
@@ -16,10 +19,11 @@ const hasDatabase = Boolean(base.DATABASE_URL);
 const URL_BASE = "/api/v1/workbooks-v2";
 const MISSING = "00000000-0000-4000-8000-0000000000ff";
 const RUN = "enrichment.run";
-const { entitlements, workbooks, workbookColumns, workbookCells, workbookRuns, permissions, roles, rolePermissions, workspaceMemberRoles, workspaceMembers, creditBalances, creditTransactions } = schema;
+const { entitlements, workbooks, workbookColumns, workbookCells, workbookRuns, workbookExports, permissions, roles, rolePermissions, workspaceMemberRoles, workspaceMembers, creditBalances, creditTransactions } = schema;
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
-type Access = "view" | "edit" | "run";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+/** "admin": workspace settings, for those who may manage the workspace (WB2-033). */
+type Access = "view" | "edit" | "run" | "admin";
 
 /**
  * Every Workbooks V2 route and what it takes to call it. A new route fails the first test until it is listed here,
@@ -29,6 +33,21 @@ const ROUTES: Record<string, Access> = {
   "GET /workbooks-v2/status": "view",
   "GET /workbooks-v2": "view",
   "GET /workbooks-v2/:id": "view",
+  "GET /workbooks-v2/deleted": "edit",
+  "GET /workbooks-v2/data-sources": "view",
+  "GET /workbooks-v2/archive": "view",
+  "GET /workbooks-v2/archive/:legacyId": "view",
+  "GET /workbooks-v2/archive/:legacyId/export": "edit",
+  "POST /workbooks-v2/archive/:legacyId/convert": "edit",
+  "POST /workbooks-v2/:id/exports": "edit",
+  "GET /workbooks-v2/:id/exports": "edit",
+  "GET /workbooks-v2/:id/exports/:exportId": "edit",
+  "GET /workbooks-v2/:id/exports/:exportId/download": "edit",
+  "POST /workbooks-v2/:id/exports/:exportId/cancel": "edit",
+  "GET /workbooks-v2/:id/views": "view",
+  "POST /workbooks-v2/:id/views": "edit",
+  "PATCH /workbooks-v2/:id/views/:viewId": "edit",
+  "DELETE /workbooks-v2/:id/views/:viewId": "edit",
   "GET /workbooks-v2/:id/rows": "view",
   "POST /workbooks-v2/:id/rows/query": "view",
   "GET /workbooks-v2/:id/activity": "view",
@@ -75,7 +94,22 @@ const ROUTES: Record<string, Access> = {
   "PATCH /workbooks-v2/:id/columns/:columnId": "edit",
   "DELETE /workbooks-v2/:id/columns/:columnId": "edit",
   "POST /workbooks-v2/:id/runs": "run",
+  "POST /workbooks-v2/:id/runs/preview": "run",
+  "POST /workbooks-v2/:id/runs/:runId/pause": "run",
+  "POST /workbooks-v2/:id/runs/:runId/resume": "run",
+  "POST /workbooks-v2/:id/runs/:runId/cancel": "run",
+  "GET /workbooks-v2/:id/runs": "view",
+  "GET /workbooks-v2/:id/runs/:runId": "view",
+  "GET /workbooks-v2/:id/changes": "view",
+  "GET /workbooks-v2/:id/ai-templates": "view",
+  "POST /workbooks-v2/:id/ai-test": "run",
+  "GET /workbooks-v2/:id/crm-targets/:provider/:object": "run",
+  "GET /workbooks-v2/:id/events": "view",
+  "GET /workbooks-v2/:id/columns/input-suggestions": "view",
   "POST /workbooks-v2/:id/crm-push": "run",
+  "GET /workbooks-v2/credit-limits": "admin",
+  "PUT /workbooks-v2/credit-limits/workspace": "admin",
+  "PUT /workbooks-v2/credit-limits/members/:userId": "admin",
 };
 
 describe("Workbooks V2 route inventory", () => {
@@ -89,6 +123,9 @@ describe("Workbooks V2 route inventory", () => {
 });
 
 describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
+  // An event stream otherwise stays open for a minute.
+  liveTiming.streamMs = 0;
+  liveTiming.checkMs = 1;
   const { db, sql } = createDb(base.DATABASE_URL!);
   const suffix = Math.random().toString(36).slice(2, 10);
   let n = 0;
@@ -183,10 +220,14 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     };
     return { done, waiting: await make("a\n1\n"), unwanted: await make("a\n1\n"), list: list!.id, smartList: smart!.id, pulled: await sheet(), forgotten: await sheet() };
   }
-  type Imports = Awaited<ReturnType<typeof importsFor>>;
+  type Imports = Awaited<ReturnType<typeof importsFor>> & { export?: string; legacy?: string };
+  /** An old workbook of the workspace, archived because Workbooks V2 is on. */
+  const legacyOf = async (workspaceId: string) => (await db.insert(schema.enrichmentWorkbooks).values({ workspaceId, name: "Old", fields: ["email"] }).returning())[0]!.id;
 
   interface Book {
     id: string;
+    /** A saved view. */
+    view: string;
     input: string;
     spare: string;
     formula: string;
@@ -194,6 +235,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     ai: string;
     action: string;
     crm: string;
+    /** A finished run. */
+    run: string;
     rows: number[];
   }
 
@@ -217,7 +260,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     expect(added.statusCode, added.body).toBe(201);
     const [balance] = await db.select().from(creditBalances).where(eq(creditBalances.workspaceId, owner.workspaceId));
     if (!balance) await db.insert(creditBalances).values({ workspaceId: owner.workspaceId, balance: 500 });
-    return { id, ...ids, rows: (added.json().data.rows as Array<{ id: number }>).map((r) => r.id) };
+    const [finished] = await db.insert(workbookRuns).values({ workbookId: id, columnId: ids.enrichment, scope: "all", status: "completed", startedBy: owner.userId }).returning();
+    const view = (await call(owner, "POST", `/${id}/views`, { name: "Saved" })).json().data.id as string;
+    return { id, ...ids, view, run: finished!.id, rows: (added.json().data.rows as Array<{ id: number }>).map((r) => r.id) };
   }
 
   /** Everything a run or a push could change: credits, runs, queued jobs and the workbook itself. */
@@ -251,12 +296,12 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     }
   }
 
-  /** Permitted and well formed: past every check, and refused only because there is no engine yet. */
+  /** Permitted and well formed: past every permission check, where a start asks for its preview. */
   async function expectAllowed(u: User, b: Book, who: string) {
     for (const [path, body] of runAttempts(b)) {
       const res = await call(u, "POST", path, body);
-      expect(res.statusCode, `${who} ${path} ${res.body}`).toBe(501);
-      expect(res.json()).toMatchObject({ code: "NOT_IMPLEMENTED", retryable: false });
+      expect(res.statusCode, `${who} ${path} ${res.body}`).toBe(422);
+      expect(res.json()).toMatchObject({ code: "PREVIEW_REQUIRED" });
     }
   }
 
@@ -265,6 +310,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
   beforeAll(async () => {
     importDir = await mkdtemp(path.join(os.tmpdir(), "wb2-perm-imports-"));
     process.env.WORKBOOK_IMPORTS_LOCAL_DIR = importDir;
+    useWorkbookV2RunQueue({ ready: async () => true, enqueue: async () => {} });
+    useLegacyConversionQueue({ ready: async () => true, enqueue: async () => {} });
     app = await buildApp({ ...base, CLERK_SECRET_KEY: undefined, LOG_LEVEL: "fatal", OPENSEARCH_URL: undefined, EARLY_ACCESS_GATE_ENABLED: "true", RATE_LIMIT_MAX: 10_000, PLATFORM_ADMIN_EMAILS: [], EXPORTS_BUCKET: undefined });
   });
   afterAll(async () => {
@@ -330,7 +377,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
   // ── Running and pushing ─────────────────────────────────────────────────────
 
   describe("run and CRM push routes", () => {
-    it("let owners and admins through, up to the missing engine, without writing or charging anything", async () => {
+    it("let owners and admins through, up to the preview, without writing or charging anything", async () => {
       const owner = await user();
       const b = await book(owner);
       const before = await footprint(owner.workspaceId, b.id);
@@ -484,9 +531,13 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
 
   describe("viewing and editing without enrichment.run", () => {
     /** One working request for every route, in an order that keeps each one possible. */
-    function requests(b: Book, imports: Imports): Array<[string, Method, string, unknown?]> {
+    function requests(b: Book, imports: Imports, memberId: string): Array<[string, Method, string, unknown?]> {
       return [
         ["GET /workbooks-v2/status", "GET", "/status"],
+        ["GET /workbooks-v2/archive", "GET", "/archive"],
+        ["GET /workbooks-v2/archive/:legacyId", "GET", `/archive/${imports.legacy}`],
+        ["GET /workbooks-v2/archive/:legacyId/export", "GET", `/archive/${imports.legacy}/export`],
+        ["POST /workbooks-v2/archive/:legacyId/convert", "POST", `/archive/${imports.legacy}/convert`, {}],
         ["GET /workbooks-v2", "GET", ""],
         ["GET /workbooks-v2/:id", "GET", `/${b.id}`],
         ["GET /workbooks-v2/:id/rows", "GET", `/${b.id}/rows`],
@@ -531,16 +582,45 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
         ["POST /workbooks-v2/:id/columns/reorder", "POST", `/${b.id}/columns/reorder`, { columnIds: [] }],
         ["PATCH /workbooks-v2/:id/columns/:columnId", "PATCH", `/${b.id}/columns/${b.formula}`, { config: { fn: "change_case", source: { columnId: b.input }, case: "upper" } }],
         ["DELETE /workbooks-v2/:id/columns/:columnId", "DELETE", `/${b.id}/columns/${b.spare}`],
+        ["POST /workbooks-v2/:id/runs/preview", "POST", `/${b.id}/runs/preview`, { columnId: b.enrichment }],
+        ["POST /workbooks-v2/:id/runs/:runId/pause", "POST", `/${b.id}/runs/${b.run}/pause`, {}],
+        ["POST /workbooks-v2/:id/runs/:runId/resume", "POST", `/${b.id}/runs/${b.run}/resume`, {}],
+        ["POST /workbooks-v2/:id/runs/:runId/cancel", "POST", `/${b.id}/runs/${b.run}/cancel`, {}],
+        ["GET /workbooks-v2/:id/runs", "GET", `/${b.id}/runs`],
+        ["GET /workbooks-v2/:id/runs/:runId", "GET", `/${b.id}/runs/${b.run}`],
+        ["GET /workbooks-v2/:id/changes", "GET", `/${b.id}/changes`],
+        ["GET /workbooks-v2/:id/ai-templates", "GET", `/${b.id}/ai-templates`],
+        ["GET /workbooks-v2/deleted", "GET", `/deleted`],
+        ["GET /workbooks-v2/data-sources", "GET", `/data-sources`],
+        ["POST /workbooks-v2/:id/exports", "POST", `/${b.id}/exports`, { scope: "all", columnIds: [b.input] }],
+        ["GET /workbooks-v2/:id/exports", "GET", `/${b.id}/exports`],
+        ["GET /workbooks-v2/:id/exports/:exportId", "GET", `/${b.id}/exports/${imports.export}`],
+        ["GET /workbooks-v2/:id/exports/:exportId/download", "GET", `/${b.id}/exports/${imports.export}/download`],
+        ["POST /workbooks-v2/:id/exports/:exportId/cancel", "POST", `/${b.id}/exports/${imports.export}/cancel`],
+        ["GET /workbooks-v2/:id/views", "GET", `/${b.id}/views`],
+        ["POST /workbooks-v2/:id/views", "POST", `/${b.id}/views`, { name: `v-${memberId.slice(0, 8)}-${Math.random()}` }],
+        ["PATCH /workbooks-v2/:id/views/:viewId", "PATCH", `/${b.id}/views/${b.view}`, { name: `w-${Math.random()}` }],
+        ["DELETE /workbooks-v2/:id/views/:viewId", "DELETE", `/${b.id}/views/${b.view}`],
+        ["POST /workbooks-v2/:id/ai-test", "POST", `/${b.id}/ai-test`, { columnId: b.ai }],
+        ["GET /workbooks-v2/:id/crm-targets/:provider/:object", "GET", `/${b.id}/crm-targets/hubspot/contact`],
+        ["GET /workbooks-v2/:id/events", "GET", `/${b.id}/events`],
+        ["GET /workbooks-v2/:id/columns/input-suggestions", "GET", `/${b.id}/columns/input-suggestions?operation=find_email`],
         ["DELETE /workbooks-v2/:id", "DELETE", `/${b.id}`],
         ["POST /workbooks-v2/:id/restore", "POST", `/${b.id}/restore`],
         ["POST /workbooks-v2/:id/runs", "POST", `/${b.id}/runs`, { columnId: b.enrichment }],
         ["POST /workbooks-v2/:id/crm-push", "POST", `/${b.id}/crm-push`, { columnId: b.crm }],
+        ["GET /workbooks-v2/credit-limits", "GET", "/credit-limits"],
+        ["PUT /workbooks-v2/credit-limits/workspace", "PUT", "/credit-limits/workspace", { monthlyLimit: null }],
+        ["PUT /workbooks-v2/credit-limits/members/:userId", "PUT", `/credit-limits/members/${memberId}`, { monthlyLimit: null }],
       ];
     }
 
     async function sweep(owner: User, u: User, b: Book) {
       const results: Record<string, number> = {};
-      for (const [route, method, path, body] of requests(b, await importsFor(owner, b))) {
+      // An export is its requester's alone, so the person being tried has one of their own.
+      const [made] = await db.insert(workbookExports).values({ workbookId: b.id, createdBy: u.userId, status: "ready", delivery: "download", request: { scope: "all", columnIds: [b.input] }, rowsTotal: 2 }).returning({ id: workbookExports.id });
+      const legacy = await legacyOf(owner.workspaceId);
+      for (const [route, method, path, body] of requests(b, { ...(await importsFor(owner, b)), export: made!.id, legacy }, u.userId)) {
         // The reorder list depends on what exists by then.
         const payload = route.endsWith("/columns/reorder") ? { columnIds: (await db.select().from(workbookColumns).where(eq(workbookColumns.workbookId, b.id))).sort((a, z) => a.position - z.position).map((c) => c.id) } : body;
         results[route] = (route === "POST /workbooks-v2/:id/imports" ? await uploadCsv(u, b.id, "a\n1\n") : await call(u, method, path, payload)).statusCode;
@@ -548,16 +628,32 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
       return results;
     }
 
-    const expected = (outcome: Record<Access, number | "ok">) => Object.fromEntries(Object.entries(ROUTES).map(([route, access]) => [route, outcome[access]]));
+    /** What a permitted caller gets from each run route here: 501 stands for "let through". */
+    const LET_THROUGH: Record<string, number | "ok"> = {
+      "POST /workbooks-v2/:id/runs": 422,
+      "POST /workbooks-v2/:id/runs/preview": "ok",
+      "POST /workbooks-v2/:id/crm-push": 422,
+      // No AI access and no CRM connection here: being told so means the caller was let through.
+      "POST /workbooks-v2/:id/ai-test": 503,
+      "GET /workbooks-v2/:id/crm-targets/:provider/:object": 422,
+      "POST /workbooks-v2/:id/runs/:runId/pause": 409,
+      "POST /workbooks-v2/:id/runs/:runId/resume": 409,
+      "POST /workbooks-v2/:id/runs/:runId/cancel": 409,
+    };
+    const expected = (outcome: Record<Access, number | "ok">) =>
+      Object.fromEntries(Object.entries(ROUTES).map(([route, access]) => [route, access === "run" && outcome.run === 501 ? LET_THROUGH[route]! : outcome[access]]));
     /** No CRM, Apollo or Google is connected here: being told so (409) means the caller was let through. */
-    const NEEDS_CONNECTION = new Set(["GET /workbooks-v2/:id/crm-sources/:provider/:object", "POST /workbooks-v2/:id/crm-imports", "POST /workbooks-v2/:id/apollo-imports", "POST /workbooks-v2/:id/sheets/inspect", "POST /workbooks-v2/:id/sheets-imports", "POST /workbooks-v2/:id/sheet-sources/:sourceId/pull"]);
+    const NEEDS_CONNECTION = new Set([
+      // The export here is already finished, so a permitted cancel is told that (409) too.
+      "POST /workbooks-v2/:id/exports/:exportId/cancel",
+      "GET /workbooks-v2/:id/crm-sources/:provider/:object", "POST /workbooks-v2/:id/crm-imports", "POST /workbooks-v2/:id/apollo-imports", "POST /workbooks-v2/:id/sheets/inspect", "POST /workbooks-v2/:id/sheets-imports", "POST /workbooks-v2/:id/sheet-sources/:sourceId/pull"]);
     const simplify = (results: Record<string, number>) =>
       Object.fromEntries(Object.entries(results).map(([route, status]) => [route, status < 300 || (status === 409 && NEEDS_CONNECTION.has(route)) ? "ok" : status]));
 
     it("sends one request to every route", async () => {
       const owner = await user();
       const b = await book(owner);
-      expect(requests(b, await importsFor(owner, b)).map(([route]) => route).sort()).toEqual(Object.keys(ROUTES).sort());
+      expect(requests(b, await importsFor(owner, b), owner.userId).map(([route]) => route).sort()).toEqual(Object.keys(ROUTES).sort());
     });
 
     it("lets a member view and edit everything, cells and formulas included, and refuses only runs and pushes", async () => {
@@ -565,7 +661,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
       const b = await book(owner);
       const member = await colleague(owner, "member");
       const before = await footprint(owner.workspaceId, b.id);
-      expect(simplify(await sweep(owner, member, b))).toEqual(expected({ view: "ok", edit: "ok", run: 403 }));
+      expect(simplify(await sweep(owner, member, b))).toEqual(expected({ view: "ok", edit: "ok", run: 403, admin: 403 }));
       const cells = await db.select().from(workbookCells).where(and(eq(workbookCells.workbookId, b.id), inArray(workbookCells.columnId, [b.input])));
       expect(cells.map((c) => c.value)).toContain("new");
       const [formula] = await db.select().from(workbookColumns).where(eq(workbookColumns.id, b.formula));
@@ -578,14 +674,14 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     it("keeps an admin's access to everything", async () => {
       const owner = await user();
       const b = await book(owner);
-      expect(simplify(await sweep(owner, await colleague(owner, "admin"), b))).toEqual(expected({ view: "ok", edit: "ok", run: 501 }));
+      expect(simplify(await sweep(owner, await colleague(owner, "admin"), b))).toEqual(expected({ view: "ok", edit: "ok", run: 501, admin: "ok" }));
     });
 
     it("gives a view-only role reading and nothing else", async () => {
       const owner = await user();
       const b = await book(owner);
       const viewer = await colleague(owner, ["enrichment:read"]);
-      expect(simplify(await sweep(owner, viewer, b))).toEqual(expected({ view: "ok", edit: 403, run: 403 }));
+      expect(simplify(await sweep(owner, viewer, b))).toEqual(expected({ view: "ok", edit: 403, run: 403, admin: 403 }));
     });
 
     it("does not let enrichment.run alone view or edit", async () => {
@@ -594,7 +690,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
       const runner = await colleague(owner, [RUN]);
       const results = simplify(await sweep(owner, runner, b));
       delete results["GET /workbooks-v2/status"]; // only says the feature is on
-      const want = expected({ view: 403, edit: 403, run: 501 });
+      const want = expected({ view: 403, edit: 403, run: 501, admin: 403 });
       delete want["GET /workbooks-v2/status"];
       expect(results).toEqual(want);
     });

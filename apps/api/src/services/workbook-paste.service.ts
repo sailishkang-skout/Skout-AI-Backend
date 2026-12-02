@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { and, asc, eq, gte, inArray, max, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { WorkbookV2Error, getWorkspaceRowLimit, lockLiveWorkbook, type WorkbookActor } from "./workbook-v2.service.js";
@@ -5,6 +6,7 @@ import { inputDataType, looksLike, normalizeInputValue, type InputDataType, type
 import { recordWorkbookActivity } from "./workbook-activity-log.js";
 import { cellRecord, columnsOf, countRows, touchWorkbook } from "./workbook-rows.service.js";
 import { markRowSuppression } from "./workbook-suppression.service.js";
+import { refreshFormulas } from "./workbook-formulas.service.js";
 
 /**
  * A pasted block (WB2-022, PRD ROW-3): rows of text laid over a workbook, starting at one of its rows and one of its
@@ -42,6 +44,8 @@ export interface PasteInput {
 export interface PasteResult {
   /** Rows created. */
   added: number;
+  /** Their ids, in the block's order, so that a paste can be undone (WB2-071). */
+  addedRowIds: number[];
   /** Existing rows the paste wrote to. */
   updated: number;
   cellsWritten: number;
@@ -149,6 +153,7 @@ export async function pasteIntoWorkbook(db: Db, actor: WorkbookActor, workbookId
 
     const result: PasteResult = {
       added: fresh.length,
+      addedRowIds: [],
       updated: 0,
       cellsWritten: 0,
       cellsCleared: 0,
@@ -199,10 +204,12 @@ export async function pasteIntoWorkbook(db: Db, actor: WorkbookActor, workbookId
       const [last] = await tx.select({ position: max(workbookRows.position) }).from(workbookRows).where(eq(workbookRows.workbookId, workbookId));
       const firstPosition = (last?.position ?? -1) + 1;
       const idAt = new Map<number, number>();
+      // One reference for every row this paste adds.
+      const source = { type: "paste", pasteId: randomUUID() };
       for (let i = 0; i < fresh.length; i += ROW_CHUNK) {
         const inserted = await tx
           .insert(workbookRows)
-          .values(fresh.slice(i, i + ROW_CHUNK).map((_, j) => ({ workbookId, position: firstPosition + i + j, source: { type: "paste" } })))
+          .values(fresh.slice(i, i + ROW_CHUNK).map((_, j) => ({ workbookId, position: firstPosition + i + j, source })))
           .returning({ id: workbookRows.id, position: workbookRows.position });
         for (const r of inserted) idAt.set(r.position, r.id);
       }
@@ -215,6 +222,7 @@ export async function pasteIntoWorkbook(db: Db, actor: WorkbookActor, workbookId
         }
         const rowId = idAt.get(firstPosition + made)!;
         made += 1;
+        result.addedRowIds.push(rowId);
         targets.forEach((target, c) => {
           const cell = rowCells[c]!;
           report(under.length + i, target, cell);
@@ -244,6 +252,7 @@ export async function pasteIntoWorkbook(db: Db, actor: WorkbookActor, workbookId
         });
     }
     result.cellsWritten = writes.length;
+    await refreshFormulas(tx, workbookId, [...new Set([...writes.map((w) => w.rowId), ...[...clears.values()].flat()])]);
     // Rows that gained, lost or changed a value may now identify someone else.
     await markRowSuppression(tx, actor.workspaceId, workbookId, [...new Set([...writes.map((w) => w.rowId), ...[...clears.values()].flat()])]);
 

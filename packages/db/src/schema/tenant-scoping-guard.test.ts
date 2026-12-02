@@ -14,6 +14,7 @@ const maybe = url ? describe : describe.skip;
 
 /** Tables without workspace_id / tenant_id as of 2026-10-09, each with why that is acceptable. */
 const UNSCOPED: Record<string, string> = {
+  workbook_exports: "Child of workbooks: every read joins the workbook in the caller's workspace, and is limited to the person who asked.",
   // The tenant roots and platform-wide reference data.
   tenants: "tenant root",
   workspaces: "tenant root",
@@ -63,6 +64,8 @@ const UNSCOPED: Record<string, string> = {
   workbook_rows: "child of workbooks",
   workbook_cells: "child of workbooks (through workbook_rows and workbook_columns)",
   workbook_runs: "child of workbooks",
+  workbook_run_rows: "child of workbook_runs (WB2-050): the rows one run is working through",
+  workbook_cell_changes: "child of workbooks (WB2-055): which cells runs changed, read only after the workbook is checked",
   workbook_imports: "child of workbooks",
   workbook_import_issues: "child of workbook_imports (WB2-020), read only by the server while it writes that import's report",
   workbook_import_items: "child of workbook_imports (WB2-021): the prospects one addition is working through",

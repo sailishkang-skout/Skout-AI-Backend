@@ -1,5 +1,6 @@
 import {
   boolean,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -29,7 +30,10 @@ export const prospectActivations = pgTable(
     activatedAt: timestamp("activated_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [unique().on(table.workspaceId, table.prospectId)]
+  (table) => [
+    unique().on(table.workspaceId, table.prospectId),
+    index("prospect_activations_email_idx").on(table.workspaceId, sql`lower(${table.snapshot} ->> 'email')`),
+  ]
 );
 
 export const lists = pgTable("lists", {

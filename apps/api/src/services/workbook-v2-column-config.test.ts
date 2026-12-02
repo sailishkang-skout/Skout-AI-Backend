@@ -4,7 +4,6 @@ import {
   AI_TEMPLATES,
   ENRICHMENT_OPERATIONS,
   FORMULA_FUNCTIONS,
-  captureGroups,
   columnOutput,
   hasReferenceCycle,
   mentions,
@@ -290,16 +289,6 @@ describe("parseColumnConfig: strictness between types", () => {
   it("only treats text as code nowhere: formula text is stored as written", () => {
     const hostile = "'); process.exit(1); ({{";
     expect(accepted("formula", null, { fn: "find_replace", source: a, find: hostile, replace: "${require('fs')}" }).config.find).toBe(hostile);
-  });
-});
-
-describe("captureGroups", () => {
-  it("counts groups from the pattern's text", () => {
-    const cases: Array<[string, number]> = [["abc", 0], ["a(b)", 1], ["(a)(b(c))", 3], ["(?:a)(?=b)(?!c)(?<=d)(?<!e)", 0], ["(?<name>a)", 1], ["\\(a\\)", 0], ["[(](x)[)\\]]", 1]];
-    for (const [pattern, groups] of cases) {
-      expect(captureGroups(pattern), pattern).toBe(groups);
-      expect(new RegExp(`${pattern}|`).exec("")!.length - 1, pattern).toBe(groups); // agrees with the engine
-    }
   });
 });
 

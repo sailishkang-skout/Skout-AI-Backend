@@ -101,6 +101,22 @@ export const INTEGRATION_PROVIDERS = [
     docsUrl: "https://contactout.com/api",
   },
   {
+    id: "wiza",
+    name: "Wiza",
+    description: "Email finder and phone enrichment",
+    category: "enrichment",
+    palKey: "wizaApiKey",
+    docsUrl: "https://docs.wiza.co",
+  },
+  {
+    id: "cognism",
+    name: "Cognism",
+    description: "Phone enrichment",
+    category: "enrichment",
+    palKey: "cognismApiKey",
+    docsUrl: "https://developers.cognism.com",
+  },
+  {
     id: "unipile",
     name: "Unipile",
     description: "LinkedIn and WhatsApp outreach for sequences and Deliverability",

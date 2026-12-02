@@ -240,9 +240,15 @@ export async function inspectCsv(path: string): Promise<CsvInspection> {
 /**
  * One value in a file a person will open in a spreadsheet: always quoted, and a value a spreadsheet would run as a
  * formula is prefixed so it stays text (PRD EXP-2, SEC-9).
+ *
+ * A formula is `=`, `+`, `-` or `@` (or its full-width form) as the first thing shown: spaces, control and invisible
+ * characters before it are looked past, since some programs drop them. A leading tab, return or line feed is itself
+ * treated as risky.
  */
+const FORMULA_START = /^(?:[\t\r\n]|[\s\p{Cc}\p{Cf}]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])/u;
+
 export function csvCell(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  const safe = FORMULA_START.test(value) ? `'${value}` : value;
   return `"${safe.replace(/"/g, '""')}"`;
 }
 

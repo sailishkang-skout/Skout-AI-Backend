@@ -309,6 +309,8 @@ const envSchema = z
      * HubSpot app lists crm.objects.companies.read and crm.schemas.companies.read as optional scopes.
      */
     HUBSPOT_COMPANY_SCOPES: z.enum(["true", "false"]).optional(),
+    /** Ask HubSpot to let Workbooks push companies (WB2-064). Set only once the app lists the scope. */
+    HUBSPOT_COMPANY_WRITE_SCOPES: z.enum(["true", "false"]).optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
     /**
@@ -555,12 +557,29 @@ const envSchema = z
     PUBLIC_API_MAX_ACTIVE_KEYS: z.coerce.number().int().positive().default(10),
     /** CRED-8: low-balance alert threshold in credits. */
     PUBLIC_API_LOW_BALANCE_THRESHOLD: z.coerce.number().int().nonnegative().default(100),
+    /**
+     * PAPI-094: what one credit earns, in USD millionths, for the search margin on the abuse dashboard.
+     * Default $0.07, the 500-credit pack ($35) from the PRD's pricing handoff.
+     */
+    PUBLIC_API_CREDIT_VALUE_USD_MICROS: z.coerce.number().int().positive().default(70_000),
+    /** PAPI-094: a key only counts as spiking with at least this many requests in 24 hours. */
+    PUBLIC_API_SPIKE_MIN_REQUESTS: z.coerce.number().int().positive().default(100),
     // PAPI-043: secret for the opaque public ids (per_, com_, ...). Customers store these ids, so keep it
     // stable. Unset = derived from API_KEY_PEPPER (then rotating the pepper would also change every id).
     PUBLIC_API_ID_SECRET: z.string().min(32).optional(),
     // PAPI-013: what each data-provider call costs Skout, in USD millionths, keyed "provider:operation",
     // e.g. {"wiza:search":{"perCall":0,"perUnit":20000}}. Unset entries record cost_micros = null.
     PROVIDER_UNIT_COSTS_JSON: z.string().optional(),
+    /** Workbooks V2 runs: calls a minute allowed to each provider credential (WB2-050). */
+    WORKBOOK_PROVIDER_RATE_PER_MINUTE: z.coerce.number().int().min(1).default(300),
+    /** JSON overrides by provider id, e.g. {"hunter":15}. */
+    WORKBOOK_PROVIDER_RATE_LIMITS: z.string().optional(),
+    /** The day Workbooks V2 became generally available, YYYY-MM-DD (UTC). Unset: not yet. Starts the six months after which the old workbooks may be removed (WB2-102). */
+    WORKBOOKS_V2_GA_DATE: z
+      .string()
+      .regex(/^$|^\d{4}-\d{2}-\d{2}$/, "use YYYY-MM-DD")
+      .refine((v) => !v || new Date(`${v}T00:00:00Z`).toISOString().startsWith(v), "not a date")
+      .optional(),
   })
   .superRefine((data, ctx) => {
     // PAPI-002: never run the public API without a real pepper. Base64 of 32 bytes is 44 characters.

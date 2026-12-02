@@ -23,6 +23,10 @@ const { auditLogs, users, workbooks, workbookRuns, workbookColumns } = schema;
 export const workbookRunLedgerReference = (workbookId: string, runId: string, rowId?: number) =>
   `workbook:${workbookId.toLowerCase()}:run:${runId.toLowerCase()}${rowId === undefined ? "" : `:row:${rowId}`}`;
 
+/** The reference of one cell's charge (PRD BILL-4): the run's reference with its row, then the column. */
+export const workbookCellLedgerReference = (workbookId: string, runId: string, rowId: number, columnId: string) =>
+  `${workbookRunLedgerReference(workbookId, runId, rowId)}:column:${columnId.toLowerCase()}`;
+
 /** Net credits the ledger shows each run charged: its entries, less refunds and other corrections of them. */
 export async function chargedCredits(db: Db, workspaceId: string, workbookId: string, runIds: string[]): Promise<Map<string, number>> {
   if (!runIds.length) return new Map();
@@ -116,7 +120,13 @@ function inTransaction<T>(db: Db, run: (tx: Db) => Promise<T>): Promise<T> {
  * A run has been accepted. Call it in the transaction that accepts the run. `rows` is how many rows were selected; the
  * most it can cost is the run's `max_credits`.
  */
-export async function recordRunStarted(db: Db, workspaceId: string, runId: string, input: { rows: number }): Promise<Recorded> {
+export async function recordRunStarted(
+  db: Db,
+  workspaceId: string,
+  runId: string,
+  /** `confirmed`: what the person who started it confirmed, for an action on more than 100 rows. */
+  input: { rows: number; confirmed?: { summary: string; rows: number } }
+): Promise<Recorded> {
   if (!isCount(input.rows)) throw invalid("rows must be a whole number of rows");
   return inTransaction(db, async (tx) => {
     const { run, column, actor } = await lockRun(tx, workspaceId, runId);
@@ -127,7 +137,7 @@ export async function recordRunStarted(db: Db, workspaceId: string, runId: strin
     await recordWorkbookActivity(tx, actor, run.workbookId, {
       action: "workbook.run.started",
       channel: "worker",
-      after: { runId: run.id, columnId: run.columnId, columnName: column.name, scope: run.scope, rows: input.rows, maxCredits: run.maxCredits },
+      after: { runId: run.id, columnId: run.columnId, columnName: column.name, scope: run.scope, rows: input.rows, maxCredits: run.maxCredits, ...(input.confirmed ? { confirmed: input.confirmed } : {}) },
     });
     return { recorded: true };
   });
@@ -209,6 +219,11 @@ export interface ExportReport {
   status: ExportStatus;
   /** Rows exported when completed (required); rows requested when started (optional); ignored otherwise. */
   rows?: number;
+  /** Which rows were asked for, and the columns in the order asked for: ids only, never names or values. */
+  scope?: "all" | "filtered" | "selected";
+  columnIds?: string[];
+  /** A file downloaded again after an attempt that broke off: its new outcome is recorded too. */
+  rerun?: boolean;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -225,6 +240,8 @@ export async function recordExport(db: Db, actor: ActivityActor, workbookId: str
   if (!EXPORT_STATUSES.includes(status)) throw invalid(`status must be one of ${EXPORT_STATUSES.join(", ")}`);
   if (status === "completed" && !isCount(report.rows)) throw invalid("a completed export says how many rows it exported");
   if (status === "started" && report.rows !== undefined && !isCount(report.rows)) throw invalid("rows must be a whole number of rows");
+  if (report.scope !== undefined && !["all", "filtered", "selected"].includes(report.scope)) throw invalid("scope must be all, filtered or selected");
+  if (report.columnIds !== undefined && !report.columnIds.every((id) => UUID.test(id))) throw invalid("columnIds must be column ids");
   const key = exportId.toLowerCase();
   return inTransaction(db, async (tx) => {
     // A deleted workbook is accepted: an export that was under way must still be recorded.
@@ -233,11 +250,22 @@ export async function recordExport(db: Db, actor: ActivityActor, workbookId: str
     // An export has no row of its own to lock.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`workbook-export:${workbook.id}:${key}`}, 0))`);
     const before = await history(tx, actor.workspaceId, workbook.id, "workbook.export", "exportId", key);
-    if (before.some((e) => e.status !== "started" || status === "started")) return { recorded: false };
+    const settled = report.rerun
+      ? before.some((e) => e.status === status || e.status === "completed")
+      : before.some((e) => e.status !== "started" || status === "started");
+    if (settled) return { recorded: false };
     await recordWorkbookActivity(tx, actor, workbook.id, {
       action: "workbook.export",
       channel: actor.requestId ? "api" : "worker",
-      after: { exportId: key, format, destination, status, rows: status === "completed" || status === "started" ? (report.rows ?? null) : null },
+      after: {
+        exportId: key,
+        format,
+        destination,
+        status,
+        rows: status === "completed" || status === "started" ? (report.rows ?? null) : null,
+        ...(report.scope ? { scope: report.scope } : {}),
+        ...(report.columnIds ? { columnIds: report.columnIds.map((id) => id.toLowerCase()) } : {}),
+      },
     });
     return { recorded: true };
   });
@@ -297,7 +325,7 @@ function detailsOf(action: WorkbookAction, before: Stored, after: Stored, charge
     case "workbook.run.finished":
       return { ...pick(after, [...RUN, "status", "rows", "maxCredits"]), actualCredits: charged.get(String(after.runId)) ?? 0 };
     case "workbook.export":
-      return pick(after, ["exportId", "format", "destination", "status", "rows"]);
+      return pick(after, ["exportId", "format", "destination", "status", "rows", "scope", "columnIds"]);
     case "workbook.crm_push":
       return pick(after, [...RUN, "provider", "status", "attempted", "succeeded", "failed", "skipped"]);
   }

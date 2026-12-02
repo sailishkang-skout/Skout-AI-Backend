@@ -1,6 +1,6 @@
 import { lte, and, desc, eq, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
-import { COPS_CONFIG_DEFAULTS, COPS_CONFIG_KEY, COPS_CONFIG_SCHEMAS, type CopsConfigKind } from "@skout/shared";
+import { COPS_CONFIG_DEFAULTS, COPS_CONFIG_KEY, COPS_CONFIG_SCHEMAS, type CopsConfigKind, managedOrderProblem } from "@skout/shared";
 import { writeCopsAudit } from "./cops-platform.service.js";
 
 /**
@@ -58,6 +58,10 @@ function validate(kind: CopsConfigKind, key: string, value: unknown): Record<str
     throw new AdminConfigError("VALIDATION_FAILED", parsed.error.issues[0]?.message ?? "Invalid value", {
       fields: parsed.error.issues.map((i) => ({ path: ["value", ...i.path].join("."), code: i.code, message: i.message })),
     });
+  }
+  if (kind === "workbook_waterfall") {
+    const problem = managedOrderProblem(key, (parsed.data as { providers: string[] }).providers);
+    if (problem) throw new AdminConfigError("VALIDATION_FAILED", problem, { fields: [{ path: "value.providers", message: problem }] });
   }
   return parsed.data as Record<string, unknown>;
 }
@@ -154,7 +158,8 @@ async function insertVersion(
       entityType: "cops_config",
       entityId: row!.id,
       action: opts.restoredFrom ? "admin_config.rolled_back" : "admin_config.saved",
-      before: latest ? { version: latest.version, value: latest.value } : null,
+      // A first change of the managed provider order still says what the order was (WB2-042).
+      before: latest ? { version: latest.version, value: latest.value } : kind === "workbook_waterfall" ? { version: 0, value: COPS_CONFIG_DEFAULTS[kind]![key] } : null,
       after: { kind, key, version: row!.version, value },
       reason: opts.reason,
       correlationId: ctx.requestId,

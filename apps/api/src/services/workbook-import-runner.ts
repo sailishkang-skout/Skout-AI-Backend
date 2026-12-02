@@ -18,6 +18,7 @@ import type { ProspectDirectory } from "./prospect-directory.js";
 import { removeStaleTempFiles, reportKey, saveStream, withTempFile, type ImportStorage } from "./workbook-import-storage.js";
 import { recordWorkbookActivity } from "./workbook-activity-log.js";
 import { markRowSuppression } from "./workbook-suppression.service.js";
+import { refreshFormulas } from "./workbook-formulas.service.js";
 
 /**
  * Does a confirmed CSV import (WB2-020).
@@ -83,7 +84,7 @@ interface Run {
   workspaceId: string;
   workbookId: string;
   plan: ImportPlan;
-  /** Stored on every imported row (PRD ROW-9). */
+  /** Stored on every imported row (PRD ROW-9); a sheet row adds its own identity. */
   source: string;
   keys: KeyIndex | null;
   /** For a Google Sheets tab: where its identities are kept, and the connection that must stay. */
@@ -128,7 +129,8 @@ async function importChunk(db: Db, run: Run, chunk: Pending[]): Promise<void> {
     const [rows] = await tx.select({ n: count() }).from(workbookRows).where(eq(workbookRows.workbookId, run.workbookId));
     const existing = rows?.n ?? 0;
 
-    const accepted: Array<Extract<ClassifiedRow, { kind: "ready" }>> = [];
+    /** `origin` is what only this row's source says. */
+    const accepted: Array<Extract<ClassifiedRow, { kind: "ready" }> & { origin: Record<string, unknown> }> = [];
     const issues: Issue[] = [];
     const keys = new Set<string>();
     const identities = chunk.flatMap((row) => (row.identity?.key ? [row.identity.key] : []));
@@ -157,7 +159,8 @@ async function importChunk(db: Db, run: Run, chunk: Pending[]): Promise<void> {
       else if (outcome.key !== null && (keys.has(outcome.key) || run.keys!.has(outcome.key))) report("duplicate", duplicateReason((run.plan.dedupe as { key: MatchKey }).key));
       else if (existing + accepted.length >= limit) report("over_limit", `The workbook reached its limit of ${limit.toLocaleString("en-US")} rows`);
       else {
-        accepted.push(outcome);
+        // A sheet row also keeps how it is recognised again, and where it was in the sheet when it was read.
+        accepted.push({ ...outcome, origin: row.identity ? { rowKey: row.identity.key, sheetRow: row.line } : {} });
         if (row.identity?.key) remembered.push(row.identity.key);
         if (outcome.key !== null) keys.add(outcome.key);
       }
@@ -168,7 +171,8 @@ async function importChunk(db: Db, run: Run, chunk: Pending[]): Promise<void> {
       const first = (last?.position ?? -1) + 1;
       const inserted = (await tx.execute(sql`
         INSERT INTO workbook_rows (workbook_id, position, source)
-        SELECT ${run.workbookId}::uuid, p, ${run.source}::text::jsonb FROM generate_series(${first}::int, ${first + accepted.length - 1}::int) AS p
+        SELECT ${run.workbookId}::uuid, x.p, ${run.source}::text::jsonb || x.origin
+        FROM jsonb_to_recordset(${JSON.stringify(accepted.map((row, i) => ({ p: first + i, origin: row.origin })))}::text::jsonb) AS x (p int, origin jsonb)
         RETURNING id, position`)) as unknown as Array<{ id: string | number; position: number }>;
       // Matched by position, which is unique within this chunk; the order of RETURNING is not relied on.
       const idAt = new Map(inserted.map((r) => [Number(r.position), Number(r.id)]));
@@ -179,6 +183,7 @@ async function importChunk(db: Db, run: Run, chunk: Pending[]): Promise<void> {
           SELECT ${run.workbookId}::uuid, x.r, x.c, x.v, 'found'
           FROM jsonb_to_recordset(${JSON.stringify(cells.slice(i, i + CHUNK_CELLS))}::text::jsonb) AS x (r bigint, c uuid, v jsonb)`);
       }
+      await refreshFormulas(tx, run.workbookId, [...idAt.values()]);
       await markRowSuppression(tx, run.workspaceId, run.workbookId, [...idAt.values()]);
       await tx.update(workbooks).set({ rowCount: existing + accepted.length, updatedAt: sql`now()` }).where(eq(workbooks.id, run.workbookId));
     }

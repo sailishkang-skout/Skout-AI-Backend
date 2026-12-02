@@ -1,4 +1,16 @@
-import { boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
+import {
+  boolean,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+  type AnyPgColumn,
+} from "drizzle-orm/pg-core";
 import { users } from "./users.js";
 import { workspaces } from "./workspaces.js";
 
@@ -23,7 +35,9 @@ export const apiKeys = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     /** Recorded for audit; the key stops working when this member leaves the workspace (KEY-11). */
-    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdBy: uuid("created_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
     name: text("name").notNull(),
     /** 'live' or 'test'. Test keys never touch the wallet (CRED-10). */
     type: text("type").notNull(),
@@ -38,21 +52,34 @@ export const apiKeys = pgTable(
     monthlyCreditCap: integer("monthly_credit_cap"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     /** Which expiry reminders were sent, e.g. { "d14": "<iso>", "d3": "<iso>", "expired": "<iso>" } (KEY-8). */
-    expiryRemindersSent: jsonb("expiry_reminders_sent").$type<Record<string, string>>().notNull().default({}),
+    expiryRemindersSent: jsonb("expiry_reminders_sent")
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     lastUsedIp: text("last_used_ip"),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     revokeReason: text("revoke_reason"),
     /** The key that replaced this one on rotation (KEY-7). */
-    replacedBy: uuid("replaced_by").references((): AnyPgColumn => apiKeys.id, { onDelete: "set null" }),
+    replacedBy: uuid("replaced_by").references((): AnyPgColumn => apiKeys.id, {
+      onDelete: "set null",
+    }),
     /** After rotation the old key keeps working until this time, then it is revoked. */
     graceUntil: timestamp("grace_until", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Set when Skout ops suspend the key (PAPI-092, OPS-3); reversible, unlike revocation. */
+    suspendedAt: timestamp("suspended_at", { withTimezone: true }),
+    suspendedReason: text("suspended_reason"),
+    suspendedBy: uuid("suspended_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
   },
   (t) => [
     uniqueIndex("api_keys_prefix_uq").on(t.prefix),
     index("api_keys_workspace_revoked_idx").on(t.workspaceId, t.revokedAt),
-  ]
+  ],
 );
 
 export type ApiKey = typeof apiKeys.$inferSelect;
@@ -72,8 +99,12 @@ export const apiRequestLog = pgTable(
     id: uuid("id").notNull().defaultRandom(),
     /** X-Request-Id. */
     requestId: text("request_id").notNull(),
-    workspaceId: uuid("workspace_id").references(() => workspaces.id, { onDelete: "cascade" }),
-    apiKeyId: uuid("api_key_id").references(() => apiKeys.id, { onDelete: "set null" }),
+    workspaceId: uuid("workspace_id").references(() => workspaces.id, {
+      onDelete: "cascade",
+    }),
+    apiKeyId: uuid("api_key_id").references(() => apiKeys.id, {
+      onDelete: "set null",
+    }),
     method: text("method").notNull(),
     /** Route pattern, e.g. /people/search (never the raw URL with ids or query). */
     endpoint: text("endpoint").notNull(),
@@ -85,15 +116,22 @@ export const apiRequestLog = pgTable(
     priceApplied: jsonb("price_applied").$type<Record<string, number>>(),
     latencyMs: integer("latency_ms"),
     ip: text("ip"),
+    /** ISO 3166-1 alpha-2 country of the caller, from the website edge (PAPI-094); null when unknown. */
+    country: text("country"),
     userAgent: text("user_agent"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
   },
   (t) => [
     primaryKey({ columns: [t.id, t.createdAt] }),
-    index("api_request_log_workspace_created_idx").on(t.workspaceId, t.createdAt),
+    index("api_request_log_workspace_created_idx").on(
+      t.workspaceId,
+      t.createdAt,
+    ),
     index("api_request_log_key_created_idx").on(t.apiKeyId, t.createdAt),
     index("api_request_log_request_idx").on(t.requestId),
-  ]
+  ],
 );
 
 /** Stored responses for `Idempotency-Key` replays (PAPI-012, CONV-2). Purged after 24 hours. */
@@ -108,9 +146,14 @@ export const apiIdempotency = pgTable(
     requestHash: text("request_hash").notNull(),
     response: jsonb("response"),
     statusCode: integer("status_code"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
   },
-  (t) => [primaryKey({ columns: [t.workspaceId, t.key] }), index("api_idempotency_created_idx").on(t.createdAt)]
+  (t) => [
+    primaryKey({ columns: [t.workspaceId, t.key] }),
+    index("api_idempotency_created_idx").on(t.createdAt),
+  ],
 );
 
 /**
@@ -125,7 +168,9 @@ export const apiJobs = pgTable(
     workspaceId: uuid("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
-    apiKeyId: uuid("api_key_id").references(() => apiKeys.id, { onDelete: "set null" }),
+    apiKeyId: uuid("api_key_id").references(() => apiKeys.id, {
+      onDelete: "set null",
+    }),
     requestId: text("request_id").notNull(),
     /** Operation, e.g. emails.verify. */
     operation: text("operation").notNull(),
@@ -143,7 +188,9 @@ export const apiJobs = pgTable(
     /** Per-item results, inline (PAPI-058); kept until results_expire_at. */
     results: jsonb("results"),
     errorCode: text("error_code"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     resultsExpireAt: timestamp("results_expire_at", { withTimezone: true }),
@@ -151,7 +198,7 @@ export const apiJobs = pgTable(
   (t) => [
     index("api_jobs_workspace_created_idx").on(t.workspaceId, t.createdAt),
     index("api_jobs_results_expire_idx").on(t.resultsExpireAt),
-  ]
+  ],
 );
 
 /** Who accepted which API terms version, when and from where (PAPI-012, ADD-2). Never edited. */
@@ -162,12 +209,72 @@ export const apiTermsAcceptances = pgTable(
     workspaceId: uuid("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
-    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    userId: uuid("user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
     termsVersion: text("terms_version").notNull(),
-    acceptedAt: timestamp("accepted_at", { withTimezone: true }).notNull().defaultNow(),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
     ip: text("ip"),
   },
-  (t) => [index("api_terms_acceptances_workspace_idx").on(t.workspaceId, t.acceptedAt)]
+  (t) => [
+    index("api_terms_acceptances_workspace_idx").on(
+      t.workspaceId,
+      t.acceptedAt,
+    ),
+  ],
+);
+
+export const API_ADDON_REQUEST_STATUSES = [
+  "pending_workspace_admin",
+  "pending_ops",
+  "approved",
+  "rejected",
+  "cancelled",
+] as const;
+export type ApiAddonRequestStatus = (typeof API_ADDON_REQUEST_STATUSES)[number];
+
+/**
+ * Asking for the API add-on (migration 0195). Any member asks; a workspace Admin approves and accepts
+ * the terms (`pending_workspace_admin` → `pending_ops`); Skout ops approve, which enables the add-on.
+ * At most one open (`pending_*`) request per workspace, enforced by a partial unique index.
+ */
+export const apiAddonRequests = pgTable(
+  "api_addon_requests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    status: text("status").$type<ApiAddonRequestStatus>().notNull(),
+    requestedBy: uuid("requested_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    requestedAt: timestamp("requested_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    requestNote: text("request_note"),
+    adminDecidedBy: uuid("admin_decided_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    adminDecidedAt: timestamp("admin_decided_at", { withTimezone: true }),
+    /** The API terms version the workspace Admin accepted when approving. */
+    termsVersion: text("terms_version"),
+    opsDecidedBy: uuid("ops_decided_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    opsDecidedAt: timestamp("ops_decided_at", { withTimezone: true }),
+    /** Why it was rejected (by the workspace Admin or ops), or an ops note on approval. */
+    decisionNote: text("decision_note"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    index("api_addon_requests_status_idx").on(t.status, t.requestedAt),
+    index("api_addon_requests_workspace_idx").on(t.workspaceId, t.requestedAt),
+  ],
 );
 
 /**
@@ -180,7 +287,9 @@ export const workspaceApiSettings = pgTable("workspace_api_settings", {
     .references(() => workspaces.id, { onDelete: "cascade" }),
   addonEnabled: boolean("addon_enabled").notNull().default(false),
   addonEnabledAt: timestamp("addon_enabled_at", { withTimezone: true }),
-  addonEnabledBy: uuid("addon_enabled_by").references(() => users.id, { onDelete: "set null" }),
+  addonEnabledBy: uuid("addon_enabled_by").references(() => users.id, {
+    onDelete: "set null",
+  }),
   /** Set when CustomerOps disables the add-on (ADD-5). */
   addonDisabledReason: text("addon_disabled_reason"),
   /** Lets a trial / early-access workspace create live keys (ADD-4). */
@@ -192,9 +301,15 @@ export const workspaceApiSettings = pgTable("workspace_api_settings", {
   maxActiveKeys: integer("max_active_keys"),
   lowBalanceThreshold: integer("low_balance_threshold"),
   /** When the last low-balance alert went out; at most one per 24 hours (PAPI-036, CRED-8). */
-  lowBalanceAlertedAt: timestamp("low_balance_alerted_at", { withTimezone: true }),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
+  lowBalanceAlertedAt: timestamp("low_balance_alerted_at", {
+    withTimezone: true,
+  }),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  updatedBy: uuid("updated_by").references(() => users.id, {
+    onDelete: "set null",
+  }),
 });
 
 /**
@@ -207,8 +322,12 @@ export const providerCostEvents = pgTable(
   "provider_cost_events",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    workspaceId: uuid("workspace_id").references(() => workspaces.id, { onDelete: "cascade" }),
-    apiKeyId: uuid("api_key_id").references(() => apiKeys.id, { onDelete: "set null" }),
+    workspaceId: uuid("workspace_id").references(() => workspaces.id, {
+      onDelete: "cascade",
+    }),
+    apiKeyId: uuid("api_key_id").references(() => apiKeys.id, {
+      onDelete: "set null",
+    }),
     /** Public API request id when the call was made for an API request. */
     requestId: text("request_id"),
     /** What triggered the call: enrichment | search. */
@@ -224,13 +343,22 @@ export const providerCostEvents = pgTable(
     costMicros: integer("cost_micros"),
     latencyMs: integer("latency_ms"),
     errorMessage: text("error_message"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
   },
   (t) => [
     index("provider_cost_events_created_idx").on(t.createdAt),
-    index("provider_cost_events_workspace_created_idx").on(t.workspaceId, t.createdAt),
-    index("provider_cost_events_provider_created_idx").on(t.provider, t.operation, t.createdAt),
-  ]
+    index("provider_cost_events_workspace_created_idx").on(
+      t.workspaceId,
+      t.createdAt,
+    ),
+    index("provider_cost_events_provider_created_idx").on(
+      t.provider,
+      t.operation,
+      t.createdAt,
+    ),
+  ],
 );
 
 /**
@@ -250,11 +378,13 @@ export const apiDatumCache = pgTable(
     /** email | phone | person | company | company_jobs | search_page */
     datumType: text("datum_type").notNull(),
     value: jsonb("value").notNull(),
-    deliveredAt: timestamp("delivered_at", { withTimezone: true }).notNull().defaultNow(),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
   },
   (t) => [
     primaryKey({ columns: [t.workspaceId, t.subjectKey, t.datumType] }),
     index("api_datum_cache_subject_idx").on(t.subjectKey),
     index("api_datum_cache_delivered_idx").on(t.deliveredAt),
-  ]
+  ],
 );

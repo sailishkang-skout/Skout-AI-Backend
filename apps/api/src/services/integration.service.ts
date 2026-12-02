@@ -5,11 +5,14 @@ import { schema, scopedTo } from "@skout/db";
 import { createLogger } from "@skout/observability";
 import type { Env } from "../config/env.js";
 import { HttpError } from "../utils/http.js";
-import { decryptSecretWithFallback, encryptSecret, maskApiKey } from "@skout/shared";
+import { UNTESTABLE_DATA_PROVIDERS, decryptSecretWithFallback, encryptSecret, maskApiKey } from "@skout/shared";
+import { recordPrivilegedAction } from "@skout/auth";
+import { probeProviderKey } from "./provider-key-probe.js";
 import { getIntegrationEncryptionSecret } from "../utils/encryption-secrets.js";
 import {
   DEFAULT_UNIPILE_DSN,
   INTEGRATION_PROVIDERS,
+  getIntegrationMeta,
   isIntegrationProviderId,
   palConfigFromIntegrations,
   type IntegrationProviderId,
@@ -36,6 +39,8 @@ export interface IntegrationDto {
   docsUrl: string;
   category: "enrichment" | "messaging" | "gtm_import";
   connected: boolean;
+  /** False when a key of this provider can't be tested: it is saved as `unverified`. */
+  testable: boolean;
   keyHint: string | null;
   status: string | null;
   lastValidatedAt: string | null;
@@ -92,6 +97,7 @@ export class IntegrationService {
         docsUrl: meta.docsUrl,
         category: meta.category,
         connected: Boolean(row),
+        testable: !UNTESTABLE_DATA_PROVIDERS.includes(meta.id),
         keyHint: row?.keyHint ?? null,
         status: row?.status ?? null,
         lastValidatedAt: row?.lastValidatedAt?.toISOString() ?? null,
@@ -112,7 +118,9 @@ export class IntegrationService {
     workspaceId: string,
     provider: string,
     apiKey: string,
-    extras?: { dsn?: string }
+    extras?: { dsn?: string },
+    /** Who is saving it, for the audit trail. */
+    actorId?: string | null
   ): Promise<IntegrationDto> {
     if (!isIntegrationProviderId(provider)) {
       throw new HttpError("invalid_provider", 400);
@@ -127,7 +135,9 @@ export class IntegrationService {
         ? normalizeUnipileDsn(extras?.dsn?.trim() || this.config.UNIPILE_DSN || DEFAULT_UNIPILE_DSN)
         : undefined;
 
-    await this.validateProviderKey(provider, trimmed, dsn);
+    // A key nothing can test is saved as such, and never shown as checked.
+    const testable = !UNTESTABLE_DATA_PROVIDERS.includes(provider);
+    if (testable) await this.validateProviderKey(provider, trimmed, dsn);
 
     if (!this.db) {
       throw new HttpError("database_unavailable", 503);
@@ -139,15 +149,17 @@ export class IntegrationService {
     const hint = maskApiKey(trimmed);
     const now = new Date();
 
-    await this.db
+    const status = testable ? "active" : "unverified";
+    const lastValidatedAt = testable ? now : null;
+    const [row] = await this.db
       .insert(workspaceIntegrations)
       .values({
         workspaceId,
         provider,
         encryptedApiKey: encrypted,
         keyHint: hint,
-        status: "active",
-        lastValidatedAt: now,
+        status,
+        lastValidatedAt,
         updatedAt: now,
       })
       .onConflictDoUpdate({
@@ -155,11 +167,13 @@ export class IntegrationService {
         set: {
           encryptedApiKey: encrypted,
           keyHint: hint,
-          status: "active",
-          lastValidatedAt: now,
+          status,
+          lastValidatedAt,
           updatedAt: now,
         },
-      });
+      })
+      .returning({ id: workspaceIntegrations.id });
+    await this.audit(workspaceId, actorId, "integration.saved", row!.id, provider, { status });
 
     const listed = await this.list(workspaceId);
     const dto = listed.data.find((d) => d.provider === provider);
@@ -168,16 +182,30 @@ export class IntegrationService {
     return dto;
   }
 
-  async remove(workspaceId: string, provider: string): Promise<void> {
+  /** Who connected or removed which provider. Never anything about the key. */
+  private async audit(workspaceId: string, actorId: string | null | undefined, action: string, integrationId: string, provider: string, after: Record<string, unknown>): Promise<void> {
+    await recordPrivilegedAction(this.db!, {
+      workspaceId,
+      actorId: actorId && /^[0-9a-f-]{36}$/i.test(actorId) ? actorId : undefined,
+      action,
+      entityType: "workspace_integration",
+      entityId: integrationId,
+      afterState: { provider, ...after },
+    });
+  }
+
+  async remove(workspaceId: string, provider: string, actorId?: string | null): Promise<void> {
     if (!isIntegrationProviderId(provider)) {
       throw new HttpError("invalid_provider", 400);
     }
     if (!this.db) throw new HttpError("database_unavailable", 503);
-    await this.db
+    const [removed] = await this.db
       .delete(workspaceIntegrations)
       .where(
         scopedTo(workspaceIntegrations, workspaceId, eq(workspaceIntegrations.provider, provider))
-      );
+      )
+      .returning({ id: workspaceIntegrations.id });
+    if (removed) await this.audit(workspaceId, actorId, "integration.removed", removed.id, provider, {});
     log.info("integration removed", { workspaceId, provider });
   }
 
@@ -189,6 +217,10 @@ export class IntegrationService {
   ): Promise<{ ok: true }> {
     if (!isIntegrationProviderId(provider)) {
       throw new HttpError("invalid_provider", 400);
+    }
+
+    if (UNTESTABLE_DATA_PROVIDERS.includes(provider)) {
+      throw new HttpError("key_test_unavailable", 422, { provider, message: `${getIntegrationMeta(provider).name} keys can't be tested from Skout. A wrong key shows up as failed lookups.` });
     }
 
     let key = apiKey?.trim();
@@ -206,13 +238,24 @@ export class IntegrationService {
       }
     }
 
-    await this.validateProviderKey(
-      provider,
-      key,
-      provider === "unipile"
-        ? normalizeUnipileDsn(dsn || this.config.UNIPILE_DSN || DEFAULT_UNIPILE_DSN)
-        : undefined
-    );
+    try {
+      await this.validateProviderKey(
+        provider,
+        key,
+        provider === "unipile"
+          ? normalizeUnipileDsn(dsn || this.config.UNIPILE_DSN || DEFAULT_UNIPILE_DSN)
+          : undefined
+      );
+    } catch (error) {
+      // A stored key the provider now rejects is marked, so workbooks stop using it. An outage marks nothing.
+      if (this.db && !apiKey && error instanceof HttpError && error.message === "invalid_api_key") {
+        await this.db
+          .update(workspaceIntegrations)
+          .set({ status: "error", updatedAt: new Date() })
+          .where(scopedTo(workspaceIntegrations, workspaceId, eq(workspaceIntegrations.provider, provider)));
+      }
+      throw error;
+    }
 
     if (this.db && !apiKey) {
       await this.db
@@ -328,120 +371,35 @@ export class IntegrationService {
     return this.decryptStored(row.encryptedApiKey);
   }
 
+  /** Passes, or says why not in words the person can act on. Nothing from the provider's answer is passed on. */
   private async validateProviderKey(
     provider: IntegrationProviderId,
     apiKey: string,
     dsn?: string
   ): Promise<void> {
-    const timeoutMs = this.config.ENRICHMENT_REQUEST_TIMEOUT_MS;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
+    const { name, docsUrl } = getIntegrationMeta(provider);
+    const signal = AbortSignal.timeout(this.config.ENRICHMENT_REQUEST_TIMEOUT_MS);
+    let verdict;
     try {
-      const ok = await this.pingProvider(provider, apiKey, controller.signal, dsn);
-      if (!ok) throw new HttpError("invalid_api_key", 400, { provider });
-    } catch (err) {
-      if (err instanceof HttpError) throw err;
-      if (err instanceof Error && err.name === "AbortError") {
-        throw new HttpError("provider_timeout", 504, { provider });
-      }
-      throw new HttpError("provider_validation_failed", 400, {
+      verdict = await probeProviderKey(
         provider,
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      clearTimeout(timer);
+        apiKey,
+        signal,
+        provider === "unipile" ? normalizeUnipileDsn(dsn || this.config.UNIPILE_DSN || DEFAULT_UNIPILE_DSN) : undefined
+      );
+    } catch (err) {
+      if (signal.aborted) {
+        throw new HttpError("provider_timeout", 504, { provider, message: `${name} didn't answer in time. Try again shortly.` });
+      }
+      // The error itself is not logged or returned: a request URL in it may hold the key.
+      log.warn("integration key test failed to reach the provider", { provider, error: err instanceof Error ? err.name : "unknown" });
+      throw new HttpError("provider_validation_failed", 502, { provider, message: `${name} couldn't be reached to check the key. Try again shortly.` });
     }
-  }
-
-  private async pingProvider(
-    provider: IntegrationProviderId,
-    apiKey: string,
-    signal: AbortSignal,
-    dsn?: string
-  ): Promise<boolean> {
-    const qs = new URLSearchParams({ api_key: apiKey });
-
-    switch (provider) {
-      case "hunter": {
-        const res = await fetch(`https://api.hunter.io/v2/account?${qs}`, { signal });
-        if (res.status === 401) return false;
-        return res.ok;
-      }
-      case "zerobounce": {
-        const res = await fetch(`https://api.zerobounce.net/v2/getcredits?${qs}`, { signal });
-        if (res.status === 401) return false;
-        return res.ok;
-      }
-      case "millionverifier": {
-        const res = await fetch(
-          `https://api.millionverifier.com/api/v3/credits?api=${encodeURIComponent(apiKey)}`,
-          { signal }
-        );
-        if (res.status === 401) return false;
-        return res.ok;
-      }
-      case "neverbounce": {
-        const res = await fetch("https://api.neverbounce.com/v4/account/info", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ key: apiKey }),
-          signal,
-        });
-        if (res.status === 401) return false;
-        return res.ok;
-      }
-      case "pdl": {
-        const res = await fetch(
-          "https://api.peopledatalabs.com/v5/company/enrich?website=peopledatalabs.com",
-          {
-            headers: { "X-Api-Key": apiKey },
-            signal,
-          }
-        );
-        if (res.status === 401 || res.status === 403) return false;
-        return res.ok || res.status === 404;
-      }
-      case "datagma": {
-        const res = await fetch(
-          `https://gateway.datagma.net/api/ingress/v2/full?apiId=${encodeURIComponent(apiKey)}&data=ping`,
-          { signal }
-        );
-        if (res.status === 401 || res.status === 403) return false;
-        return res.status < 500;
-      }
-      case "contactout": {
-        const res = await fetch("https://api.contactout.com/v1/stats", {
-          headers: { token: apiKey, Accept: "application/json" },
-          signal,
-        });
-        if (res.status === 401 || res.status === 403) return false;
-        return res.ok;
-      }
-      case "unipile": {
-        const base = normalizeUnipileDsn(dsn || this.config.UNIPILE_DSN || DEFAULT_UNIPILE_DSN);
-        const res = await fetch(`${base}/api/v1/accounts`, {
-          headers: { "X-API-KEY": apiKey, accept: "application/json" },
-          signal,
-        });
-        if (res.status === 401 || res.status === 403) return false;
-        return res.ok;
-      }
-      case "apollo": {
-        // Apollo's v1 API takes the key in the JSON body, not a header.
-        const res = await fetch("https://api.apollo.io/v1/auth/health", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ api_key: apiKey }),
-          signal,
-        });
-        if (res.status === 401 || res.status === 403) return false;
-        if (!res.ok) return false;
-        const json = (await res.json().catch(() => ({}))) as { is_logged_in?: boolean };
-        return json.is_logged_in !== false;
-      }
-      default:
-        return apiKey.length >= 8;
+    if (verdict === "invalid") {
+      throw new HttpError("invalid_api_key", 400, { provider, message: `${name} rejected this key. Check it, and that it has API access: ${docsUrl}` });
+    }
+    if (verdict === "unavailable") {
+      throw new HttpError("provider_validation_failed", 502, { provider, message: `${name} couldn't check the key just now. Try again shortly.` });
     }
   }
 }

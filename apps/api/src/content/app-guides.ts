@@ -110,7 +110,7 @@ Keep volumes gradual and suppress unsubscribes/bounces.`,
     title: "Integrations",
     href: "/settings/integrations",
     keywords: ["integration", "hunter", "apollo", "byok", "api key", "provider", "unipile", "linkedin", "whatsapp"],
-    body: `Add Unipile (LinkedIn/WhatsApp) and enrichment provider API keys under Settings → Integrations (BYOK).
+    body: `Add Unipile (LinkedIn/WhatsApp) under Settings → Integrations, and your enrichment provider API keys under Settings → Data providers (BYOK; owners and admins).
 Workspace keys are preferred before platform defaults.
 After saving Unipile, connect accounts under Deliverability → LinkedIn / WhatsApp.
 Email-intel (when configured) powers Verify + send eligibility.

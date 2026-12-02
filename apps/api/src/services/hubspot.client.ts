@@ -13,6 +13,8 @@ export interface HubSpotTokens {
 
 /** Reading companies (WB2-023). Asked for as optional, so a portal that cannot grant them still connects. */
 export const HUBSPOT_COMPANY_SCOPES = "crm.objects.companies.read crm.schemas.companies.read";
+/** Needed to push companies (WB2-064). */
+export const HUBSPOT_COMPANY_WRITE_SCOPE = "crm.objects.companies.write";
 
 export function buildHubSpotAuthorizeUrl(params: {
   clientId: string;
@@ -20,6 +22,8 @@ export function buildHubSpotAuthorizeUrl(params: {
   state: string;
   /** Only once the HubSpot app itself lists these scopes: HubSpot refuses to connect an app asking for others. */
   companyScopes?: boolean;
+  /** Asks to write companies too. The app must list the scope first, as above. */
+  companyWriteScope?: boolean;
 }): string {
   const url = new URL(HUBSPOT_AUTH_URL);
   url.searchParams.set("client_id", params.clientId);
@@ -29,7 +33,8 @@ export function buildHubSpotAuthorizeUrl(params: {
     // crm.schemas.*.read: the COPS-09 mapping check and schema-drift check read the property lists.
     "oauth crm.objects.contacts.read crm.objects.contacts.write crm.objects.deals.read crm.objects.deals.write crm.lists.read crm.schemas.contacts.read crm.schemas.deals.read"
   );
-  if (params.companyScopes) url.searchParams.set("optional_scope", HUBSPOT_COMPANY_SCOPES);
+  const optional = [...(params.companyScopes ? [HUBSPOT_COMPANY_SCOPES] : []), ...(params.companyWriteScope ? [HUBSPOT_COMPANY_WRITE_SCOPE] : [])];
+  if (optional.length) url.searchParams.set("optional_scope", optional.join(" "));
   url.searchParams.set("state", params.state);
   return url.toString();
 }
@@ -433,8 +438,11 @@ export class HubSpotApiError extends Error {
     super(message);
     this.name = "HubSpotApiError";
     this.missingScope = body.includes("MISSING_SCOPES");
+    // A contact refused as a duplicate names the one that exists.
+    this.existingId = status === 409 ? /Existing ID:\s*(\d+)/.exec(body)?.[1] : undefined;
   }
   readonly missingScope: boolean;
+  readonly existingId: string | undefined;
 }
 
 async function hubspotFetch<T>(
@@ -724,6 +732,45 @@ export async function updateHubSpotDeal(
     method: "PATCH",
     body: JSON.stringify({ properties }),
   });
+}
+
+export type HubSpotPushObject = "contacts" | "companies";
+
+export interface HubSpotPushProperty {
+  name: string;
+  label: string;
+  type: string;
+  readOnly: boolean;
+}
+
+/** The fields of the portal's contacts or companies, for checking a workbook's field mapping (WB2-064). */
+export async function fetchHubSpotPushProperties(accessToken: string, objectType: HubSpotPushObject): Promise<HubSpotPushProperty[]> {
+  const data = await hubspotFetch<{ results?: Array<{ name?: string; label?: string; type?: string; calculated?: boolean; modificationMetadata?: { readOnlyValue?: boolean } }> }>(
+    accessToken,
+    `/crm/v3/properties/${objectType}`
+  );
+  return (data.results ?? [])
+    .filter((p) => typeof p.name === "string")
+    .map((p) => ({ name: p.name!, label: p.label ?? p.name!, type: p.type ?? "string", readOnly: Boolean(p.calculated || p.modificationMetadata?.readOnlyValue) }));
+}
+
+/** The ids of at most two records whose `property` is exactly `value`: enough to tell none, one and several apart. */
+export async function findHubSpotIds(accessToken: string, objectType: HubSpotPushObject, property: string, value: string): Promise<string[]> {
+  const data = await hubspotFetch<{ results?: Array<{ id?: string }> }>(accessToken, `/crm/v3/objects/${objectType}/search`, {
+    method: "POST",
+    body: JSON.stringify({ filterGroups: [{ filters: [{ propertyName: property, operator: "EQ", value }] }], limit: 2 }),
+  });
+  return (data.results ?? []).map((r) => r.id).filter((id): id is string => typeof id === "string");
+}
+
+export async function createHubSpotRecord(accessToken: string, objectType: HubSpotPushObject, properties: Record<string, string>): Promise<string> {
+  const data = await hubspotFetch<{ id?: string }>(accessToken, `/crm/v3/objects/${objectType}`, { method: "POST", body: JSON.stringify({ properties }) });
+  if (!data.id) throw new Error("HubSpot created a record without an id");
+  return data.id;
+}
+
+export async function updateHubSpotRecord(accessToken: string, objectType: HubSpotPushObject, id: string, properties: Record<string, string>): Promise<void> {
+  await hubspotFetch(accessToken, `/crm/v3/objects/${objectType}/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ properties }) });
 }
 
 /** COPS-09 — one record's current values, used to show both sides of an outbound conflict. */
