@@ -1,0 +1,185 @@
+{
+ "environment": {
+  "postgres": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+  "shared_buffers": "512MB",
+  "work_mem": "4MB",
+  "rows": 100000,
+  "cells": 2000000,
+  "columns": 23,
+  "node": "v24.12.0",
+  "cpus": 8,
+  "users": 5,
+  "seconds": 180,
+  "providerLatencyMs": 100,
+  "providerPerMinute": 3000
+ },
+ "overhead": {
+  "rows": 1000,
+  "msPerRow": 14.3,
+  "targetMs": 50,
+  "pass": true
+ },
+ "runStartMs": {
+  "column1": 56969,
+  "column2": 56519,
+  "column3": 63688
+ },
+ "users": {
+  "latency": {
+   "window": {
+    "n": 767,
+    "p50": 46,
+    "p95": 166,
+    "p99": 299,
+    "max": 423
+   },
+   "sort": {
+    "n": 115,
+    "p50": 227,
+    "p95": 467,
+    "p99": 503,
+    "max": 646
+   },
+   "filter": {
+    "n": 115,
+    "p50": 1016,
+    "p95": 1433,
+    "p99": 1684,
+    "max": 1871
+   },
+   "search": {
+    "n": 115,
+    "p50": 614,
+    "p95": 1118,
+    "p99": 1749,
+    "max": 2012
+   },
+   "heavy": {
+    "n": 39,
+    "p50": 1198,
+    "p95": 1856,
+    "p99": 2494,
+    "max": 2494
+   }
+  },
+  "errors": 0
+ },
+ "live": {
+  "n": 9121,
+  "p50": 253,
+  "p95": 533,
+  "p99": 627,
+  "max": 1185,
+  "batches": 332,
+  "resyncs": 0
+ },
+ "export": {
+  "firstRowsMs": 154,
+  "acceptedMs": 97,
+  "fileReadyMs": 5503,
+  "downloadFirstByteMs": 35,
+  "megabytes": 7.9
+ },
+ "runs": {
+  "seconds": 188,
+  "rowsProcessed": 11390,
+  "perColumn": [
+   5305,
+   2285,
+   3800
+  ],
+  "rowsPerSecond": 60,
+  "providerCalls": 6867,
+  "peakCallsInACalendarMinute": 2418,
+  "peakCallsInAny60Seconds": 2523,
+  "providerLimitPerMinute": 3000,
+  "progress": [
+   {
+    "at": 178,
+    "done": [
+     3051,
+     1473,
+     0
+    ]
+   },
+   {
+    "at": 30817,
+    "done": [
+     3303,
+     1795,
+     300
+    ]
+   },
+   {
+    "at": 61235,
+    "done": [
+     3700,
+     2122,
+     622
+    ]
+   },
+   {
+    "at": 91610,
+    "done": [
+     4100,
+     2526,
+     1022
+    ]
+   },
+   {
+    "at": 122070,
+    "done": [
+     4500,
+     2969,
+     1435
+    ]
+   },
+   {
+    "at": 152478,
+    "done": [
+     4900,
+     3397,
+     1883
+    ]
+   }
+  ]
+ },
+ "integrity": {
+  "foundCellsChecked": 11390,
+  "wrongValues": 0,
+  "charges": 12390,
+  "chargedCells": 12390,
+  "reconciliationFindings": [],
+  "answeredLeft": 8
+ },
+ "memory": {
+  "peakRssMB": 815
+ },
+ "targets": {
+  "window200p95": {
+   "target": 300,
+   "measured": 166,
+   "pass": true
+  },
+  "sortFilterSearchP95": {
+   "target": 1500,
+   "measured": 1433,
+   "pass": true
+  },
+  "largestRequestP95": {
+   "target": 1500,
+   "measured": 1856,
+   "pass": false
+  },
+  "liveP95": {
+   "target": 2000,
+   "measured": 533,
+   "pass": true
+  },
+  "exportStart": {
+   "target": 5000,
+   "measured": 154,
+   "pass": true
+  }
+ }
+}

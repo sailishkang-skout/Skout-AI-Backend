@@ -1,0 +1,370 @@
+{
+ "environment": {
+  "version": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+  "shared_buffers": "512MB",
+  "work_mem": "4MB",
+  "parallel_workers": "2",
+  "cells_in_table": 4000000,
+  "cells": 2000000,
+  "rows": 100000,
+  "node": "v24.12.0",
+  "samplesPerScenario": 100,
+  "warmupRequests": 3
+ },
+ "results": [
+  {
+   "scenario": "first 200 rows, 20 columns",
+   "group": "window",
+   "samples": 100,
+   "p50": 23.951042000000598,
+   "p95": 35.5333329999994,
+   "max": 51.63983300000109,
+   "matched": 100000,
+   "responseKb": 862.158203125
+  },
+  {
+   "scenario": "200 rows at spread offsets, 20 columns",
+   "group": "window",
+   "samples": 100,
+   "p50": 30.521832999998878,
+   "p95": 49.37233300000662,
+   "max": 113.10620900000504,
+   "matched": 100000,
+   "responseKb": 862.2841796875
+  },
+  {
+   "scenario": "last 200 rows (offset 99,800), 20 columns",
+   "group": "window",
+   "samples": 100,
+   "p50": 44.10354200000438,
+   "p95": 57.51195800000278,
+   "max": 157.6292919999978,
+   "matched": 100000,
+   "responseKb": 864.228515625
+  },
+  {
+   "scenario": "200 rows at spread offsets, 8 columns",
+   "group": "window",
+   "samples": 100,
+   "p50": 23.390375000002678,
+   "p95": 47.30670899999677,
+   "max": 141.5046250000014,
+   "matched": 100000,
+   "responseKb": 368.4619140625
+  },
+  {
+   "scenario": "200 rows, 5 concurrent requests",
+   "group": "window",
+   "samples": 100,
+   "p50": 82.18091599999752,
+   "p95": 118.99550000000454,
+   "max": 123.14258400000108,
+   "responseKb": 864.9443359375
+  },
+  {
+   "scenario": "sort by text column",
+   "group": "query",
+   "samples": 50,
+   "p50": 127.69229099999939,
+   "p95": 231.1362919999956,
+   "max": 343.721458,
+   "matched": 100000,
+   "responseKb": 862.759765625
+  },
+  {
+   "scenario": "sort by text column, deep offset 90,000",
+   "group": "query",
+   "samples": 50,
+   "p50": 227.1035830000037,
+   "p95": 305.5507910000015,
+   "max": 445.5413750000007,
+   "matched": 100000,
+   "responseKb": 865.455078125
+  },
+  {
+   "scenario": "sort by long unique text",
+   "group": "query",
+   "samples": 50,
+   "p50": 154.2381250000035,
+   "p95": 236.50108299999556,
+   "max": 271.60037499999453,
+   "matched": 100000,
+   "responseKb": 863.75390625
+  },
+  {
+   "scenario": "sort by number column",
+   "group": "query",
+   "samples": 50,
+   "p50": 146.06016599999566,
+   "p95": 245.06274999999732,
+   "max": 466.39862500000163,
+   "matched": 100000,
+   "responseKb": 864.11328125
+  },
+  {
+   "scenario": "sort by sparse enrichment column",
+   "group": "query",
+   "samples": 50,
+   "p50": 131.57308299999568,
+   "p95": 207.23424999999406,
+   "max": 216.84337499999674,
+   "matched": 100000,
+   "responseKb": 866.2001953125
+  },
+  {
+   "scenario": "sort by 3 columns",
+   "group": "query",
+   "samples": 50,
+   "p50": 170.80933299999742,
+   "p95": 238.1651659999916,
+   "max": 243.36166700000467,
+   "matched": 100000,
+   "responseKb": 865.2744140625
+  },
+  {
+   "scenario": "sort by 3 columns, last page",
+   "group": "query",
+   "samples": 50,
+   "p50": 420.17116699999315,
+   "p95": 606.5995410000032,
+   "max": 732.5046250000014,
+   "matched": 100000,
+   "responseKb": 865.013671875
+  },
+  {
+   "scenario": "sort by row source",
+   "group": "query",
+   "samples": 50,
+   "p50": 40.054541000019526,
+   "p95": 49.00079099999857,
+   "max": 52.076957999990555,
+   "matched": 100000,
+   "responseKb": 862.6943359375
+  },
+  {
+   "scenario": "filter contains",
+   "group": "query",
+   "samples": 50,
+   "p50": 220.7377919999999,
+   "p95": 310.7335000000021,
+   "max": 350.24320799999987,
+   "matched": 16672,
+   "responseKb": 862.791015625
+  },
+  {
+   "scenario": "filter number greater than",
+   "group": "query",
+   "samples": 50,
+   "p50": 178.68345800001407,
+   "p95": 298.2957919999899,
+   "max": 701.9242080000113,
+   "matched": 19847,
+   "responseKb": 862.0625
+  },
+  {
+   "scenario": "filter is empty",
+   "group": "query",
+   "samples": 50,
+   "p50": 171.49512500001583,
+   "p95": 223.6225829999894,
+   "max": 302.4734999999928,
+   "matched": 42163,
+   "responseKb": 860.86328125
+  },
+  {
+   "scenario": "filter has value",
+   "group": "query",
+   "samples": 50,
+   "p50": 210.06695800001035,
+   "p95": 423.2395419999957,
+   "max": 592.4206249999988,
+   "matched": 57837,
+   "responseKb": 863.8232421875
+  },
+  {
+   "scenario": "filter does not contain",
+   "group": "query",
+   "samples": 50,
+   "p50": 225.1891670000041,
+   "p95": 478.0516249999928,
+   "max": 508.1824579999957,
+   "matched": 96700,
+   "responseKb": 862.177734375
+  },
+  {
+   "scenario": "filter state, one column",
+   "group": "query",
+   "samples": 50,
+   "p50": 190.3804999999993,
+   "p95": 296.42258300000685,
+   "max": 654.2564579999889,
+   "matched": 6011,
+   "responseKb": 863.013671875
+  },
+  {
+   "scenario": "filter state, any column",
+   "group": "query",
+   "samples": 50,
+   "p50": 324.3058749999909,
+   "p95": 413.0448749999923,
+   "max": 607.8530409999948,
+   "matched": 49614,
+   "responseKb": 863.9140625
+  },
+  {
+   "scenario": "filter row source",
+   "group": "query",
+   "samples": 50,
+   "p50": 41.83495800002129,
+   "p95": 145.24808299998404,
+   "max": 447.4177919999929,
+   "matched": 10022,
+   "responseKb": 859.716796875
+  },
+  {
+   "scenario": "filter several row sources and unknown, deep offset",
+   "group": "query",
+   "samples": 50,
+   "p50": 72.50162500000442,
+   "p95": 137.95779200000106,
+   "max": 199.59608300001128,
+   "matched": 84888,
+   "responseKb": 865.333984375
+  },
+  {
+   "scenario": "filter matching nothing",
+   "group": "query",
+   "samples": 50,
+   "p50": 113.53800000000047,
+   "p95": 251.52600000001257,
+   "max": 292.9677499999816,
+   "matched": 0,
+   "responseKb": 0.1767578125
+  },
+  {
+   "scenario": "filter + sort",
+   "group": "query",
+   "samples": 50,
+   "p50": 551.2867079999996,
+   "p95": 1357.6040419999626,
+   "max": 2157.729416999966,
+   "matched": 79170,
+   "responseKb": 863.5302734375
+  },
+  {
+   "scenario": "5 filters + 3 sorts",
+   "group": "query",
+   "samples": 50,
+   "p50": 238.01500000001397,
+   "p95": 293.81737499998417,
+   "max": 626.0492080000113,
+   "matched": 20026,
+   "responseKb": 865.0908203125
+  },
+  {
+   "scenario": "10 filters + 3 sorts (request maximum)",
+   "group": "query",
+   "samples": 50,
+   "p50": 1095.8391249999986,
+   "p95": 1479.4234590000124,
+   "max": 1697.2838750000228,
+   "matched": 58110,
+   "responseKb": 863.0361328125
+  },
+  {
+   "scenario": "search, common word",
+   "group": "query",
+   "samples": 50,
+   "p50": 383.55724999995437,
+   "p95": 600.0494580000523,
+   "max": 683.6872919999878,
+   "matched": 10507,
+   "responseKb": 863.4111328125
+  },
+  {
+   "scenario": "search, rare value",
+   "group": "query",
+   "samples": 50,
+   "p50": 382.30483300000196,
+   "p95": 572.6828339999774,
+   "max": 741.0091670000111,
+   "matched": 57,
+   "responseKb": 247.0185546875
+  },
+  {
+   "scenario": "search, no match",
+   "group": "query",
+   "samples": 50,
+   "p50": 367.4362919999985,
+   "p95": 1137.9569580000243,
+   "max": 1357.2407079999684,
+   "matched": 0,
+   "responseKb": 0.1767578125
+  },
+  {
+   "scenario": "search, one character (matches most rows)",
+   "group": "query",
+   "samples": 50,
+   "p50": 351.91333299997495,
+   "p95": 1368.1250420000288,
+   "max": 2098.6279159999685,
+   "matched": 100000,
+   "responseKb": 862.158203125
+  },
+  {
+   "scenario": "search + filter + sort",
+   "group": "query",
+   "samples": 50,
+   "p50": 403.2817909999867,
+   "p95": 638.3444170000148,
+   "max": 852.3429580000229,
+   "matched": 2527,
+   "responseKb": 863.7333984375
+  },
+  {
+   "scenario": "bulk add 1,000 rows x 7 input cells",
+   "group": "write",
+   "samples": 20,
+   "p50": 416.2498750000377,
+   "p95": 485.2891669999808,
+   "max": 492.5451250000042,
+   "responseKb": 224.6748046875
+  },
+  {
+   "scenario": "add one row",
+   "group": "write",
+   "samples": 30,
+   "p50": 20.319665999966674,
+   "p95": 22.491834000044037,
+   "max": 26.618083000008482,
+   "responseKb": 0.181640625
+  },
+  {
+   "scenario": "edit one cell",
+   "group": "write",
+   "samples": 30,
+   "p50": 8.39229200000409,
+   "p95": 11.85466599999927,
+   "max": 15.810584000020754,
+   "responseKb": 1.5966796875
+  },
+  {
+   "scenario": "delete one row",
+   "group": "write",
+   "samples": 30,
+   "p50": 17.8600420000148,
+   "p95": 27.600542000029236,
+   "max": 45.77124999999069,
+   "responseKb": 0.0390625
+  },
+  {
+   "scenario": "delete 1,000 rows",
+   "group": "write",
+   "samples": 15,
+   "p50": 53.262541999982204,
+   "p95": 66.13283299998147,
+   "max": 66.13283299998147,
+   "responseKb": 0.0419921875
+  }
+ ]
+}

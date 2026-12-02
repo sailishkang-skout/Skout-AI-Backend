@@ -140,7 +140,8 @@ async function runDtos(db: Db, where: ReturnType<typeof and>, limit: number): Pr
   const calling = await db
     .select({ runId: workbookRunRows.runId, n: count() })
     .from(workbookRunRows)
-    .where(and(inArray(workbookRunRows.runId, runs.map((r) => r.id)), inArray(workbookRunRows.status, ["calling", "answered"])))
+    // Written out, so the partial index on exactly these rows is used.
+    .where(and(inArray(workbookRunRows.runId, runs.map((r) => r.id)), sql`${workbookRunRows.status} IN ('calling', 'answered')`))
     .groupBy(workbookRunRows.runId);
   const running = new Map(calling.map((r) => [r.runId, r.n]));
   return runs.map((r) => ({
