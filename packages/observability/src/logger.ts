@@ -44,6 +44,28 @@ function serializeError(error: unknown): LogFields | undefined {
   return { err: { message: String(error) } };
 }
 
+/**
+ * `log.error("msg", { jobId, err })` is common, but the second argument is the error. A plain object
+ * there, with no third argument, was serialized as `err: "[object Object]"` and its fields were lost.
+ * Treat it as the fields instead. Error instances and anything else keep their meaning.
+ */
+function errorAndFields(
+  error: unknown,
+  fields?: LogFields,
+): { error: unknown; fields?: LogFields } {
+  if (
+    fields === undefined &&
+    error !== null &&
+    typeof error === "object" &&
+    !(error instanceof Error)
+  ) {
+    const proto = Object.getPrototypeOf(error);
+    if (proto === Object.prototype || proto === null)
+      return { error: undefined, fields: error as LogFields };
+  }
+  return { error, fields };
+}
+
 function mergeContext(fields?: LogFields): LogFields {
   const ctx = getRequestContext();
   if (!ctx) return fields ?? {};
@@ -60,7 +82,7 @@ function mergeContext(fields?: LogFields): LogFields {
 class PinoSkoutLogger implements SkoutLogger {
   constructor(
     readonly module: string,
-    private readonly pino: PinoLogger
+    private readonly pino: PinoLogger,
   ) {}
 
   trace(message: string, fields?: LogFields): void {
@@ -80,16 +102,26 @@ class PinoSkoutLogger implements SkoutLogger {
   }
 
   error(message: string, error?: unknown, fields?: LogFields): void {
+    const a = errorAndFields(error, fields);
     this.pino.error(
-      mergeContext({ module: this.module, ...serializeError(error), ...fields }),
-      message
+      mergeContext({
+        module: this.module,
+        ...serializeError(a.error),
+        ...a.fields,
+      }),
+      message,
     );
   }
 
   fatal(message: string, error?: unknown, fields?: LogFields): void {
+    const a = errorAndFields(error, fields);
     this.pino.fatal(
-      mergeContext({ module: this.module, ...serializeError(error), ...fields }),
-      message
+      mergeContext({
+        module: this.module,
+        ...serializeError(a.error),
+        ...a.fields,
+      }),
+      message,
     );
   }
 
@@ -140,10 +172,21 @@ export function getRootPino(): PinoLogger {
  *   const log = createLogger("crm.service");
  *   log.info("HubSpot import started", { workspaceId, listId });
  */
-export function createLogger(module: string, bindings?: LogFields): SkoutLogger {
+export function createLogger(
+  module: string,
+  bindings?: LogFields,
+): SkoutLogger {
   const base = getRootPino();
   const child = bindings ? base.child(bindings) : base;
   return new PinoSkoutLogger(module, child);
+}
+
+/** A logger on a given Pino instance (tests write to their own stream). */
+export function createLoggerFrom(
+  module: string,
+  base: PinoLogger,
+): SkoutLogger {
+  return new PinoSkoutLogger(module, base);
 }
 
 export function getLoggerConfig(): LoggerConfig | null {
