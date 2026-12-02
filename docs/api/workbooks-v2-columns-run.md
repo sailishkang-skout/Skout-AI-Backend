@@ -94,7 +94,7 @@ Settings `{ url, columns: [{ columnId, field? }], condition? }`. One `POST` for 
 { "event": "workbook.row", "workbookId": "…", "columnId": "…", "runId": "…", "rowId": 1, "data": { "Name": "Ada", "Company.headcount": 40 } }
 ```
 
-`data` holds only the chosen columns, by name (a repeated name gets ` (2)`); an empty value is `null`; a row with every chosen value empty is `needs_input`. Headers: `Content-Type`, `User-Agent: Skout-Webhook/1.0`, `X-Skout-Event`, and `Idempotency-Key`, the same for every try of a row in one run and different in the next run. **Requests are not signed** and carry no secret of Skout's.
+`data` holds only the chosen columns, by name (a repeated name gets ` (2)`); an empty value is `null`; a row with every chosen value empty is `needs_input`. Headers: `Content-Type`, `User-Agent: Skout-Webhook/1.0`, `X-Skout-Event`, and `Idempotency-Key`, the same for every try of a row in one run and different in the next run. **Requests are not signed** and carry no secret of Skout's. Whether they should be, who may save an address, and which ports are allowed are open decisions: [`../security/workbooks-v2-webhook-decisions.md`](../security/workbooks-v2-webhook-decisions.md).
 
 **Address safety (SEC-6)**, with the guard and sender the public API's webhooks use (`webhook-url-guard.ts`, `guarded-post.ts`):
 
