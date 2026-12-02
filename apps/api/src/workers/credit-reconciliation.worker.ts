@@ -5,6 +5,7 @@ import type { Env } from "../config/env.js";
 import { isRedisAvailable, redisBullMqConnection } from "../lib/redis.js";
 import { alertWorkbookMismatches } from "../services/workbook-reconciliation-alert.service.js";
 import { openWorkbookHolds } from "../services/workbook-credit-holds.js";
+import { alertFields } from "../services/public-api-metrics.service.js";
 
 const log = createLogger("credit-reconciliation.worker");
 
@@ -24,11 +25,11 @@ const LOGGED = 100;
 export async function runCreditReconciliation(db: Db, triggeredBy = "schedule", config?: Env) {
   const report = await reconcileCreditLedger(db, { record: true, triggeredBy, openWorkbookHolds: config ? openWorkbookHolds(config.NODE_ENV) : null });
   for (const m of report.mismatches) {
-    log.error("credit ledger mismatch", { ...m, runId: report.runId });
+    log.error("credit ledger mismatch", undefined, alertFields("reconciliation_mismatch", { ...m, runId: report.runId }));
   }
   // PAPI-035: public API holds, charges and keys. Each one is an alert, like a wallet mismatch.
   for (const m of report.apiMismatches) {
-    log.error("public API credit mismatch", { ...m, runId: report.runId });
+    log.error("public API credit mismatch", undefined, alertFields("reconciliation_mismatch", { ...m, runId: report.runId }));
   }
   // WB2-111: workbook runs, charges and holds. Open findings are alerts; ones already corrected are only reported.
   const open = report.workbookFindings.filter((f) => f.status === "open");
