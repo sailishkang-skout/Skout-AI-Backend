@@ -2,6 +2,90 @@
 
 WB2-110; PRD §10. Measured 1–2 December 2026.
 
+## Closure work, 2 December 2026
+
+**Still not complete.** Under combined load at 2 database CPUs, search and the largest request still miss their target, and export start has no agreed meaning. The sections after this one are the original report, unchanged.
+
+### What was wrong
+Statement statistics (the script now creates the extension; before, the report's list came out empty) and query plans showed:
+- filtered, sorted and searched pages ran with parallel workers, which on two CPUs spent up to three times the processor time of one process;
+- a request with many filters looked up one cell per row per filter (about 1.7 million buffer reads for the largest request);
+- search spent about half its time folding case under the database's locale.
+
+### Changes (`workbook-rows.query.ts`)
+1. Filtered and sorted queries run in one process.
+2. Filters on two or more columns that need a cell to match are answered by one grouped pass over those columns.
+3. `ILIKE` with a plain ASCII pattern compares under the "C" collation. Other patterns keep the database's, so accented and non-Latin text still ignores case. Known difference: an ASCII `k` no longer matches the Kelvin sign, nor `i` the dotted capital İ.
+
+No index or database setting was added or changed. Tests compare every pair of 18 filters against each filter alone.
+
+### Combined load, 2 database CPUs, p95 ms
+Same machine, same session, 100,000 rows × 23 columns, three enrichment columns, five users, 180 s. One fresh run of unchanged `develop`, two of this change.
+
+| Target (PRD §10) | Limit | `develop` | This change | Verdict |
+|---|--:|--:|--:|---|
+| 200-row window | 300 | 635 | 151, 190 | met |
+| Sort | 1,500 | 1,442 | 1,253, 837 | met |
+| Filter | 1,500 | 4,184 | 1,435, 1,471 | met, with under 70 ms to spare |
+| Search | 1,500 | 3,353 | 1,934, 1,579 | **missed** |
+| Largest request | 1,500 | 5,181 | 2,124, 1,970 | **missed** |
+| Live updates | 2,000 | 1,086 | 560, 547 | met |
+| Run throughput (rows/s) | | 23 | 36, 52 | |
+| API peak memory (MB, whole test process) | | 634 | 671, 724 | |
+
+Every run: no request errors, no wrong values, one charge per cell, no reconciliation findings. The load test still fails, as it should, while a target is missed.
+
+With 8 database CPUs (`develop` / this change): window 269 / 175; filter 2,694 / 1,244; sort 1,607 / 824; search 1,459 / 1,413; largest 2,717 / 2,030 (**still missed**).
+
+An earlier 180 s run of `develop` measured window 559, filter 4,047, search 2,581, largest 4,119. Timings vary a good deal between runs; the laptop was on battery for most of them, and other applications were running.
+
+### Import under combined load (new, `LOAD_IMPORT=1`)
+A 100,000-row, 6-column CSV imported into a second workbook during the load, one run each:
+
+| | `develop` | This change |
+|---|--:|--:|
+| Import, upload to complete (limit 120 s) | 81.6 s | 35.0 s |
+| Window / search / largest p95 meanwhile | 894 / 4,699 / 6,566 | 206 / 1,592 / 2,321 |
+| Filter p95 meanwhile | 7,104 | 1,680 |
+
+With an import running, filter and search also miss.
+
+### Single user, 100,000 rows
+All 34 scenarios pass before and after. **One process per query costs some of them time on an idle database** (p95 ms, before → after): sort by 3 columns 315 → 594; 5 filters + 3 sorts 305 → 604; one-character search 322 → 497; filter + sort 719 → 755; largest request 1,289 → 1,222. Writes, which this change does not touch, also moved (delete one row 18 → 44), so part of the difference is the machine.
+
+### Grid scrolling in a browser (new)
+The production web build (`develop` f65daa7) in headless Chromium at 1440 × 900 against the local API with this change, one user, a 100,000-row × 20-column workbook. Frames are counted with `requestAnimationFrame`.
+
+| Gesture | GPU (Apple M3): FPS, p95 frame | Software rendering (SwiftShader) |
+|---|--:|--:|
+| Steady scroll, 15 s | 59, 18.6 ms | 59.9, 18.4 ms |
+| Fast scroll | 60, 18.5 ms | 60, 18.5 ms |
+| Fling through about 96,000 rows | 60, 18.4 ms | 58.1, 18.6 ms (3.3% of frames over 25 ms) |
+| Sideways | 58.3, 18.5 ms | 60.1, 18.2 ms |
+
+Grid open to first rows 0.4–0.7 s; jump to a far part of the workbook to its rows loaded 65–200 ms; window requests p95 114–230 ms. Two frames of 181 and 250 ms occurred in one GPU run. **Limits:** one fast laptop, headless, no concurrent load; the frame rate says nothing about how long cells show as loading during a fling.
+
+### Run start (open, unchanged)
+Starting a run on 100,000 rows usually takes 12–30 s here, and sometimes 60–110 s, when the planner's own window query takes 120–180 ms instead of about 2 ms. Seen in 4 of 11 runs of this change and 0 of about 10 runs of `develop` on this machine. The changed code is not executed while a run starts (it serves the rows query and filtered exports only), and the original report recorded 12–99 s on unchanged code, so this is read as the existing plan instability. It could not be reproduced outside the load test and is **not fixed**.
+
+### Other open items
+- Search reads every cell of the workbook; the text index that would change that was not approved (WB2-003).
+- Run workers still spend most of their statement time waiting for the run's row lock.
+- Two database CPUs are shared by users and runs: a capacity decision.
+- Not measured: production hardware and network, more than one API instance, a cold cache, AI and action columns under load, email delivery time.
+
+### Export start
+What a person experiences over 10,000 rows, 100,000 × 8 columns (7.9 MB), under load:
+
+| Moment | `develop` (2 runs) | This change (3 runs, 2 CPUs) |
+|---|--:|--:|
+| Request accepted ("we'll email you") | 0.8, 0.3 s | 0.2, 0.1, 0.8 s |
+| First byte of a download once the file is ready | 16, 46 ms | 10, 24, 17 ms |
+| File ready in the background | 11.1, 15.4 s | 4.0, 6.2, 9.7 s |
+| Email delivered | not measured | not measured |
+
+**The five-second target is not claimed.** "Starts streaming within 5 s" (§10) does not describe an export that EXP-1 sends by email. Product has to say which moment is meant. The load test's `exportStart` figure is still only the server producing its first rows.
+
 ## Status
 
 **Not complete: three of the eight targets are missed under the combined load, one more (export start) is not shown to be met, one was not measured, and the task's definition of done is not met.** Single-user results on 100,000 rows meet every target. With three enrichment columns running and five users active together, on a database the size of production's, grid reads, sort/filter/search and the largest request exceed their targets.
