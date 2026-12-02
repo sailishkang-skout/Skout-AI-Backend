@@ -1492,6 +1492,13 @@
       "when": 1800593005000,
       "tag": "0204_workspace_companies",
       "breakpoints": true
+    },
+    {
+      "idx": 219,
+      "version": "7",
+      "when": 1800600000000,
+      "tag": "0205_api_request_log_partition_lock_order",
+      "breakpoints": true
     }
   ]
 }
