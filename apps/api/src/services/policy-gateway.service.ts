@@ -19,7 +19,23 @@ export const DEFAULT_ACTION_MODES: Record<string, AutomationMode> = {
   "activation_rule.fire": "draft",
   "ai.draft_auto_approve": "draft",
   "linkedin.voice_confirm": "approve",
+  "enrichment.start_run": "ask",
 };
+
+/**
+ * Which Policy Gateway action key governs each Copilot mutating tool. Keeps the chat on the same
+ * switches an admin sets in Agent governance, instead of an unlisted `tool:<name>` key.
+ */
+const COPILOT_TOOL_ACTION_KEYS: Record<string, string> = {
+  create_outbound_sequence: "dexter.chat_write",
+  draft_content: "dexter.chat_write",
+  enroll_list: "dexter.enroll_list",
+  start_enrichment_run: "enrichment.start_run",
+};
+
+export function copilotToolActionKey(toolName: string): string {
+  return COPILOT_TOOL_ACTION_KEYS[toolName] ?? `tool:${toolName}`;
+}
 
 export function isAutomationMode(v: string): v is AutomationMode {
   return (AUTOMATION_MODES as readonly string[]).includes(v);
