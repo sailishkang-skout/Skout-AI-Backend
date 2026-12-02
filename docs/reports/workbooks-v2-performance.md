@@ -4,7 +4,17 @@ WB2-110; PRD §10. Measured 1–2 December 2026.
 
 ## Status
 
-**Not complete: three of the eight targets are missed under the combined load, one was not measured, and the task's definition of done is not met.** Single-user results on 100,000 rows meet every target. With three enrichment columns running and five users active together, on a database the size of production's, grid reads, sort/filter/search and the largest request exceed their targets.
+**Not complete: three of the eight targets are missed under the combined load, one more (export start) is not shown to be met, one was not measured, and the task's definition of done is not met.** Single-user results on 100,000 rows meet every target. With three enrichment columns running and five users active together, on a database the size of production's, grid reads, sort/filter/search and the largest request exceed their targets.
+
+## Correction (2 December 2026): export start
+
+This report first marked export start as a pass. That was wrong. The figure used, "first rows 786–854 ms", is when the server produced its first rows, measured inside the process (`csvChunks`). Over 10,000 rows nothing streams to the person: the whole file is made in the background and then downloaded from an emailed link. What the person waits for is the file being ready, plus the email, plus opening the link:
+
+- combined load, 2 database CPUs: 7.5–17 s until the file was ready; 8 CPUs: 5.5 s;
+- a later local check with nothing else running (laptop on battery, real queue, worker and S3-compatible storage, 100,000 rows × 10 columns, 18 MB): ready 4.9, 4.9 and 5.6 s after the click;
+- email delivery time was never measured.
+
+PRD §10 says a 100k export "starts streaming within 5 s", while EXP-1 sends exports over 10,000 rows by email. Which one is meant is a product decision. The load test's `exportStart` target still checks the in-server figure and should not be read as this target being met.
 
 ## Environment
 
@@ -22,7 +32,7 @@ WB2-110; PRD §10. Measured 1–2 December 2026.
 | Largest request (10 filters + 3 sorts) < 1.5 s p95 | 1,479 ms (before: 1,847) | **3,518–6,661 ms** (final-code run: 4,116) | 1,856 | **Fails** (borderline alone; fails at 8 CPUs) |
 | 100k CSV import < 2 min | 29.6–54 s; 20–39 s on reruns | not measured under load | not measured | Pass |
 | Live updates within 2 s | n/a | p95 1,081–1,804 ms (final-code run: 1,288; max 4.5 s) | 533 | Pass at p95 |
-| 100k CSV export starts within 5 s | n/a | first rows 786–854 ms; whole 7.9 MB file ready in 7.5–17 s | 154 ms; 5.5 s | Pass |
+| 100k CSV export starts within 5 s | later check: file ready 4.9, 4.9, 5.6 s after the click, before email | whole 7.9 MB file ready in 7.5–17 s; first rows inside the server 786–854 ms | whole file ready 5.5 s | **Not shown to be met** (corrected, see below) |
 | Skout processing per row < 50 ms | 13–17 ms per row (one row at a time, provider answering at once) | n/a | 14 ms | Pass |
 | 60 FPS grid scrolling | **Not measured** | | | Deferred to the end-to-end pass |
 
