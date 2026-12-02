@@ -171,6 +171,8 @@ export const workbookCells = pgTable(
     /** SERVER ONLY: managed provider name and retrieval time. Never send to a browser (PRD SEC-3). */
     internalProvenance: jsonb("internal_provenance").$type<Record<string, unknown>>(),
     errorCode: text("error_code"),
+    /** What the browser may see about how the value came about: an AI answer's web sources, an action's record ids (WB2-060 to 064). */
+    details: jsonb("details").$type<Record<string, unknown>>(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
@@ -438,6 +440,7 @@ export const publicWorkbookCellColumns = {
   foundVia: workbookCells.foundVia,
   verification: workbookCells.verification,
   errorCode: workbookCells.errorCode,
+  details: workbookCells.details,
   updatedAt: workbookCells.updatedAt,
 } as const;
 
@@ -492,6 +495,8 @@ export const workbookRunRows = pgTable(
     /** The most this row may cost in this run. */
     maxCredits: integer("max_credits").notNull().default(0),
     chargedCredits: integer("charged_credits").notNull().default(0),
+    /** The AI allowance counted for this row and not yet earned or given back: { period, premium } (WB2-060). */
+    metered: jsonb("metered").$type<{ period: string; premium: boolean }>(),
     /** SERVER ONLY: a stored value to reuse, or the providers' answer not yet delivered. */
     result: jsonb("result").$type<Record<string, unknown>>(),
     attempts: integer("attempts").notNull().default(0),
@@ -502,6 +507,27 @@ export const workbookRunRows = pgTable(
     primaryKey({ name: "workbook_run_rows_pkey", columns: [t.runId, t.rowId] }),
     index("workbook_run_rows_next_idx").on(t.runId, t.seq).where(sql`${t.status} <> 'done'`),
   ]
+);
+
+/**
+ * The CRM record behind each email or domain a workspace's workbooks have pushed (WB2-064), claimed before a record is
+ * created so that no key gets two. A row without a record id is a creation whose answer never came.
+ */
+export const workbookCrmPushes = pgTable(
+  "workbook_crm_pushes",
+  {
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    /** The CRM account the record id belongs to. */
+    accountId: text("account_id").notNull(),
+    object: text("object").notNull(),
+    matchKey: text("match_key").notNull(),
+    recordId: text("record_id"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ name: "workbook_crm_pushes_pkey", columns: [t.workspaceId, t.provider, t.accountId, t.object, t.matchKey] })]
 );
 
 /** Which cells runs have changed, and in which transaction, so that open browsers can be told (WB2-055). */

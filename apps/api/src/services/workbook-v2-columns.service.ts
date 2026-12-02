@@ -21,6 +21,7 @@ import {
  * columns first: the grid pins a leading block, so a column cannot be frozen in the middle of unfrozen ones.
  */
 import { USABLE_KEY_STATUSES } from "./enrichment/provider-connections.service.js";
+import { refreshFormulas } from "./workbook-formulas.service.js";
 const { workbooks, workbookColumns, workbookCells, workbookViews, workspaceIntegrations, sequences, lists, crmConnections } = schema;
 
 /** Matches the number of columns the rows API reads and writes per row. */
@@ -265,6 +266,7 @@ export async function addColumn(db: Db, actor: WorkbookActor, workbookId: string
       frozen,
     });
     await writeOrder(tx, workbookId, order);
+    if (input.type === "formula") await refreshFormulas(tx, workbookId, "all");
     await touchWorkbook(tx, workbookId);
     await recordWorkbookActivity(tx, actor, workbookId, {
       action: "workbook.column.added",
@@ -325,6 +327,8 @@ export async function updateColumn(db: Db, actor: WorkbookActor, workbookId: str
       .update(workbookColumns)
       .set({ name: patch.name, config, width: patch.width, hidden: patch.hidden, frozen: patch.frozen, updatedAt: sql`now()` })
       .where(and(eq(workbookColumns.workbookId, workbookId), eq(workbookColumns.id, column.id)));
+    // A formula's settings, or a column's stored values, may have changed what formulas give.
+    if (config && (column.type === "formula" || column.type === "input")) await refreshFormulas(tx, workbookId, "all");
 
     if (patch.frozen !== undefined && patch.frozen !== column.frozen) {
       // Freezing moves the column to the end of the frozen block; unfreezing to the start of the rest. Both are that edge.

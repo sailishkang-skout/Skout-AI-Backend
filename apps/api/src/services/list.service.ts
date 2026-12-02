@@ -137,7 +137,9 @@ export class ListService {
   async addMembers(
     workspaceId: string,
     listId: string,
-    members: AddMemberInput[]
+    members: AddMemberInput[],
+    /** `returnMembers: false` skips reading the whole list back, for callers adding one at a time to a long one. */
+    options: { returnMembers?: boolean } = {}
   ): Promise<ProspectList | null> {
     const list = await this.getListById(workspaceId, listId);
     if (!list) return null;
@@ -213,7 +215,7 @@ export class ListService {
       requested: members.length,
     });
 
-    return this.getListByIdWithMembers(workspaceId, listId);
+    return options.returnMembers === false ? list : this.getListByIdWithMembers(workspaceId, listId);
   }
 
   /**

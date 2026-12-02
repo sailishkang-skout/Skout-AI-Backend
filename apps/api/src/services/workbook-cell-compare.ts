@@ -4,7 +4,7 @@ import type { EnrichmentOperation } from "./workbook-v2-column-config.js";
  * Whether a newly looked-up value is the one a cell already holds (WB2-053; Workbooks PRD RUN-6). A value that differs
  * only in how it is written is not new: it neither replaces the cell nor costs anything.
  */
-export function sameCellValue(operation: EnrichmentOperation, held: unknown, found: unknown): boolean {
+export function sameCellValue(operation: EnrichmentOperation | "ai", held: unknown, found: unknown): boolean {
   if (typeof held === "string" && typeof found === "string") {
     const [a, b] = [held, found].map((v) => v.trim().toLowerCase()) as [string, string];
     if (a === b) return true;

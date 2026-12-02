@@ -16,6 +16,7 @@ import { csvLine, csvRecords, type CsvDelimiter } from "./workbook-import-csv.js
 import { saveStream, withTempFile, type ImportStorage } from "./workbook-import-storage.js";
 import { cancelImport } from "./workbook-imports.service.js";
 import { linkedinKey } from "./workbook-suppression.service.js";
+import { refreshFormulas } from "./workbook-formulas.service.js";
 
 /**
  * Removing one person from every workbook of a workspace (WB2-027, PRD SEC-8). It is part of the existing erasure
@@ -201,6 +202,8 @@ export async function eraseFromWorkbooks(tx: Db, actor: ActivityActor, subject: 
       await tx.delete(workbookRows).where(and(eq(workbookRows.workbookId, id), inArray(workbookRows.id, found.rows.slice(i, i + CHUNK))));
     }
     if (!found.rows.length && !found.cells.length) continue;
+    // A formula may have copied what was just cleared.
+    await refreshFormulas(tx, id, [...new Set(found.cells.map((c) => c.rowId))]);
     totals.rowsRemoved += found.rows.length;
     totals.cellsCleared += found.cells.length;
     totals.workbooks += 1;

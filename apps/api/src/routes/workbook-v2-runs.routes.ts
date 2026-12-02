@@ -47,7 +47,7 @@ export async function workbookV2RunRoutes(app: FastifyInstance) {
     handle(async (request) => {
       const { db, actor } = await authorize(request, WORKBOOK_RUN_PERMISSION);
       const { id } = idParams.parse(request.params);
-      return { status: 200, body: { data: await previewRun(db, app.config, actor.workspaceId, id, previewBody.parse(request.body ?? {})) } };
+      return { status: 200, body: { data: await previewRun(db, app.config, actor.workspaceId, actor.userId ?? "", id, previewBody.parse(request.body ?? {})) } };
     })
   );
 
@@ -58,7 +58,7 @@ export async function workbookV2RunRoutes(app: FastifyInstance) {
       const { id } = idParams.parse(request.params);
       const { previewToken, ...input } = runBody.parse(request.body ?? {});
       const column = await findRunTarget(db, actor.workspaceId, id, input.columnId, "run", input.rowIds);
-      if (column.type !== "enrichment") return notImplemented("run");
+      if (column.operation === "send_to_webhook") return notImplemented("run");
       if (!previewToken) throw new WorkbookV2Error("PREVIEW_REQUIRED", 422, "Preview the run first, then start it with the preview's token.");
       return { status: 202, body: { data: await startRun(db, app.config, deps(db), actor, id, { ...input, previewToken }) } };
     })
@@ -69,9 +69,11 @@ export async function workbookV2RunRoutes(app: FastifyInstance) {
     handle(async (request) => {
       const { db, actor } = await authorize(request, WORKBOOK_RUN_PERMISSION);
       const { id } = idParams.parse(request.params);
-      const { columnId, rowIds } = previewBody.parse(request.body ?? {});
-      await findRunTarget(db, actor.workspaceId, id, columnId, "crm_push", rowIds);
-      return notImplemented("crm_push");
+      // The same as starting a run, for a Push to CRM column only.
+      const { previewToken, confirmOverwrite, ...input } = runBody.parse(request.body ?? {});
+      await findRunTarget(db, actor.workspaceId, id, input.columnId, "crm_push", input.rowIds);
+      if (!previewToken) throw new WorkbookV2Error("PREVIEW_REQUIRED", 422, "Preview the run first, then start it with the preview's token.");
+      return { status: 202, body: { data: await startRun(db, app.config, deps(db), actor, id, { ...input, previewToken, confirmOverwrite }) } };
     })
   );
 

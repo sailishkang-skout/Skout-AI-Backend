@@ -1,4 +1,5 @@
 import type { ColumnInputs } from "@skout/pal";
+import { FORMULA_ERRORS, referencedValue, type FormulaError } from "@skout/shared";
 import { inputDataType, type InputDataType } from "./workbook-cell-values.js";
 import type { ColumnShape, EnrichmentOperation } from "./workbook-v2-column-config.js";
 
@@ -17,13 +18,7 @@ export interface ReadCell {
   errorCode: string | null;
 }
 
-/** The value a reference points at, or null when it holds nothing. */
-export function referencedValue(cell: ReadCell | undefined, field?: string): unknown {
-  let value = cell?.value;
-  if (field) value = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>)[field] : undefined;
-  if (value === undefined || value === null) return null;
-  return typeof value === "string" && value.trim() === "" ? null : value;
-}
+export { referencedValue };
 
 const ROLE_LABEL: Record<InputRole, string> = {
   fullName: "name",
@@ -45,12 +40,40 @@ export const MISSING_INPUT_REASONS = {
   needs_linkedin_url: "Needs: LinkedIn URL",
   needs_linkedin_url_or_name_and_company_domain: "Needs: a LinkedIn URL, or a name and a company domain",
   needs_linkedin_url_or_name_and_company: "Needs: a LinkedIn URL, or a name and a company",
+  needs_prompt_value: "Needs: a value in every column the prompt uses",
+  needs_identity: "Needs: an email, a LinkedIn URL or a linked Skout person",
+  needs_match_key: "Needs: an email for a contact, or a domain for a company",
 } as const;
+
+/** What AI and action cells say about a row that was skipped or failed (WB2-060 to 064). */
+const OUTCOME_REASONS: Record<string, string> = {
+  invalid_email: "Not a valid email address",
+  suppressed: "Skipped: suppressed or opted out",
+  already_enrolled: "Skipped: already in this sequence",
+  no_consent: "Skipped: no email consent on record",
+  hard_bounce: "Skipped: this address has bounced",
+  ineligible: "Skipped: this address failed the send-eligibility check",
+  email_mismatch: "Skipped: Skout holds this person under a different email",
+  already_in_list: "Skipped: already in the list",
+  nothing_to_push: "Skipped: nothing to push",
+  ai_invalid_output: "The AI's answer didn't match the column's type",
+  ai_failed: "The AI couldn't be reached",
+  ambiguous_match: "Several CRM records match; none was changed",
+  creation_unconfirmed: "A record may already have been created; check the CRM, then retry later",
+  crm_record_missing: "The CRM record this row came from no longer exists",
+  crm_rejected: "The CRM refused these values",
+  crm_rate_limited: "The CRM was too busy; try again",
+  crm_unavailable: "The CRM couldn't be reached",
+  action_failed: "The action failed",
+};
 export type MissingInputCode = keyof typeof MISSING_INPUT_REASONS;
 
 /** The words for a cell that did not run, when its code has them. */
 export function cellReason(errorCode: string | null): { reason?: string } {
   if (errorCode === "condition") return { reason: "Skipped: condition" };
+  const formula = errorCode?.startsWith("formula_") ? errorCode.slice("formula_".length) : "";
+  if (Object.hasOwn(FORMULA_ERRORS, formula)) return { reason: FORMULA_ERRORS[formula as FormulaError] };
+  if (errorCode && Object.hasOwn(OUTCOME_REASONS, errorCode)) return { reason: OUTCOME_REASONS[errorCode]! };
   return errorCode && Object.hasOwn(MISSING_INPUT_REASONS, errorCode) ? { reason: MISSING_INPUT_REASONS[errorCode as MissingInputCode] } : {};
 }
 

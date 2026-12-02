@@ -85,6 +85,9 @@ const ROUTES: Record<string, Access> = {
   "GET /workbooks-v2/:id/runs": "view",
   "GET /workbooks-v2/:id/runs/:runId": "view",
   "GET /workbooks-v2/:id/changes": "view",
+  "GET /workbooks-v2/:id/ai-templates": "view",
+  "POST /workbooks-v2/:id/ai-test": "run",
+  "GET /workbooks-v2/:id/crm-targets/:provider/:object": "run",
   "GET /workbooks-v2/:id/events": "view",
   "GET /workbooks-v2/:id/columns/input-suggestions": "view",
   "POST /workbooks-v2/:id/crm-push": "run",
@@ -272,16 +275,12 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     }
   }
 
-  /**
-   * Permitted and well formed: past every permission check. An enrichment column then needs a preview first; what
-   * can't be run yet says so.
-   */
+  /** Permitted and well formed: past every permission check, where a start asks for its preview. */
   async function expectAllowed(u: User, b: Book, who: string) {
     for (const [path, body] of runAttempts(b)) {
       const res = await call(u, "POST", path, body);
-      const enrichment = path.endsWith("/runs") && body.columnId === b.enrichment;
-      expect(res.statusCode, `${who} ${path} ${res.body}`).toBe(enrichment ? 422 : 501);
-      expect(res.json()).toMatchObject({ code: enrichment ? "PREVIEW_REQUIRED" : "NOT_IMPLEMENTED" });
+      expect(res.statusCode, `${who} ${path} ${res.body}`).toBe(422);
+      expect(res.json()).toMatchObject({ code: "PREVIEW_REQUIRED" });
     }
   }
 
@@ -356,7 +355,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
   // ── Running and pushing ─────────────────────────────────────────────────────
 
   describe("run and CRM push routes", () => {
-    it("let owners and admins through, up to the missing engine, without writing or charging anything", async () => {
+    it("let owners and admins through, up to the preview, without writing or charging anything", async () => {
       const owner = await user();
       const b = await book(owner);
       const before = await footprint(owner.workspaceId, b.id);
@@ -564,6 +563,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
         ["GET /workbooks-v2/:id/runs", "GET", `/${b.id}/runs`],
         ["GET /workbooks-v2/:id/runs/:runId", "GET", `/${b.id}/runs/${b.run}`],
         ["GET /workbooks-v2/:id/changes", "GET", `/${b.id}/changes`],
+        ["GET /workbooks-v2/:id/ai-templates", "GET", `/${b.id}/ai-templates`],
+        ["POST /workbooks-v2/:id/ai-test", "POST", `/${b.id}/ai-test`, { columnId: b.ai }],
+        ["GET /workbooks-v2/:id/crm-targets/:provider/:object", "GET", `/${b.id}/crm-targets/hubspot/contact`],
         ["GET /workbooks-v2/:id/events", "GET", `/${b.id}/events`],
         ["GET /workbooks-v2/:id/columns/input-suggestions", "GET", `/${b.id}/columns/input-suggestions?operation=find_email`],
         ["DELETE /workbooks-v2/:id", "DELETE", `/${b.id}`],
@@ -590,7 +592,10 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     const LET_THROUGH: Record<string, number | "ok"> = {
       "POST /workbooks-v2/:id/runs": 422,
       "POST /workbooks-v2/:id/runs/preview": "ok",
-      "POST /workbooks-v2/:id/crm-push": 501,
+      "POST /workbooks-v2/:id/crm-push": 422,
+      // No AI access and no CRM connection here: being told so means the caller was let through.
+      "POST /workbooks-v2/:id/ai-test": 503,
+      "GET /workbooks-v2/:id/crm-targets/:provider/:object": 422,
       "POST /workbooks-v2/:id/runs/:runId/pause": 409,
       "POST /workbooks-v2/:id/runs/:runId/resume": 409,
       "POST /workbooks-v2/:id/runs/:runId/cancel": 409,

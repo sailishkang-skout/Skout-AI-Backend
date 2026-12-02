@@ -10,6 +10,8 @@ import { buildEntitlementsService } from "./entitlements.service.js";
  * - Connected identities (Unipile LinkedIn/WhatsApp accounts) are capped at the plan's count plus
  *   any add-on identities, so Unipile's peak-account bill cannot grow past what is paid for.
  * Plan and limits are entitlements, so finance can override them per workspace without a deploy.
+ * - "Premium" AI actions (WB2-060: an AI answer that used web research) are counted beside the others. No plan includes
+ *   any: a workspace has them only where `limits.premium_ai_actions_monthly` is set.
  */
 const { copsUsageCounters, linkedinAccounts } = schema;
 
@@ -33,11 +35,12 @@ export async function planLimits(db: Db, workspaceId: string) {
   const ent = buildEntitlementsService(db)!;
   const plan = await ent.getValueOr<string>(workspaceId, "plan.code", "full");
   const base = PLAN_LIMITS[(plan === "multichannel" ? "multichannel" : "full") as PlanCode];
-  const [ai, extraIdentities] = await Promise.all([
+  const [ai, extraIdentities, premium] = await Promise.all([
     ent.getValueOr<number>(workspaceId, "limits.ai_actions_monthly", base.ai_actions),
     ent.getValueOr<number>(workspaceId, "limits.extra_identities", 0),
+    ent.getValueOr<number>(workspaceId, "limits.premium_ai_actions_monthly", 0),
   ]);
-  return { plan: plan === "multichannel" ? "multichannel" : "full", ai_actions: Number(ai) || base.ai_actions, identities: base.identities + (Number(extraIdentities) || 0), contacts: base.contacts, sends: base.sends };
+  return { plan: plan === "multichannel" ? "multichannel" : "full", ai_actions: Number(ai) || base.ai_actions, premium_ai_actions: Math.max(0, Math.floor(Number(premium) || 0)), identities: base.identities + (Number(extraIdentities) || 0), contacts: base.contacts, sends: base.sends };
 }
 
 async function readCounter(db: Db, workspaceId: string, metric: string, period: string): Promise<number> {
@@ -49,33 +52,52 @@ async function readCounter(db: Db, workspaceId: string, metric: string, period: 
   return row?.count ?? 0;
 }
 
+export type AiMetric = "ai_actions" | "premium_ai_actions";
+
 /**
- * Counts one AI action, or refuses it when the month's limit is used up. The increment is a single
+ * Counts one use of a monthly AI allowance, or refuses it when the month's limit is used up. The increment is a single
  * guarded upsert, so two requests at the limit cannot both pass.
  */
-export async function meterAiAction(db: Db, workspaceId: string, now = new Date()): Promise<{ used: number; limit: number; warn: boolean }> {
-  const { ai_actions: limit } = await planLimits(db, workspaceId);
+export async function meterAi(db: Db, workspaceId: string, metric: AiMetric, now = new Date()): Promise<{ used: number; limit: number; warn: boolean }> {
+  const limit = (await planLimits(db, workspaceId))[metric];
   const period = currentPeriod(now);
-  const rows = await db.execute(sql`
+  // The upsert's guard covers only a counter that exists, so a limit of none is refused here.
+  const rows =
+    limit > 0
+      ? await db.execute(sql`
     INSERT INTO cops_usage_counters (workspace_id, metric, period, count, updated_at)
-    VALUES (${workspaceId}, 'ai_actions', ${period}, 1, now())
+    VALUES (${workspaceId}, ${metric}, ${period}, 1, now())
     ON CONFLICT (workspace_id, metric, period)
     DO UPDATE SET count = cops_usage_counters.count + 1, updated_at = now()
     WHERE cops_usage_counters.count < ${limit}
-    RETURNING count`);
+    RETURNING count`)
+      : [];
   const list = (Array.isArray(rows) ? rows : ((rows as { rows?: unknown[] }).rows ?? [])) as { count: number }[];
   if (list.length === 0) {
-    throw new HttpError(`This workspace has used all ${limit} AI actions for ${period}. Ask an admin to raise the plan limit.`, 429, { code: "USAGE_LIMIT_REACHED", metric: "ai_actions", limit, period });
+    const named = metric === "ai_actions" ? "AI actions" : "premium AI actions";
+    throw new HttpError(`This workspace has used all ${limit} ${named} for ${period}. Ask an admin to raise the plan limit.`, 429, { code: "USAGE_LIMIT_REACHED", metric, limit, period });
   }
   const used = Number(list[0]!.count);
   return { used, limit, warn: usageVerdict(used - 1, 1, limit).warn };
 }
 
-/** Gives back one AI action that was counted but never ran (the request was rejected as invalid). */
-export async function refundAiAction(db: Db, workspaceId: string, now = new Date()) {
+export const meterAiAction = (db: Db, workspaceId: string, now = new Date()) => meterAi(db, workspaceId, "ai_actions", now);
+
+/** Gives back one use that was counted but produced nothing, in the month it was counted. */
+export async function refundAi(db: Db, workspaceId: string, metric: AiMetric, period: string) {
   await db.execute(sql`
     UPDATE cops_usage_counters SET count = count - 1, updated_at = now()
-    WHERE workspace_id = ${workspaceId} AND metric = 'ai_actions' AND period = ${currentPeriod(now)} AND count > 0`);
+    WHERE workspace_id = ${workspaceId} AND metric = ${metric} AND period = ${period} AND count > 0`);
+}
+
+export const refundAiAction = (db: Db, workspaceId: string, now = new Date()) => refundAi(db, workspaceId, "ai_actions", currentPeriod(now));
+
+/** What is left of this month's AI allowances. */
+export async function aiAllowance(db: Db, workspaceId: string, now = new Date()): Promise<{ actions: number; premium: number }> {
+  const limits = await planLimits(db, workspaceId);
+  const period = currentPeriod(now);
+  const [used, premium] = await Promise.all([readCounter(db, workspaceId, "ai_actions", period), readCounter(db, workspaceId, "premium_ai_actions", period)]);
+  return { actions: Math.max(0, limits.ai_actions - used), premium: Math.max(0, limits.premium_ai_actions - premium) };
 }
 
 /** Refuses a new connected identity beyond the plan. Reconnecting an existing account is free. */
@@ -95,8 +117,9 @@ export async function assertIdentityAvailable(db: Db, workspaceId: string, unipi
 export async function getUsage(db: Db, workspaceId: string, now = new Date()) {
   const limits = await planLimits(db, workspaceId);
   const period = currentPeriod(now);
-  const [ai, idRow] = await Promise.all([
+  const [ai, premium, idRow] = await Promise.all([
     readCounter(db, workspaceId, "ai_actions", period),
+    readCounter(db, workspaceId, "premium_ai_actions", period),
     db
       .select({ n: sql<number>`count(*)::int` })
       .from(linkedinAccounts)
@@ -107,6 +130,7 @@ export async function getUsage(db: Db, workspaceId: string, now = new Date()) {
     period,
     metrics: [
       { key: "ai_actions", label: "AI actions this month", used: ai, limit: limits.ai_actions },
+      ...(limits.premium_ai_actions > 0 || premium > 0 ? [{ key: "premium_ai_actions", label: "Premium AI actions this month", used: premium, limit: limits.premium_ai_actions }] : []),
       { key: "identities", label: "Connected LinkedIn / WhatsApp identities", used: Number(idRow[0]?.n ?? 0), limit: limits.identities },
     ].map((m) => ({ ...m, warn: m.used >= m.limit * WARN_AT })),
   };

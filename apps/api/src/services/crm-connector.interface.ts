@@ -44,7 +44,7 @@ export interface CrmRateLimitState {
 }
 
 export interface CrmConnectorAuth {
-  buildAuthorizeUrl(params: { clientId: string; redirectUri: string; state: string; companyScopes?: boolean }): string;
+  buildAuthorizeUrl(params: { clientId: string; redirectUri: string; state: string; companyScopes?: boolean; companyWriteScope?: boolean }): string;
   exchangeCode(params: { clientId: string; clientSecret: string; redirectUri: string; code: string }): Promise<CrmAuthTokens>;
   refreshToken(params: { clientId: string; clientSecret: string; refreshToken: string }): Promise<CrmAuthTokens>;
   getPortalId(accessToken: string): Promise<string>;

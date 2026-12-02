@@ -6,6 +6,7 @@ import { inputDataType, looksLike, normalizeInputValue, type InputDataType, type
 import { recordWorkbookActivity } from "./workbook-activity-log.js";
 import { cellRecord, columnsOf, countRows, touchWorkbook } from "./workbook-rows.service.js";
 import { markRowSuppression } from "./workbook-suppression.service.js";
+import { refreshFormulas } from "./workbook-formulas.service.js";
 
 /**
  * A pasted block (WB2-022, PRD ROW-3): rows of text laid over a workbook, starting at one of its rows and one of its
@@ -247,6 +248,7 @@ export async function pasteIntoWorkbook(db: Db, actor: WorkbookActor, workbookId
         });
     }
     result.cellsWritten = writes.length;
+    await refreshFormulas(tx, workbookId, [...new Set([...writes.map((w) => w.rowId), ...[...clears.values()].flat()])]);
     // Rows that gained, lost or changed a value may now identify someone else.
     await markRowSuppression(tx, actor.workspaceId, workbookId, [...new Set([...writes.map((w) => w.rowId), ...[...clears.values()].flat()])]);
 

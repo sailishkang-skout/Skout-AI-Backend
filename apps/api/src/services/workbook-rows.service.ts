@@ -8,6 +8,7 @@ import { recordWorkbookActivity } from "./workbook-activity-log.js";
 import { queryRowIds, type RowQuery } from "./workbook-rows.query.js";
 import { markRowSuppression } from "./workbook-suppression.service.js";
 import { currentSnapshot, encodeCursor } from "./workbook-cell-changes.js";
+import { refreshFormulas } from "./workbook-formulas.service.js";
 
 /**
  * Workbook rows (WB2-012). A row belongs to one workbook; each value is a row in `workbook_cells`, and an empty cell
@@ -44,6 +45,8 @@ export interface CellDto {
   /** Why a cell did not run, in words, e.g. "Needs: company domain". */
   reason?: string;
   updatedAt: string;
+  /** An AI answer's web sources, or the ids an action made or found. */
+  details?: Record<string, unknown>;
 }
 
 export interface RowDto {
@@ -104,6 +107,7 @@ export function toCellDto(c: Pick<typeof workbookCells.$inferSelect, keyof typeo
     creditsCharged: c.creditsCharged,
     ...publicCellProvenance(c),
     ...cellReason(c.errorCode),
+    ...(c.details ? { details: c.details } : {}),
     updatedAt: c.updatedAt.toISOString(),
   };
 }
@@ -257,6 +261,7 @@ export async function addRows(
       rowCells.flatMap(({ columnId, cell }) => (cell.kind === "value" ? [cellRecord(workbookId, idAt.get(first + i)!, columnId, cell)] : []))
     );
     for (let i = 0; i < cells.length; i += CELL_INSERT_CHUNK) await tx.insert(workbookCells).values(cells.slice(i, i + CELL_INSERT_CHUNK));
+    await refreshFormulas(tx, workbookId, [...idAt.values()]);
     await markRowSuppression(tx, actor.workspaceId, workbookId, [...idAt.values()]);
 
     const rowCount = existing + input.length;
@@ -301,6 +306,7 @@ export async function updateRowCells(db: Db, actor: WorkbookActor, workbookId: s
         .values({ workbookId, rowId, columnId, ...fields })
         .onConflictDoUpdate({ target: [workbookCells.workbookId, workbookCells.rowId, workbookCells.columnId], set: { ...fields, updatedAt: sql`now()` } });
     }
+    await refreshFormulas(tx, workbookId, [rowId]);
     // The row may now identify someone else.
     await markRowSuppression(tx, actor.workspaceId, workbookId, [rowId]);
     await touchWorkbook(tx, workbookId);
