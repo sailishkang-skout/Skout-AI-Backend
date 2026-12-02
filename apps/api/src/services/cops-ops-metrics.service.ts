@@ -6,7 +6,8 @@ import { FEED_SINK } from "./cops-analytics-feed.service.js";
  * COPS-07 operational metrics for dashboards and alerts (Bible p.89): outbox lag, dead-lettered
  * events, provisioning latency against the 2-minute target, payment webhook latency and outcomes,
  * follow-up steps stuck in `executing`, and the COPS-13 analytics feed (lag behind the outbox and
- * the last sink error). Scoped to one workspace for the admin page, or
+ * the last sink error), and Workbooks V2 (WB2-116): run, import and export failures, queue lag, stuck rows, find rates
+ * and open credit-reconciliation findings. Scoped to one workspace for the admin page, or
  * platform-wide (workspaceId null) for the scheduled report that monitors read. Thresholds match
  * docs/runbooks/cops-platform.md and docs/ops/cops-alerts.md.
  */
@@ -98,10 +99,54 @@ export async function loadOpsMetrics(db: Db, workspaceId: string | null, opts: {
         from cops_analytics_feed_checkpoints c where c.sink = ${opts.feedSink ?? FEED_SINK}`
   );
 
+  // Workbooks V2 (WB2-116). Failures and find rates are over the last 24 hours; "queued" is how long the oldest queued
+  // run has waited, and "stuck" counts rows of running runs that have waited on a provider for over 15 minutes.
+  const wb = await one<{ finished: number; failed: number; queued_seconds: number | null; stuck_rows: number; imports_failed: number; exports_failed: number }>(
+    db,
+    sql`select
+          (select count(*) from workbook_runs r join workbooks w on w.id = r.workbook_id
+            where ${scope("w.workspace_id")} and r.finished_at > now() - interval '24 hours')::int as finished,
+          (select count(*) from workbook_runs r join workbooks w on w.id = r.workbook_id
+            where ${scope("w.workspace_id")} and r.status = 'failed' and r.finished_at > now() - interval '24 hours')::int as failed,
+          (select extract(epoch from now() - min(r.created_at))::int from workbook_runs r join workbooks w on w.id = r.workbook_id
+            where ${scope("w.workspace_id")} and r.status = 'queued') as queued_seconds,
+          (select count(*) from workbook_run_rows rr join workbook_runs r on r.id = rr.run_id join workbooks w on w.id = r.workbook_id
+            where ${scope("w.workspace_id")} and r.status = 'running' and rr.status in ('calling', 'answered')
+              and rr.updated_at < now() - interval '15 minutes')::int as stuck_rows,
+          (select count(*) from workbook_imports i join workbooks w on w.id = i.workbook_id
+            where ${scope("w.workspace_id")} and i.status = 'failed' and i.finished_at > now() - interval '24 hours')::int as imports_failed,
+          (select count(*) from workbook_exports e join workbooks w on w.id = e.workbook_id
+            where ${scope("w.workspace_id")} and e.status = 'failed' and e.created_at > now() - interval '24 hours')::int as exports_failed`
+  );
+  // found ÷ (found + not found + error), by what the column finds. Rows skipped or needing input were never looked up.
+  const rates = (await db.execute(
+    sql`select c.operation,
+          sum(coalesce((r.counts->>'found')::int, 0))::int as found,
+          sum(coalesce((r.counts->>'found')::int, 0) + coalesce((r.counts->>'not_found')::int, 0) + coalesce((r.counts->>'error')::int, 0))::int as looked_up
+        from workbook_runs r
+        join workbooks w on w.id = r.workbook_id
+        join workbook_columns c on c.workbook_id = r.workbook_id and c.id = r.column_id
+        where ${scope("w.workspace_id")} and r.finished_at > now() - interval '24 hours'
+          and c.operation in ('find_email', 'find_phone', 'company_data')
+        group by c.operation`
+  )) as unknown as Array<{ operation: string; found: number; looked_up: number }>;
+  const rate = (operation: string) => {
+    const row = rates.find((r) => r.operation === operation);
+    return row && row.looked_up > 0 ? Math.round((100 * row.found) / row.looked_up) : null;
+  };
+  // The nightly reconciliation (WB2-111) covers every workspace, so it is only read for the platform-wide report.
+  const reconciliation = workspaceId
+    ? null
+    : await one<{ open: number | null }>(
+        db,
+        sql`select (summary->>'open')::int as open from credit_reconciliation_runs where summary is not null order by started_at desc limit 1`
+      );
+
   const platform = "docs/runbooks/cops-platform.md";
   const commercial = "docs/runbooks/cops-commercial-credits.md";
   const onboarding = "docs/runbooks/cops-onboarding.md#a-step-is-stuck-in-executing";
   const analytics = "docs/runbooks/cops-analytics-ai.md";
+  const wbRunbook = "docs/runbooks/workbooks-v2-operations.md";
   return {
     generated_at: new Date().toISOString(),
     metrics: [
@@ -117,6 +162,16 @@ export async function loadOpsMetrics(db: Db, workspaceId: string | null, opts: {
       metric("payment_webhook_processing_p95_ms", "Payment webhook processing p95 (24 hours)", webhooks.processing_p95, "ms", 2000, 10_000, `${commercial}#reconcile-a-payment`),
       metric("workflow_steps_stuck", `Follow-up steps executing for over ${STUCK_STEP_MINUTES} minutes`, steps.stuck, "count", 1, 10, onboarding),
       metric("workflow_steps_failed_24h", "Follow-up steps failed (24 hours)", steps.failed, "count", 5, 25, onboarding),
+      metric("workbook_runs_failed_24h", "Workbook runs that failed (24 hours)", wb.failed, "count", 1, 10, `${wbRunbook}#run-failures-and-queue-lag`),
+      metric("workbook_run_failure_pct_24h", "Share of finished workbook runs that failed (24 hours)", wb.finished > 0 ? Math.round((100 * wb.failed) / wb.finished) : null, "percent", 10, 25, `${wbRunbook}#run-failures-and-queue-lag`),
+      metric("workbook_queue_oldest_seconds", "Oldest workbook run waiting to start", wb.queued_seconds, "seconds", 300, 1800, `${wbRunbook}#run-failures-and-queue-lag`),
+      metric("workbook_rows_stuck", "Workbook rows waiting on a provider for over 15 minutes", wb.stuck_rows, "count", 1, 100, `${wbRunbook}#run-failures-and-queue-lag`),
+      metric("workbook_imports_failed_24h", "Workbook imports that failed (24 hours)", wb.imports_failed, "count", 1, 10, `${wbRunbook}#import-and-export-failures`),
+      metric("workbook_exports_failed_24h", "Workbook exports that failed (24 hours)", wb.exports_failed, "count", 1, 10, `${wbRunbook}#import-and-export-failures`),
+      metric("workbook_find_rate_email_pct_24h", "Find work email rate (24 hours)", rate("find_email"), "percent", null, null, `${wbRunbook}#find-rates`),
+      metric("workbook_find_rate_phone_pct_24h", "Find phone rate (24 hours)", rate("find_phone"), "percent", null, null, `${wbRunbook}#find-rates`),
+      metric("workbook_find_rate_company_pct_24h", "Company data match rate (24 hours)", rate("company_data"), "percent", null, null, `${wbRunbook}#find-rates`),
+      metric("workbook_reconciliation_open", "Open workbook credit mismatches (last nightly run)", reconciliation?.open ?? null, "count", null, 1, `${wbRunbook}#billing-mismatch`),
       metric("analytics_feed_lag_seconds", "Analytics feed lag (oldest event not yet sent)", feed?.lag_seconds ?? null, "seconds", 900, 3600, `${analytics}#the-feed-is-behind-or-failing`),
       metric("analytics_feed_failing", "Analytics feed last batch failed", feed?.failing ?? null, "count", 1, null, `${analytics}#the-feed-is-behind-or-failing`),
     ],

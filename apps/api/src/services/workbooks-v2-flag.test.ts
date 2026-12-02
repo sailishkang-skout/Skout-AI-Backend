@@ -163,6 +163,36 @@ describe.skipIf(!hasDatabase)("WORKBOOKS_V2 feature flag", () => {
     expect((await loadWorkspaceAccess(db, other.workspaceId)).features.workbooks_v2).toBe(false);
   });
 
+  it("rollback (WB2-116): turning the switch off closes V2 at once, loses no workbook, leaves the legacy Workbooks alone, and turning it on brings everything back", async () => {
+    const u = await userIn(true);
+    const json = { ...as(u.email), "content-type": "application/json" };
+    const created = await app.inject({ method: "POST", url: "/api/v1/workbooks-v2", headers: json, payload: { name: "Rollback check" } });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().data.id as string;
+    const names = async () => (await app.inject({ method: "GET", url: "/api/v1/workbooks-v2", headers: as(u.email) }));
+
+    const setFlag = async (value: boolean) => {
+      await db.update(schema.entitlements).set({ value }).where(eq(schema.entitlements.workspaceId, u.workspaceId));
+      invalidateWorkspaceAccess(u.workspaceId);
+    };
+    await setFlag(false);
+    for (const url of ["/api/v1/workbooks-v2", `/api/v1/workbooks-v2/${id}`, `/api/v1/workbooks-v2/${id}/rows`, "/api/v1/workbooks-v2/status"]) {
+      const res = await app.inject({ method: "GET", url, headers: as(u.email) });
+      expect(res.statusCode, url).toBe(403);
+      expect(res.json(), url).toMatchObject({ code: "feature_disabled", feature: "workbooks_v2" });
+    }
+    expect((await app.inject({ method: "POST", url: `/api/v1/workbooks-v2/${id}/runs`, headers: json, payload: {} })).statusCode).toBe(403);
+    expect((await app.inject({ method: "GET", url: "/api/v1/workbooks", headers: as(u.email) })).statusCode).toBe(200);
+    // Switching off deletes nothing.
+    const [kept] = await db.select({ id: schema.workbooks.id, deletedAt: schema.workbooks.deletedAt }).from(schema.workbooks).where(eq(schema.workbooks.id, id));
+    expect(kept).toMatchObject({ id, deletedAt: null });
+
+    await setFlag(true);
+    const back = await names();
+    expect(back.statusCode).toBe(200);
+    expect(JSON.stringify(back.json())).toContain(id);
+  });
+
   it("feature.workbooks_v2 is platform-managed: a customer cannot grant it to themselves", async () => {
     const a = await userIn();
     const res = await app.inject({
