@@ -8,6 +8,8 @@ import type { Env } from "../config/env.js";
 import { creditsFor, type CellPrice } from "./workbook-billing.service.js";
 import { SubscriptionRestrictedError } from "./cops-subscription-access.js";
 import { recordRunFinished, recordRunStarted } from "./workbook-activity.service.js";
+import { WORKBOOK_ENTITY } from "./workbook-activity-log.js";
+import { writeCopsAudit } from "./cops-platform.service.js";
 import { sameCellValue } from "./workbook-cell-compare.js";
 import { recordCellChanges, trackingCellChanges } from "./workbook-cell-changes.js";
 import { cellFromResult } from "./workbook-cell-provenance.js";
@@ -368,6 +370,17 @@ export async function controlRun(db: Db, deps: { queue: RunQueue; holds: Workboo
         // A worker still finishing its last row keeps its lease, so the next one doesn't ask the same provider again.
         .set({ status: already, pauseReason: null, updatedAt: new Date() })
         .where(eq(workbookRuns.id, runId));
+      // Who paused or resumed a run is audited too (SEC-11); cancelling is recorded with the run's end.
+      await writeCopsAudit(tx, {
+        tenantId: actor.workspaceId,
+        actor: actor.userId ? { type: "user", id: actor.userId } : { type: "integration", id: null },
+        entityType: WORKBOOK_ENTITY,
+        entityId: workbookId,
+        action: `workbook.run.${action === "pause" ? "paused" : "resumed"}`,
+        after: { runId, columnId: run.columnId },
+        correlationId: actor.requestId || randomUUID(),
+        sourceChannel: "api",
+      });
       return;
     }
     await clearWaitingCells(tx, workbookId, run.columnId, runId);

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { refuseArchivedWrites } from "./legacy-workbook-read-only.js";
+import { guardLegacyWorkbookRoutes } from "./legacy-workbook-read-only.js";
 import { HttpError, errorResponse, requireWorkspaceId } from "../utils/http.js";
 import {
   WORKBOOK_COLUMN_TYPES,
@@ -33,7 +33,7 @@ function handleError(err: unknown, reply: { status: (code: number) => { send: (b
  * reading a run's computed cell values for the grid. See
  * docs/superpowers/specs/2026-09-05-workbook-flexible-columns-design.md. */
 export async function workbookColumnRoutes(app: FastifyInstance) {
-  refuseArchivedWrites(app);
+  guardLegacyWorkbookRoutes(app);
 
   app.post("/workbooks/:id/columns", async (request, reply) => {
     const { id } = request.params as { id: string };
