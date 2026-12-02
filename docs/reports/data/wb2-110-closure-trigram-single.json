@@ -1,0 +1,117 @@
+{
+ "before": {
+  "size": "688 MB|720928768",
+  "search": {
+   "Acme": [
+    323,
+    "scan",
+    "c9869b32595ec68497c460906037b80d 200"
+   ],
+   "Sharma": [
+    325,
+    "scan",
+    "2e8c675e431faee18612c6179c6b99f3 200"
+   ],
+   "Labs": [
+    368,
+    "scan",
+    "3ca835e3fb34ddbb98242f33726d35bf 200"
+   ],
+   "zzzz": [
+    309,
+    "scan",
+    "SET"
+   ],
+   "Berlin": [
+    318,
+    "scan",
+    "2339b0c1810cd86a70e7f4331c5e551a 200"
+   ],
+   "Olivia": [
+    326,
+    "scan",
+    "6fc3ad777a1cb909209b72655cefa540 200"
+   ],
+   "com": [
+    359,
+    "scan",
+    "8b410b48fa402f22c8cd6b111ecf53df 200"
+   ],
+   "ac": [
+    370,
+    "scan",
+    "38060a208069ef5172920c0dbdac2d4a 200"
+   ]
+  },
+  "writes": {
+   "insert 140k cells ms": [
+    1226,
+    1192,
+    1123
+   ],
+   "update 5k cells ms": [
+    24,
+    22,
+    19
+   ]
+  }
+ },
+ "after": {
+  "buildSeconds": 6.1,
+  "size": "895 MB|938352640",
+  "search": {
+   "Acme": [
+    13,
+    "scan",
+    "c9869b32595ec68497c460906037b80d 200"
+   ],
+   "Sharma": [
+    15,
+    "scan",
+    "2e8c675e431faee18612c6179c6b99f3 200"
+   ],
+   "Labs": [
+    19,
+    "scan",
+    "3ca835e3fb34ddbb98242f33726d35bf 200"
+   ],
+   "zzzz": [
+    0,
+    "scan",
+    "SET"
+   ],
+   "Berlin": [
+    12,
+    "scan",
+    "2339b0c1810cd86a70e7f4331c5e551a 200"
+   ],
+   "Olivia": [
+    13,
+    "scan",
+    "6fc3ad777a1cb909209b72655cefa540 200"
+   ],
+   "com": [
+    121,
+    "scan",
+    "8b410b48fa402f22c8cd6b111ecf53df 200"
+   ],
+   "ac": [
+    405,
+    "scan",
+    "38060a208069ef5172920c0dbdac2d4a 200"
+   ]
+  },
+  "writes": {
+   "insert 140k cells ms": [
+    4279,
+    3884,
+    3240
+   ],
+   "update 5k cells ms": [
+    67,
+    97,
+    41
+   ]
+  }
+ }
+}
