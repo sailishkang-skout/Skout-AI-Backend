@@ -77,14 +77,17 @@ Steps:
 **Who:** support investigates; Ops access with `credits:adjust` corrects.
 
 1. Ask for the request ids (`X-Request-Id`, starting `req_`) and the dates. Logs are kept 90 days.
-2. Look at the requests and the charges (read-only):
+2. Look at the requests and the charges (read-only). The customer sees `req_` and 32 hex characters; the
+   database stores the same id as a UUID with dashes, so the queries convert it:
 
    ```sql
    select created_at, method, endpoint, status_code, error_code, credits_charged, price_applied, api_key_id
-   from api_request_log where workspace_id = '<workspace>' and request_id = '<req_...>';
+   from api_request_log where workspace_id = '<workspace>'
+     and request_id = regexp_replace(substr('<req_...>', 5), '^(.{8})(.{4})(.{4})(.{4})(.{12})$', '\1-\2-\3-\4-\5');
 
    select created_at, kind, action, amount, reference_id, api_key_id
-   from credit_transactions where workspace_id = '<workspace>' and reference_id = '<req_...>';
+   from credit_transactions where workspace_id = '<workspace>'
+     and reference_id = regexp_replace(substr('<req_...>', 5), '^(.{8})(.{4})(.{4})(.{4})(.{12})$', '\1-\2-\3-\4-\5');
    ```
 
 3. Compare with the rules: failed calls, 4xx, 5xx, no result, idempotent replays and the same datum within 30 days cost 0.
@@ -124,6 +127,6 @@ Workspaces with their own override keep it. Prices that only Workbooks use can't
 |---|---|
 | 1 | Disable, enable, list and revoke routes: `cops-api-settings.routes.test.ts`, `cops-public-api-keys.routes.test.ts` |
 | 2 | Suspend: `cops-public-api-keys.routes.test.ts`. The Vercel rule was not tried |
-| 3 | Not tried end to end. The stable id secret is covered by `public-api/ids.test.ts` |
-| 4 | Not tried end to end. Ledger rules are covered by `api-credits.service.test.ts` |
+| 3 | Steps 1, 4 and the undo: `apps/api/src/public-api/runbooks.test.ts`. Emailing owners was not tried |
+| 4 | Every step, with the SQL above run as written: `apps/api/src/public-api/runbooks.test.ts` |
 | 5 | `cops-api-prices.routes.test.ts`, `api-pricing.service.test.ts` |
