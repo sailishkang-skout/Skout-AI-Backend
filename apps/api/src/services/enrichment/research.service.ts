@@ -943,6 +943,86 @@ export async function getOverview(db: Db, workspaceId: string) {
   };
 }
 
+const INSIGHT_WEEKS = 8;
+const INSIGHT_TOP = 6;
+
+/** The charts on the LinkedIn overview: who was captured, where they work, and who moved. */
+export async function getOverviewInsights(db: Db, workspaceId: string) {
+  const day = new Date();
+  // Weeks start on Monday, in UTC, as date_trunc('week') has them.
+  const monday = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() - ((day.getUTCDay() + 6) % 7)));
+  const since = new Date(monday.getTime() - (INSIGHT_WEEKS - 1) * 7 * 86_400_000);
+  const companyName = sql<string>`coalesce(${companies.name}, ${snap("companyName")})`;
+  const week = sql<string>`to_char(date_trunc('week', ${enrichmentCaptureRuns.startedAt} at time zone 'UTC'), 'YYYY-MM-DD')`;
+  const [topCompanies, captures, changes] = await Promise.all([
+    peopleFrom(
+      db.select({
+        // Grouped by position: drizzle binds the key again in each copy of the expression.
+        name: companyName,
+        people: count(),
+        verified: sql<number>`count(*) filter (where ${VERIFIED_SQL})::int`,
+      })
+    )
+      .where(and(eq(prospectActivations.workspaceId, workspaceId), sql`nullif(trim(${companyName}), '') is not null`))
+      .groupBy(sql`1`)
+      .orderBy(sql`2 desc, 1`)
+      .limit(INSIGHT_TOP),
+    db
+      .select({
+        week,
+        captured: sql<number>`coalesce(sum(${enrichmentCaptureRuns.leadsReceived} - ${enrichmentCaptureRuns.leadsRejected}), 0)::int`,
+        rejected: sql<number>`coalesce(sum(${enrichmentCaptureRuns.leadsRejected}), 0)::int`,
+      })
+      .from(enrichmentCaptureRuns)
+      .where(and(eq(enrichmentCaptureRuns.workspaceId, workspaceId), gte(enrichmentCaptureRuns.startedAt, since)))
+      .groupBy(sql`1`),
+    db
+      .select({
+        person: enrichmentChangeEvents.entityId,
+        oldValue: enrichmentChangeEvents.oldValue,
+        newValue: enrichmentChangeEvents.newValue,
+      })
+      .from(enrichmentChangeEvents)
+      .where(
+        and(
+          eq(enrichmentChangeEvents.workspaceId, workspaceId),
+          eq(enrichmentChangeEvents.isJobChange, true),
+          gte(enrichmentChangeEvents.detectedAt, new Date(Date.now() - 180 * 86_400_000))
+        )
+      )
+      .orderBy(desc(enrichmentChangeEvents.detectedAt))
+      .limit(500),
+  ]);
+  const captureByWeek = new Map(captures.map((row) => [row.week, row]));
+  const weeks = Array.from({ length: INSIGHT_WEEKS }, (_, i) => new Date(since.getTime() + i * 7 * 86_400_000).toISOString().slice(0, 10));
+  // One person's move is counted once, however many rows or captures recorded it.
+  const moves = new Map<string, { from: string; to: string; people: Set<string> }>();
+  for (const change of changes) {
+    const from = roleOf(change.oldValue).company;
+    const to = roleOf(change.newValue).company;
+    if (!from || !to || normalizedCompanyName(from) === normalizedCompanyName(to)) continue;
+    const key = `${normalizedCompanyName(from)}>${normalizedCompanyName(to)}`;
+    const move = moves.get(key) ?? { from, to, people: new Set<string>() };
+    move.people.add(change.person);
+    moves.set(key, move);
+  }
+  return {
+    topCompanies: (topCompanies as Array<{ name: string; people: number; verified: number }>).map((row) => ({
+      name: row.name,
+      people: Number(row.people),
+      verified: Number(row.verified),
+    })),
+    capturesByWeek: weeks.map((start) => ({
+      week: start,
+      captured: Number(captureByWeek.get(start)?.captured ?? 0),
+      rejected: Number(captureByWeek.get(start)?.rejected ?? 0),
+    })),
+    jobMoves: [...moves.values()]
+      .map((move) => ({ ...move, people: move.people.size }))
+      .sort((a, b) => b.people - a.people || a.to.localeCompare(b.to)).slice(0, INSIGHT_TOP),
+  };
+}
+
 // ── ProspectEvidence / AccountEvidence (stable read contract for sequence drafting) ───────────
 
 export async function getProspectEvidence(db: Db, workspaceId: string, prospectId: string) {
@@ -1035,6 +1115,7 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
   // WB2-027: the person leaves every Workbooks V2 workbook too. Import files first; they can't join the transaction.
   const subject = await erasureSubject(db, workspaceId, { prospectId });
   const files = await eraseFromImportFiles(db, storage, workspaceId, subject);
+  const changed = new Set<string>();
   const result = await db.transaction(async (tx) => {
     const [activation] = await tx
       .select({ prospectId: prospectActivations.prospectId })
@@ -1053,7 +1134,7 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
     // before the rows of anything else.
     const eraser = { workspaceId, userId: actor.userId };
     const known = await erasureSubject(tx as unknown as Db, workspaceId, { prospectId });
-    const erased = await eraseFromWorkbooks(tx as unknown as Db, eraser, known);
+    const erased = await eraseFromWorkbooks(tx as unknown as Db, eraser, known, changed);
     await eraseFromApiRecords(tx as unknown as Db, workspaceId, known);
     let evidenceRemoved = await deleteCaptureEvidence(tx, workspaceId, "prospect", [prospectId]);
     let contactRemoved = false;
@@ -1117,7 +1198,7 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
     return { deletedId: prospectId, evidenceRemoved, contactRemoved, workbookRowsRemoved: erased.rowsRemoved };
   });
   // Exports that were reading or finishing while the person was being deleted (SEC-8).
-  await eraseFromExportsAfter(db, storage, workspaceId, subject);
+  await eraseFromExportsAfter(db, storage, workspaceId, subject, changed);
   return result;
 }
 

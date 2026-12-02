@@ -1,4 +1,4 @@
-import { and, eq, ilike, isNull, or } from "drizzle-orm";
+import { and, desc, eq, ilike, isNull, or } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, recordEvidence, getLatestEvidenceByAttribute } from "@skout/db";
 import type { CompanyCreateInput, CompanyUpdateInput } from "@skout/shared";
@@ -117,6 +117,8 @@ export class CompaniesService {
       .select()
       .from(companies)
       .where(and(...conditions))
+      // Newest first. The id breaks ties so pages never repeat or skip a row.
+      .orderBy(desc(companies.createdAt), desc(companies.id))
       .limit(options.limit)
       .offset(options.offset);
 

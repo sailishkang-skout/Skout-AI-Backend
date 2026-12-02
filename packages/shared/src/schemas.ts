@@ -341,6 +341,8 @@ export const searchProspectsResponseSchema = z.object({
   cached: z.boolean(),
   creditsUsed: z.number().int().min(0).optional(),
   source: z.enum(["opensearch", "demo", "vendor"]).optional(),
+  /** True when the typed query was fully turned into filters and was not also searched as free text. */
+  queryConsumed: z.boolean().optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -826,6 +828,7 @@ export const meetingListQuerySchema = paginationQuerySchema.extend({
   /** Calendar view — filters on scheduledAt, inclusive. */
   from: z.string().datetime().optional(),
   to: z.string().datetime().optional(),
+  sort: z.enum(["asc", "desc"]).default("asc"),
 });
 
 export const meetingCreateSchema = z.object({

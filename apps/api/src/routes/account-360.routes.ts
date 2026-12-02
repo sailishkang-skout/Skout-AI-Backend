@@ -88,13 +88,13 @@ export async function account360Routes(app: FastifyInstance) {
       const companyContacts = await app.db
         .select()
         .from(contacts)
-        .where(scopedTo(contacts, request.workspaceId, eq(contacts.companyId, companyId)))
+        .where(scopedTo(contacts, request.workspaceId, eq(contacts.companyId, companyId), isNull(contacts.deletedAt)))
         .limit(50);
 
       const companyDeals = await app.db
         .select()
         .from(deals)
-        .where(scopedTo(deals, request.workspaceId, eq(deals.companyId, companyId)))
+        .where(scopedTo(deals, request.workspaceId, eq(deals.companyId, companyId), isNull(deals.deletedAt)))
         .limit(50);
 
       const timeline = await app.db
@@ -1393,8 +1393,7 @@ export async function copsAccount360Routes(app: FastifyInstance, opts: { db: Db 
 
 /**
  * Pipeline stage -> COPS opportunity lifecycle state. Closed flags win over names. Names are the
- * default pipeline (Qualified -> Discovery -> Demo -> Commercial -> Contracting -> Payment/Procurement
- * -> Closed); a custom stage with no mapping returns null and the move is refused (422).
+ * default pipeline (Qualified -> Discovery -> Demo -> Payment/Procurement -> Closed); a custom stage with no mapping returns null and the move is refused (422).
  */
 export function stageToLifecycleState(stage: {
   name: string;

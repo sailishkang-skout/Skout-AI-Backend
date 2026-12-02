@@ -155,20 +155,23 @@ describe.skipIf(!hasDatabase)("Workbooks security review findings", () => {
     ]);
     const storage = importStorage(config)!;
     const file = path.join(dir, "export.csv");
-    const exportOf = async (name: string, text: string) => {
+    const exportOf = async (name: string, text: string, workbookId = id) => {
       await writeFile(file, text);
       const key = `workbook-exports/${u.workspaceId}/${name}.csv`;
       await storage.put(key, file);
-      const [made] = await db.insert(schema.workbookExports).values({ workbookId: id, createdBy: u.userId, status: "ready", delivery: "email", request: {}, rowsTotal: 1, fileKey: key }).returning();
+      const [made] = await db.insert(schema.workbookExports).values({ workbookId, createdBy: u.userId, status: "ready", delivery: "email", request: {}, rowsTotal: 1, fileKey: key }).returning();
       return { id: made!.id, key };
     };
     const holding = await exportOf("holding", `"Email"\r\n"${email}"\r\n`);
-    const clean = await exportOf("clean", `"Email"\r\n"${other}"\r\n`);
+    // Of the same workbook, without a line naming them: it may still be about them (WB2-090), so it goes too.
+    const unnamed = await exportOf("unnamed", `"Name"\r\n"Erase Me"\r\n`);
+    const elsewhere = (await call(u, "POST", "/workbooks-v2", { name: "Elsewhere" })).json().data.id as string;
+    const clean = await exportOf("clean", `"Email"\r\n"${other}"\r\n`, elsewhere);
 
     const subject = await erasureSubject(db, u.workspaceId, { email });
     const files = await eraseFromImportFiles(db, storage, u.workspaceId, subject);
     const removed = await db.transaction(async (tx) => eraseFromWorkbooks(tx as never, { workspaceId: u.workspaceId, userId: u.userId }, subject));
-    expect(files.exportsRemoved).toBe(1);
+    expect(files.exportsRemoved).toBe(2);
     expect(removed).toMatchObject({ rowsRemoved: 1, legacyResultsRemoved: 3 });
 
     const grid = await call(u, "GET", `/workbooks/${f.id}/runs/${oldRun!.id}/rows`);
@@ -184,9 +187,9 @@ describe.skipIf(!hasDatabase)("Workbooks security review findings", () => {
     // A row still to be delivered is looked up afresh; the erased row's turn will find it gone.
     const waiting = await db.select().from(schema.workbookRunRows).where(eq(schema.workbookRunRows.runId, paused));
     expect(waiting.map((r) => [r.status, r.plannedAs, r.result])).toEqual([["pending", "run", null], ["pending", "run", null]]);
-    const exports = await db.select().from(schema.workbookExports).where(inArray(schema.workbookExports.id, [holding.id, clean.id]));
-    expect(Object.fromEntries(exports.map((e) => [e.id, e.fileKey]))).toEqual({ [holding.id]: null, [clean.id]: clean.key });
-    expect(await storage.open(holding.key)).toBeNull();
+    const exports = await db.select().from(schema.workbookExports).where(inArray(schema.workbookExports.id, [holding.id, unnamed.id, clean.id]));
+    expect(Object.fromEntries(exports.map((e) => [e.id, e.fileKey]))).toEqual({ [holding.id]: null, [unnamed.id]: null, [clean.id]: clean.key });
+    for (const gone of [holding, unnamed]) expect(await storage.open(gone.key)).toBeNull();
     // Doing it again finds nothing.
     const again = await db.transaction(async (tx) => eraseFromWorkbooks(tx as never, { workspaceId: u.workspaceId, userId: u.userId }, subject));
     expect(again).toMatchObject({ rowsRemoved: 0, legacyResultsRemoved: 0 });

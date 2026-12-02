@@ -95,7 +95,7 @@ const APP_ROUTES = [
   { path: "/deliverability", purpose: "Inboxes, domains, warmup, deliverability" },
   { path: "/ai/review", purpose: "Approve/reject AI email drafts" },
   { path: "/analytics", purpose: "Usage and performance analytics" },
-  { path: "/settings/crm", purpose: "HubSpot connect / import / export" },
+  { path: "/settings/integrations?open=hubspot", purpose: "HubSpot connect / import / export" },
   { path: "/settings/integrations", purpose: "Messaging and import integrations" },
   { path: "/settings/data-providers", purpose: "BYOK enrichment API keys" },
   { path: "/settings/team", purpose: "Invite teammates and manage roles" },

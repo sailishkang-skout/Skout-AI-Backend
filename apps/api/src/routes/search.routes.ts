@@ -10,6 +10,9 @@ import {
 import { mergeTranslatedFilters, translateNaturalLanguageQuery } from "../services/nl-search.service.js";
 import { HttpError, apiError, requireWorkspaceId } from "../utils/http.js";
 
+/** People shown before the first search. */
+const PREVIEW_SIZE = 20;
+
 export async function searchRoutes(app: FastifyInstance) {
   app.post("/search/prospects", async (request, reply) => {
     const workspaceId = requireWorkspaceId(request);
@@ -20,14 +23,19 @@ export async function searchRoutes(app: FastifyInstance) {
     // as a second, separate search path.
     let nlMethod: "llm" | "heuristic" | null = null;
     let nlUnverified = false;
+    let queryConsumed = false;
     if (body.query && body.query.trim()) {
       // cSpell:ignore openrouter OPENROUTER
-      const { filters: translated, method, unverified } = await translateNaturalLanguageQuery(body.query, {
+      const translation = await translateNaturalLanguageQuery(body.query, {
         openrouterApiKey: app.config.OPENROUTER_API_KEY,
       });
-      nlMethod = method;
-      nlUnverified = unverified;
-      body = { ...body, filters: mergeTranslatedFilters(body.filters ?? {}, translated) };
+      nlMethod = translation.method;
+      nlUnverified = translation.unverified;
+      queryConsumed = translation.queryConsumed;
+      body = { ...body, filters: mergeTranslatedFilters(body.filters ?? {}, translation.filters) };
+      // The filters now say everything the sentence said (leftovers are in `keyword`), so the
+      // raw words are not also matched as free text, which would only add noise.
+      if (queryConsumed) body = { ...body, query: undefined };
     }
 
     app.log.info({ parsedFilters: body.filters, query: body.query, nlMethod, workspaceId }, "search parsed");
@@ -85,6 +93,8 @@ export async function searchRoutes(app: FastifyInstance) {
       page: result.page,
       pageSize: result.pageSize,
       filters: body.filters,
+      // Tells the UI the typed sentence is now fully shown as filter tokens.
+      queryConsumed,
       ...("source" in result && result.source ? { source: result.source } : {}),
     };
 
@@ -96,6 +106,19 @@ export async function searchRoutes(app: FastifyInstance) {
       creditsUsed: creditCost,
       ...(nlMethod ? { nlMethod, nlUnverified } : {}),
     });
+  });
+
+  // What Search & Discover shows on arrival. Free, and says nothing about how many people exist.
+  app.get("/search/prospects/preview", async (request, reply) => {
+    requireWorkspaceId(request);
+    const svc = createSearchService(app.config, app.db || ({} as any));
+    try {
+      return reply.send({ results: await svc.previewProspects(PREVIEW_SIZE) });
+    } catch (err) {
+      // The page still works without examples.
+      request.log.warn({ err }, "prospect preview unavailable");
+      return reply.send({ results: [] });
+    }
   });
 
   app.get("/search/prospects/:id", async (request, reply) => {

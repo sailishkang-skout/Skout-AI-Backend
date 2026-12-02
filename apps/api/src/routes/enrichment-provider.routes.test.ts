@@ -446,7 +446,7 @@ describe("ENR-04 provider connections", () => {
     const res = await get("/enrichment/providers");
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(body.providers[0]).toMatchObject({ id: "unipile", legalStatus: "pending_legal_review", permitted: false });
+    expect(body.providers[0]).toMatchObject({ id: "unipile", legalStatus: "approved", permitted: false });
     expect(body.connections[0]).toMatchObject({ provider: "unipile", externalAccountId: "unipile-account-1", status: "active", credentialSource: "platform" });
     expect(res.body).not.toContain("platform-unipile-key");
     expect(Object.keys(body.connections[0])).not.toEqual(expect.arrayContaining(["credentialRef", "apiKey", "keyHint"]));

@@ -4,9 +4,9 @@ Which external providers Skout may call to enrich a person or company, and on wh
 The machine-readable half of this document is
 `apps/api/src/services/enrichment/provider-policy.ts`; the two must agree.
 
-**Status: no provider is approved for LinkedIn profile enrichment.** Legal review is open (see
-"Open decisions"). Until it closes, every provider job that would call a provider ends
-`ACTION_REQUIRED / PROVIDER_NOT_PERMITTED` and makes no external request.
+**Status: Unipile is approved for LinkedIn profile enrichment** (product owner, 2026-11-30). It stays
+off in any environment that does not list it in `ENRICHMENT_PERMITTED_PROVIDERS`; there, every
+provider job ends `ACTION_REQUIRED / PROVIDER_NOT_PERMITTED` and makes no external request.
 
 ## How a provider becomes usable
 
@@ -23,7 +23,7 @@ without a deploy.
 
 | Provider | Used for | Legal status | States a verification status for contact data | Raw response kept |
 | --- | --- | --- | --- | --- |
-| Unipile (API v2) | LinkedIn person / company profile through a workspace-connected LinkedIn account | **Pending legal review** | No | 90 days |
+| Unipile (API v2) | LinkedIn person / company profile through a workspace-connected LinkedIn account | **Approved** (2026-11-30) | No | 90 days |
 
 The contact waterfall (Hunter, MillionVerifier, ZeroBounce, NeverBounce, People Data Labs,
 Datagma, Kaspr, Lusha, ContactOut) predates this document and is unchanged by ENR-04. Those
@@ -77,7 +77,8 @@ through the existing person delete.
 
 ## Open decisions (Legal)
 
-These are not engineering decisions and are not made in this change.
+These are not engineering decisions. Unipile was approved by the product owner on 2026-11-30; the
+sign-off reference and the answers to 1 to 4 still have to be recorded here before that change merges.
 
 | # | Decision | Needed for |
 | --- | --- | --- |

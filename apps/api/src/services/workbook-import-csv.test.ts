@@ -217,6 +217,15 @@ describe("report values", () => {
     for (const risky of hidden) expect(csvCell(risky), JSON.stringify(risky)).toBe(`"'${risky.replace(/"/g, '""')}"`);
   });
 
+  it("looks past characters Unicode says to ignore, and the blank braille pattern", () => {
+    for (const risky of ["\u034f=1", "\ufe0f+1", "\u3164-1", "\u115f@SUM", "\u{e0041}=1", "\u2800=1", "\u2066=1", "\u180e=1"]) expect(csvCell(risky), JSON.stringify(risky)).toBe(`"'${risky}"`);
+  });
+
+  it("copes with text that is not well formed, and changes nothing in it", () => {
+    for (const odd of ["\ud800", "a\udc00b", "\ufffd", "e\u0301", "\u{1f600} hi", "\ud800=1"]) expect(csvCell(odd)).toBe(`"${odd}"`);
+    expect(csvCell("=\ud800")).toBe(`"'=\ud800"`);
+  });
+
   it("leaves ordinary text, however it is spaced or punctuated", () => {
     for (const plain of ["", " ", "  Ada ", "a=b", "x - y", "name@example.com", "12.5", "(=)", "'=already", "line one\nline two", "caf\u00e9, ok"]) expect(csvCell(plain)).toBe(`"${plain}"`);
   });

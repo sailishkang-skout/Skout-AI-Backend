@@ -16,7 +16,9 @@ const columns = new Set(vectors.columns);
 /** The cases the browser's copy runs too (WB2-061). */
 describe("shared formula cases", () => {
   it("belong to this engine: after changing it, update the hash here and copy both files to the frontend", () => {
-    expect(createHash("sha256").update(read("./workbook-formula.ts")).digest("hex")).toBe(vectors.engineSha256);
+    // Hash with LF endings, so a Windows checkout (core.autocrlf) gives the same result.
+    const engine = read("./workbook-formula.ts").toString("utf8").replace(/\r\n/g, "\n");
+    expect(createHash("sha256").update(engine).digest("hex")).toBe(vectors.engineSha256);
   });
 
   it.each(vectors.cases.map((c) => [c.name, c] as const))("%s", (_name, c) => {

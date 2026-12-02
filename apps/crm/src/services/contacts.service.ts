@@ -1,4 +1,4 @@
-import { and, eq, ilike, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, recordEvidence, getLatestEvidenceByAttribute } from "@skout/db";
 import type { ContactCreateInput, ContactUpdateInput } from "@skout/shared";
@@ -87,7 +87,13 @@ export class ContactsService {
     if (options.search) {
       const term = `%${options.search}%`;
       conditions.push(
-        or(ilike(contacts.firstName, term), ilike(contacts.lastName, term), ilike(contacts.email, term))!
+        or(
+          ilike(contacts.firstName, term),
+          ilike(contacts.lastName, term),
+          ilike(contacts.email, term),
+          // "Priya Shah" spans both name columns.
+          sql`(${contacts.firstName} || ' ' || coalesce(${contacts.lastName}, '')) ilike ${term}`
+        )!
       );
     }
 
@@ -95,6 +101,8 @@ export class ContactsService {
       .select()
       .from(contacts)
       .where(and(...conditions))
+      // Newest first. The id breaks ties so pages never repeat or skip a row.
+      .orderBy(desc(contacts.createdAt), desc(contacts.id))
       .limit(options.limit)
       .offset(options.offset);
 

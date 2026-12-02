@@ -1,5 +1,5 @@
 import { appendCopsEvent, createCopsEvent } from "@skout/shared";
-import { and, eq, gte, isNull, lt, lte } from "drizzle-orm";
+import { and, asc, eq, gte, isNull, lt, lte, sql } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema } from "@skout/db";
 import type { TaskCreateInput, TaskUpdateInput } from "@skout/shared";
@@ -91,6 +91,8 @@ export class TasksService {
       .select()
       .from(tasks)
       .where(and(...conditions))
+      // Most urgent first; undated last. The id breaks ties so pages never repeat or skip a row.
+      .orderBy(sql`${tasks.dueDate} asc nulls last`, asc(tasks.id))
       .limit(options.limit)
       .offset(options.offset);
 

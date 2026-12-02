@@ -19,6 +19,7 @@ import { ensureContactLinkedToProspect } from "../services/prospect-crm-link.ser
 import { assertCaptureEnabled, CaptureError } from "../services/enrichment/capture-ingest.service.js";
 import { isCurrentEmployerChange } from "../services/enrichment/capture-identity.js";
 import { auditEntityId } from "../utils/audit-entity-id.js";
+import { getWorkspaceCompany, listWorkspaceCompanies, saveWorkspaceCompany } from "../services/workspace-companies.service.js";
 
 const log = createLogger("prospect.routes");
 const { companyPersonDiscoveries, enrichmentSnapshots, enrichmentChangeEvents } = schema;
@@ -238,6 +239,32 @@ const manualProspectSchema = z.object({
   enrichFields: z.array(z.enum(["company", "email", "validation", "phone"])).optional(),
 });
 
+const companyDetailsSchema = z.object({
+  industry: z.string().optional(),
+  subIndustry: z.string().optional(),
+  companyDescription: z.string().max(5000).optional(),
+  keywords: z.array(z.string()).optional(),
+  country: z.string().optional(),
+  state: z.string().optional(),
+  city: z.string().optional(),
+  companySize: z.string().optional(),
+  employeeCount: z.number().int().min(1).optional(),
+  companyStage: z.string().optional(),
+  annualRevenue: z.string().optional(),
+  revenueRange: z.string().optional(),
+  totalFundingRaised: z.string().optional(),
+  lastFundingDate: z.string().optional(),
+  lastFundingRound: z.string().optional(),
+  investors: z.array(z.string()).optional(),
+  crmUsed: z.string().optional(),
+  techStackKeywords: z.array(z.string()).optional(),
+});
+
+const manualCompanySchema = companyDetailsSchema.extend({
+  name: z.string().trim().min(1).max(300),
+  domain: z.string().trim().min(1).max(300),
+});
+
 const snapshotSchema = z.object({
   prospectId: z.string().optional(),
   companyId: z.string().optional(),
@@ -300,6 +327,26 @@ const activateBodySchema = z.object({
 });
 
 export async function prospectRoutes(app: FastifyInstance) {
+  // Companies to pick as a person's current company on Add prospect.
+  app.get("/prospects/companies", async (request, reply) => {
+    const workspaceId = requireWorkspaceId(request);
+    if (!request.userId) throw new HttpError("unauthorized", 401);
+    await assertPermission(app.db!, workspaceId, request.userId, "enrichment:read");
+    const { q } = z.object({ q: z.string().max(200).optional() }).parse(request.query ?? {});
+    return reply.send({ data: await listWorkspaceCompanies(app.db!, workspaceId, q ?? "") });
+  });
+
+  // Add company: saved once, then picked for each person who works there.
+  app.post("/prospects/companies", { config: { rateLimit: { max: 30, timeWindow: 60000 } } }, async (request, reply) => {
+    const workspaceId = requireWorkspaceId(request);
+    if (!request.userId) throw new HttpError("unauthorized", 401);
+    await assertPermission(app.db!, workspaceId, request.userId, "enrichment:enrich");
+    const { name, domain, ...details } = manualCompanySchema.parse(request.body ?? {});
+    if (!normalizeDomain(domain)) throw new HttpError("Enter the company's website or domain", 422);
+    const company = await saveWorkspaceCompany(app.db!, workspaceId, request.userId, { name, domain, details });
+    return reply.status(201).send({ data: company });
+  });
+
   // Manual lead entry — OpenSearch index + workspace activation + optional enrich/list add.
   app.post("/prospects/manual", { config: { rateLimit: { max: 20, timeWindow: 60000 } } }, async (request, reply) => {
     const body = manualProspectSchema.parse(request.body ?? {});
@@ -309,6 +356,19 @@ export async function prospectRoutes(app: FastifyInstance) {
 
     const domain = normalizeDomain(body.companyDomain);
     const companyId = generateCompanyId(domain);
+    const saved = await getWorkspaceCompany(app.db!, workspaceId, companyId);
+    if (saved) {
+      const d = saved.details;
+      body.companyName ??= saved.name;
+      body.industry ??= d.industry;
+      body.subIndustry ??= d.subIndustry;
+      body.country ??= d.country;
+      body.state ??= d.state;
+      body.city ??= d.city;
+      body.employeeCount ??= d.employeeCount;
+      body.companyStage ??= d.companyStage;
+      body.lastFundingRound ??= d.lastFundingRound;
+    }
     const prospectId = body.email
       ? generateProspectId(domain, body.email)
       : generateCompanyId(`${domain}:${body.fullName}`);
