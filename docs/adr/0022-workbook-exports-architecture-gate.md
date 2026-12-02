@@ -24,7 +24,7 @@ Prepared for the reviewer; they are not a sign-off.
 | Audit without values | Records hold export id, scope, column ids, row count and outcome. Never cell values or filter text. |
 | File protection and erasure | Key built from ids; bucket blocks public access, is encrypted and requires TLS. The key is recorded before the file is written. Erasure refuses downloads, then deletes every version. |
 
-Open for the reviewer, besides the questions below: the bucket has no `NoncurrentVersionExpiration` rule, so versions left by anything that deletes without purging (list exports, import files) are kept indefinitely in versioned environments. Adding one changes retention and needs a decision.
+Open for the reviewer, besides the questions below: the bucket has no `NoncurrentVersionExpiration` rule, so versions left by anything that deletes without purging (list exports, import files) are kept indefinitely in versioned environments. Adding one changes retention and needs a decision. That bucket definition is for AWS, which is shut off; on the Cloud Storage staging bucket the open item is soft delete (see `docs/ops/workbooks-v2-exports-staging-verification.md`).
 
 ## Questions for the reviewer
 1. Is request-and-progress state of its own acceptable, or should it move onto a shared async-job table?

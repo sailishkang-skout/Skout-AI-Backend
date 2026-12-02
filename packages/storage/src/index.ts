@@ -306,22 +306,50 @@ export async function deleteLocalDocument(key: string): Promise<void> {
   await rm(path.join(defaultLocalDocumentDir(), key), { force: true });
 }
 
+/** An answer that means there is nothing there to delete. S3 deletes a missing object quietly; others may not. */
+const isMissing = (error: unknown) => {
+  const e = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+  return e.name === "NoSuchKey" || e.name === "NoSuchVersion" || e.$metadata?.httpStatusCode === 404;
+};
+const unsupported = (error: unknown) => {
+  const e = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+  return e.name === "NotImplemented" || e.$metadata?.httpStatusCode === 501;
+};
+
 /**
  * Removes every stored copy of one object: in a versioned bucket a plain delete only hides it, so each version and
- * delete marker is deleted by its id. Works the same on a bucket without versioning. Needs permission to list and
- * delete versions. Removing an object that is not there is not an error.
+ * delete marker is then deleted by its id. A store that cannot list versions keeps none, and the plain delete is all
+ * there is. Needs permission to list and delete versions. Removing an object that is not there is not an error; a copy
+ * still listed afterwards is one.
  */
 export async function purgeObject(bucket: string, key: string): Promise<void> {
   const client = createS3Client();
-  let from: { KeyMarker?: string; VersionIdMarker?: string } = {};
-  for (;;) {
-    const page = await client.send(new ListObjectVersionsCommand({ Bucket: bucket, Prefix: key, ...from }));
-    // The prefix also matches longer keys; only this one goes.
-    for (const found of [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]) {
-      if (found.Key === key) await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key, VersionId: found.VersionId }));
+  const remove = async (VersionId?: string) => {
+    try {
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key, ...(VersionId ? { VersionId } : {}) }));
+    } catch (error) {
+      if (!isMissing(error)) throw error;
     }
-    if (!page.IsTruncated) return;
-    from = { KeyMarker: page.NextKeyMarker, VersionIdMarker: page.NextVersionIdMarker };
+  };
+  /** The ids of what is still listed under exactly this key. */
+  const listed = async () => {
+    const found: Array<string | undefined> = [];
+    let from: { KeyMarker?: string; VersionIdMarker?: string } = {};
+    for (;;) {
+      const page = await client.send(new ListObjectVersionsCommand({ Bucket: bucket, Prefix: key, ...from }));
+      // The prefix also matches longer keys; only this one counts.
+      for (const entry of [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]) if (entry.Key === key) found.push(entry.VersionId);
+      if (!page.IsTruncated) return found;
+      from = { KeyMarker: page.NextKeyMarker, VersionIdMarker: page.NextVersionIdMarker };
+    }
+  };
+  await remove();
+  try {
+    for (const id of await listed()) if (id) await remove(id);
+    const left = await listed();
+    if (left.length) throw new Error(`${left.length} stored copies of an object could not be deleted`);
+  } catch (error) {
+    if (!unsupported(error)) throw error;
   }
 }
 

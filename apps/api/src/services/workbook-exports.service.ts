@@ -406,8 +406,8 @@ export async function runExportJob(db: Db, config: Env, storage: ImportStorage, 
         if (!going) throw new Stopped();
       });
       await pipeline(Readable.from(chunks, { objectMode: false }), createWriteStream(file, { mode: 0o600 }));
-      // What an earlier attempt stored must not live on as an older version.
-      await storage.purge(key);
+      // What an earlier attempt stored must not live on as an older version. Only an attempt that recorded the key can have stored one.
+      if (row.fileKey) await storage.purge(key);
       await storage.put(key, file);
     });
   } catch (error) {

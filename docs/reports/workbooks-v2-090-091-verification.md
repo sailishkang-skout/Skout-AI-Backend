@@ -1,6 +1,6 @@
 # WB2-090 and WB2-091: verification, 2 December 2026
 
-Local integration only: real Redis, a MinIO server with a versioned bucket, a Mailpit SMTP server and a throwaway Postgres, with the API and its worker running. **This is not staging or production verification:** no AWS S3, no mail provider, no deployed queue.
+Local integration only: real Redis, a MinIO server with a versioned bucket, a Mailpit SMTP server and a throwaway Postgres, with the API and its worker running. **This is not staging or production verification:** no Google Cloud Storage, no mail provider, no deployed queue. A staging environment exists (see `docs/ops/workbooks-v2-exports-staging-verification.md`); nothing was run against it.
 
 ## Found and fixed
 | Found | Shown by | Fix |
@@ -11,6 +11,11 @@ Local integration only: real Redis, a MinIO server with a versioned bucket, a Ma
 | In a versioned bucket a delete left every version, and the bucket has no rule that expires old versions | `purge-object.s3.test.ts`; `infra/lib/constructs/skout-storage.ts` | every version and delete marker is deleted |
 | After one Redis outage, large exports answered 503 until the API restarted | live run; failing test | the export queue asks its own connection each time |
 | Invisible characters outside the earlier classes (for example U+034F, U+3164, U+2800) could precede a formula unprefixed | unit tests | added to the guard |
+
+## Erasure on the deployed storage
+- Access to an export is refused as soon as the erasure marks it, whatever storage does.
+- Physical deletion is shown only against MinIO (versioned) and in unit tests. Not shown on Cloud Storage.
+- If soft delete is on for the staging bucket (the Cloud Storage default; Terraform sets no policy), a deleted export stays restorable by a storage administrator for 7 days. **Erasure is not physically complete until that ends**, unless soft delete is turned off.
 
 ## Local integration results
 | Check | Result |
