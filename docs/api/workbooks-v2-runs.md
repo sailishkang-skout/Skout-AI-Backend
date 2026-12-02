@@ -12,7 +12,7 @@ Under `/api/v1/workbooks-v2`. Reading needs `enrichment:read`; the rest need `en
 |---|---|---|---|
 | `GET /:id/columns/input-suggestions?operation=` | | `200 { data: { inputs, ambiguous } }` | |
 | `POST /:id/runs/preview` | `{ columnId, scope?, rowIds? }` | `200 { data: Preview }` | `422 COLUMN_NOT_RUNNABLE`, `INVALID_COLUMN_CONFIG` |
-| `POST /:id/runs` | the same, `previewToken` and `confirmOverwrite?` | `202 { data: Run }` | `409 PREVIEW_STALE` (with `details.preview`), `RUN_ALREADY_ACTIVE`; `422 PREVIEW_REQUIRED`, `NOTHING_TO_RUN`, `NO_PROVIDERS`, `OVERWRITE_CONFIRMATION_REQUIRED` (with `details.preview`), `DEPENDENCY_CYCLE`; `501` AI and action columns; `503 RUNS_UNAVAILABLE` |
+| `POST /:id/runs` | the same, `previewToken`, `confirmOverwrite?` and `allowPartial?` | `202 { data: Run }` | `409 PREVIEW_STALE` (with `details.preview`), `RUN_ALREADY_ACTIVE`; `422 PREVIEW_REQUIRED`, `NOTHING_TO_RUN`, `NO_PROVIDERS`, `OVERWRITE_CONFIRMATION_REQUIRED` (with `details.preview`), `DEPENDENCY_CYCLE`; `501` AI and action columns; `503 RUNS_UNAVAILABLE` |
 | `GET /:id/runs`, `GET /:id/runs/:runId` | | `200 { data }` (latest 50) | |
 | `POST /:id/runs/:runId/pause`, `resume`, `cancel` | `{}` | `200 { data: Run }` | `409 RUN_STATE_CONFLICT`; resume `503` |
 | `GET /:id/changes?cursor=&wait=` | | `200 { data: Changes }` | `403 ACCESS_REVOKED`; `429 TOO_MANY_SUBSCRIPTIONS` |
@@ -34,6 +34,10 @@ Run = { id, columnId, scope, status, pauseReason, rows, counts: { queued, runnin
 - `typical` is `max` times the share of values found in the workspace's last 30 days of this operation; `null` with fewer than 20 results.
 - Scopes are resolved by the server, in workbook order. `empty` leaves out cells holding a value (blank text is not one); `failed` is cells in the `error` state; `selected` rows must all belong to the workbook (`404` otherwise).
 - `previewToken` covers the rows chosen and their inputs, the column settings, prices and provider order. Starting recomputes it; any difference starts nothing.
+
+- `allowPartial: true` is for a person who was shown that the balance doesn't cover the maximum and chose to run what it does cover: each chunk then reserves only the first rows whose maximums fit in the available balance, in order, and the run pauses ("Not enough Data Credits") at the first that doesn't. Without it a chunk the balance can't cover pauses the run before any of its rows. Resuming keeps the choice.
+
+`GET /workbooks-v2/data-sources` (`enrichment:read`) lists, for each enrichment operation, the workspace's own connected provider keys that can serve it (`{ provider, name }`), for ordering a column's sources. Skout's providers are never listed.
 
 ## How a row is decided
 

@@ -53,6 +53,7 @@ const {
   workbookRuns,
   workbookImports,
   workbookViews,
+  workbookExports,
   workbookSheetKeys,
   workbookSheetSources,
   workbookWebhooks,
@@ -107,6 +108,7 @@ interface Ids {
   /** A prospect this workspace holds, and the only member of `list`. */
   prospect: string;
   view: string;
+  export: string;
   webhook: string;
   /** An entry in the workbook's activity log. */
   activity: string;
@@ -129,7 +131,7 @@ function ghostIds(): Ids {
   const id = () => randomUUID();
   return {
     workspace: id(), user: id(), workbook: id(), deleted: id(), input: id(), spare: id(), formula: id(), enrichment: id(), ai: id(), action: id(), crm: id(),
-    row1: row, row2: row + 1, row3: row + 2, sequence: id(), list: id(), run: id(), import: id(), waiting: id(), smartList: id(), prospect: id(), view: id(), webhook: id(), activity: id(), sheetSource: id(),
+    row1: row, row2: row + 1, row3: row + 2, sequence: id(), list: id(), run: id(), import: id(), waiting: id(), smartList: id(), prospect: id(), view: id(), export: id(), webhook: id(), activity: id(), sheetSource: id(),
     duplicateKey: id(), rowKey: id(), bulkKey: id(), columnKey: id(), pasteKey: id(),
   };
 }
@@ -192,6 +194,12 @@ function notFoundCases(): Case[] {
   on("POST /workbooks-v2/:id/ai-test", "test an AI column on their rows", (_, t) => ({ method: "POST", path: `/${t.workbook}/ai-test`, body: { config: { prompt: "x", output: { type: "text" } } } }), 503);
   on("POST /workbooks-v2/:id/ai-test", "test on their rows through my workbook", (m, t) => ({ method: "POST", path: `/${m.workbook}/ai-test`, body: { config: { prompt: "x", output: { type: "text" } }, rowIds: [t.row1] } }), 503);
   on("GET /workbooks-v2/:id/crm-targets/:provider/:object", "read CRM fields for their workbook", (_, t) => ({ method: "GET", path: `/${t.workbook}/crm-targets/hubspot/contact` }), 422);
+  on("POST /workbooks-v2/:id/exports", "export their workbook", (_, t) => ({ method: "POST", path: `/${t.workbook}/exports`, body: { scope: "all", columnIds: [t.spare] } }));
+  on("GET /workbooks-v2/:id/exports", "list their exports", (_, t) => ({ method: "GET", path: `/${t.workbook}/exports` }));
+  on("GET /workbooks-v2/:id/exports/:exportId", "read their export", (_, t) => ({ method: "GET", path: `/${t.workbook}/exports/${t.export}` }));
+  on("GET /workbooks-v2/:id/exports/:exportId", "read their export through my workbook", (m, t) => ({ method: "GET", path: `/${m.workbook}/exports/${t.export}` }));
+  on("GET /workbooks-v2/:id/exports/:exportId/download", "download their export", (_, t) => ({ method: "GET", path: `/${t.workbook}/exports/${t.export}/download` }));
+  on("GET /workbooks-v2/:id/exports/:exportId/download", "download their export through my workbook", (m, t) => ({ method: "GET", path: `/${m.workbook}/exports/${t.export}/download` }));
   on("GET /workbooks-v2/:id/views", "list their saved views", (_, t) => ({ method: "GET", path: `/${t.workbook}/views` }));
   on("POST /workbooks-v2/:id/views", "save a view in their workbook", (_, t) => ({ method: "POST", path: `/${t.workbook}/views`, body: { name: "planted" } }));
   on("PATCH /workbooks-v2/:id/views/:viewId", "rename their view", (_, t) => ({ method: "PATCH", path: `/${t.workbook}/views/${t.view}`, body: { name: "taken over" } }));
@@ -471,6 +479,8 @@ const collectionCases: Case[] = [
   { route: "GET /workbooks-v2/deleted", name: "list deleted", send: () => ({ method: "GET", path: "/deleted" }) },
   { route: "HEAD /workbooks-v2/deleted", name: "list deleted", send: () => ({ method: "HEAD", path: "/deleted" }) },
   { route: "HEAD /workbooks-v2", name: "list", send: () => ({ method: "HEAD", path: "" }) },
+  { route: "GET /workbooks-v2/data-sources", name: "list own data sources", send: () => ({ method: "GET", path: "/data-sources" }) },
+  { route: "HEAD /workbooks-v2/data-sources", name: "list own data sources", send: () => ({ method: "HEAD", path: "/data-sources" }) },
   { route: "POST /workbooks-v2", name: "create", send: () => ({ method: "POST", path: "", body: { name: "new" } }) },
   { route: "GET /workbooks-v2/credit-limits", name: "read spending limits", send: () => ({ method: "GET", path: "/credit-limits" }) },
   { route: "HEAD /workbooks-v2/credit-limits", name: "read spending limits", send: () => ({ method: "HEAD", path: "/credit-limits" }) },
@@ -609,6 +619,7 @@ describe.skipIf(!hasDatabase && !mustRun)("Workbooks V2 tenant isolation", () =>
     });
     await db.insert(workbookSheetKeys).values({ sourceId: ids.sheetSource, key: marker });
     await db.insert(workbookViews).values({ id: ids.view, workbookId: ids.workbook, name: marker, hiddenColumns: [ids.spare] });
+    await db.insert(workbookExports).values({ id: ids.export, workbookId: ids.workbook, createdBy: userId, status: "ready", delivery: "download", request: { scope: "all", columnIds: [ids.spare], note: marker }, rowsTotal: 3 });
     await db.insert(workbookWebhooks).values({ id: ids.webhook, workbookId: ids.workbook, tokenHash: `${marker}-token-hash` });
     // One log entry on each workbook, so a log that mixed workbooks up would show it.
     const entry = (entityId: string) => ({ workspaceId: ids.workspace, actorId: userId, action: "workbook.rows.added", entityType: "workbook", entityId, afterState: { source: marker, rows: 3, rowCount: 3 } });
