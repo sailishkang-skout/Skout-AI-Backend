@@ -379,6 +379,38 @@ export const workbookImportItems = pgTable(
   (t) => [primaryKey({ name: "workbook_import_items_pkey", columns: [t.importId, t.seq] })]
 );
 
+/** A CSV export of a workbook (WB2-090). Scoped through its workbook. */
+export const workbookExports = pgTable(
+  "workbook_exports",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workbookId: uuid("workbook_id")
+      .notNull()
+      .references(() => workbooks.id, { onDelete: "cascade" }),
+    /** Who asked for it: the only person who may read it. */
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** queued, processing, ready or failed. */
+    status: text("status").notNull(),
+    /** download (written as it is downloaded) or email (written in the background). */
+    delivery: text("delivery").notNull(),
+    /** The scope, columns, filters, search, sort and row ids asked for. */
+    request: jsonb("request").$type<Record<string, unknown>>().notNull(),
+    rowsTotal: integer("rows_total").notNull(),
+    rowsDone: integer("rows_done").notNull().default(0),
+    /** SERVER ONLY: where a background export's file is stored. */
+    fileKey: text("file_key"),
+    /** Safe to show. */
+    error: text("error"),
+    emailed: boolean("emailed"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [index("workbook_exports_owner_idx").on(t.workbookId, t.createdBy, t.createdAt)]
+);
+
 export const workbookViews = pgTable(
   "workbook_views",
   {
@@ -583,4 +615,31 @@ export const workbookCellChanges = pgTable(
     index("workbook_cell_changes_since_idx").on(t.workbookId, t.xid),
     index("workbook_cell_changes_age_idx").on(t.changedAt),
   ]
+);
+
+/**
+ * An old (`enrichment_workbooks`) workbook being, or having been, converted to a workbook here (WB2-101). One per old
+ * workbook. `plan` and `report` are the server's own working notes.
+ */
+export const workbookLegacyConversions = pgTable(
+  "workbook_legacy_conversions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    legacyWorkbookId: uuid("legacy_workbook_id").notNull(),
+    workbookId: uuid("workbook_id").references(() => workbooks.id, { onDelete: "set null" }),
+    status: text("status").$type<"queued" | "processing" | "completed" | "failed">().notNull(),
+    totalRows: integer("total_rows").notNull().default(0),
+    doneRows: integer("done_rows").notNull().default(0),
+    plan: jsonb("plan").$type<Record<string, unknown>>(),
+    report: jsonb("report").$type<Record<string, unknown>>(),
+    error: text("error"),
+    requestedBy: uuid("requested_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [uniqueIndex("workbook_legacy_conversions_source_key").on(t.legacyWorkbookId), index("workbook_legacy_conversions_workspace_idx").on(t.workspaceId)]
 );

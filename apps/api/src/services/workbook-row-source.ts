@@ -15,6 +15,8 @@ export const WORKBOOK_ROW_SOURCE_TYPES = [
   "apollo",
   "google_sheets",
   "webhook",
+  // Copied from an archived workbook (WB2-101).
+  "archive",
 ] as const;
 
 /** Rows with no source, or one not listed above (only possible for rows written before WB2-028). */

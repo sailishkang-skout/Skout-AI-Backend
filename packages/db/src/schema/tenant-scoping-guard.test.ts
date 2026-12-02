@@ -14,6 +14,7 @@ const maybe = url ? describe : describe.skip;
 
 /** Tables without workspace_id / tenant_id as of 2026-10-09, each with why that is acceptable. */
 const UNSCOPED: Record<string, string> = {
+  workbook_exports: "Child of workbooks: every read joins the workbook in the caller's workspace, and is limited to the person who asked.",
   // The tenant roots and platform-wide reference data.
   tenants: "tenant root",
   workspaces: "tenant root",

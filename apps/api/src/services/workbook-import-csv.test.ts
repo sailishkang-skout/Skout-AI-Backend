@@ -211,4 +211,13 @@ describe("report values", () => {
     expect(csvCell('a "b", c')).toBe('"a ""b"", c"');
     expect(csvCell("plain = text")).toBe('"plain = text"');
   });
+
+  it("looks past spaces, control and invisible characters for the start of a formula", () => {
+    const hidden = [" =1+1", "   @SUM(A1)", "\n=1", "\nplain", "\u0000=1", "\u000b-1", "\u00a0+1", "\ufeff=1", "\u200b=cmd|'/C calc'!A0", " \t \r\n =1", "\uff1d1+1", "\uff0b1", "\uff0d1", "\uff20SUM"];
+    for (const risky of hidden) expect(csvCell(risky), JSON.stringify(risky)).toBe(`"'${risky.replace(/"/g, '""')}"`);
+  });
+
+  it("leaves ordinary text, however it is spaced or punctuated", () => {
+    for (const plain of ["", " ", "  Ada ", "a=b", "x - y", "name@example.com", "12.5", "(=)", "'=already", "line one\nline two", "caf\u00e9, ok"]) expect(csvCell(plain)).toBe(`"${plain}"`);
+  });
 });

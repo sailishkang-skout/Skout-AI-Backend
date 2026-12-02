@@ -27,6 +27,7 @@ import { startCreditReconciliationWorker } from "./workers/credit-reconciliation
 import { startPublicApiMaintenanceWorker } from "./workers/public-api-maintenance.worker.js";
 import { startPublicApiKeyExpiryWorker } from "./workers/public-api-key-expiry.worker.js";
 import { startApiSpikeAlertWorker } from "./workers/api-spike-alert.worker.js";
+import { startPublicApiMetricsWorker } from "./workers/public-api-metrics.worker.js";
 import { startCreditHoldSweeperWorker } from "./workers/credit-hold-sweeper.worker.js";
 import { startCopsOnboardingEvaluatorWorker } from "./workers/cops-onboarding-evaluator.worker.js";
 import { startRetentionSignalsSweepWorker } from "./workers/retention-signals-sweep.worker.js";
@@ -37,6 +38,8 @@ import { startCaptureAutoWorker } from "./workers/capture-auto.worker.js";
 import { describeRelease } from "./services/enrichment/release-gate.js";
 import { startWorkbookRunWorker } from "./workers/workbook-run.worker.js";
 import { startWorkbookImportWorker } from "./workers/workbook-import.worker.js";
+import { startWorkbookExportWorker } from "./workers/workbook-export.worker.js";
+import { startLegacyConversionWorker } from "./workers/legacy-workbook-conversion.worker.js";
 import { startReportDeliverySweepWorker } from "./workers/report-delivery-sweep.worker.js";
 import { startIdentityMergeDiscoveryWorker } from "./workers/identity-merge-discovery.worker.js";
 import { startDexterEventWorker } from "./workers/dexter-event.worker.js";
@@ -88,6 +91,7 @@ async function main() {
   const stopPublicApiMaintenanceWorker = await startPublicApiMaintenanceWorker(config);
   const stopPublicApiKeyExpiryWorker = await startPublicApiKeyExpiryWorker(config);
   const stopApiSpikeAlertWorker = await startApiSpikeAlertWorker(config);
+  const stopPublicApiMetricsWorker = await startPublicApiMetricsWorker(config);
   const stopCreditHoldSweeperWorker = await startCreditHoldSweeperWorker(config);
   const stopCopsOnboardingEvaluatorWorker = await startCopsOnboardingEvaluatorWorker(config);
   const stopRetentionSignalsSweepWorker = await startRetentionSignalsSweepWorker(config);
@@ -97,6 +101,8 @@ async function main() {
   const stopCaptureAutoWorker = await startCaptureAutoWorker(config);
   const stopWorkbookRunWorker = await startWorkbookRunWorker(config);
   const stopWorkbookImportWorker = await startWorkbookImportWorker(config);
+  const stopWorkbookExportWorker = await startWorkbookExportWorker(config);
+  const stopLegacyConversionWorker = await startLegacyConversionWorker(config);
   const stopReportDeliverySweepWorker = await startReportDeliverySweepWorker(config);
   const stopIdentityMergeDiscoveryWorker = await startIdentityMergeDiscoveryWorker(config);
   const stopDexterEventWorker = await startDexterEventWorker(config);
@@ -152,6 +158,8 @@ async function main() {
     await stopReportDeliverySweepWorker();
     await stopWorkbookRunWorker();
     await stopWorkbookImportWorker();
+    await stopWorkbookExportWorker();
+    await stopLegacyConversionWorker();
     await stopIdentityMergeDiscoveryWorker();
     await stopDexterEventWorker();
     await stopCopsOutboxRelayWorker();
@@ -165,6 +173,7 @@ async function main() {
     await stopPublicApiMaintenanceWorker();
     await stopPublicApiKeyExpiryWorker();
     await stopApiSpikeAlertWorker();
+    await stopPublicApiMetricsWorker();
     await stopCreditHoldSweeperWorker();
     await stopCopsOnboardingEvaluatorWorker();
     await stopAlertDigestSweepWorker();

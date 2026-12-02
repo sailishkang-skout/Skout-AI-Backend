@@ -3,6 +3,7 @@ import type { Db } from "@skout/db";
 import { schema, scopedTo, scopedById } from "@skout/db";
 import type { Env } from "../config/env.js";
 import { HttpError } from "../utils/http.js";
+import { assertLegacyWritable } from "./legacy-workbook-access.js";
 import { buildEnrichmentService, InsufficientCreditsError } from "./enrichment/index.js";
 import { getWorkbook } from "./workbook.service.js";
 import { getColumnValuesForRun, listColumns } from "./workbook-column.service.js";
@@ -170,7 +171,13 @@ async function createAndEnqueueRun(
     })
     .returning();
 
-  await enqueueWorkbookRunJob(config, { runId: row!.id, workspaceId });
+  try {
+    await enqueueWorkbookRunJob(config, { runId: row!.id, workspaceId });
+  } catch {
+    // A run nobody will work on is ended, not left waiting for ever.
+    await db.update(enrichmentWorkbookRuns).set({ status: "failed", errorMessage: "queue_unavailable", completedAt: new Date() }).where(eq(enrichmentWorkbookRuns.id, row!.id));
+    throw new HttpError("runs_unavailable", 503);
+  }
   return serialize(row!);
 }
 
@@ -192,6 +199,7 @@ export async function startWorkbookRun(
   workbookId: string,
   input: StartWorkbookRunInput
 ): Promise<WorkbookRunRecord> {
+  await assertLegacyWritable(db, workspaceId);
   const workbook = await getWorkbook(db, workspaceId, workbookId);
   if (!workbook) throw new HttpError("workbook_not_found", 404);
   if (input.mode !== "sample" && workbook.status !== "active") {
@@ -255,6 +263,7 @@ export async function pauseWorkbookRun(
   workspaceId: string,
   runId: string
 ): Promise<WorkbookRunRecord> {
+  await assertLegacyWritable(db, workspaceId);
   const run = await getWorkbookRun(db, workspaceId, runId);
   if (!run) throw new HttpError("run_not_found", 404);
   if (!PAUSABLE_STATUSES.has(run.status)) throw new HttpError("run_not_pausable", 409);
@@ -274,6 +283,7 @@ export async function resumeWorkbookRun(
   workspaceId: string,
   runId: string
 ): Promise<WorkbookRunRecord> {
+  await assertLegacyWritable(db, workspaceId);
   const run = await getWorkbookRun(db, workspaceId, runId);
   if (!run) throw new HttpError("run_not_found", 404);
   if (run.status !== "paused") throw new HttpError("run_not_paused", 409);
@@ -283,7 +293,12 @@ export async function resumeWorkbookRun(
     .set({ status: "running", pausedAt: null })
     .where(eq(enrichmentWorkbookRuns.id, runId))
     .returning();
-  await enqueueWorkbookRunJob(config, { runId, workspaceId });
+  try {
+    await enqueueWorkbookRunJob(config, { runId, workspaceId });
+  } catch {
+    await db.update(enrichmentWorkbookRuns).set({ status: "paused", pausedAt: new Date() }).where(eq(enrichmentWorkbookRuns.id, runId));
+    throw new HttpError("runs_unavailable", 503);
+  }
   return serialize(row!);
 }
 
@@ -300,6 +315,7 @@ export async function rerunFailedRows(
   workspaceId: string,
   runId: string
 ): Promise<WorkbookRunRecord> {
+  await assertLegacyWritable(db, workspaceId);
   const run = await getWorkbookRun(db, workspaceId, runId);
   if (!run) throw new HttpError("run_not_found", 404);
   if (!RERUNNABLE_STATUSES.has(run.status)) throw new HttpError("run_not_rerunnable", 409);

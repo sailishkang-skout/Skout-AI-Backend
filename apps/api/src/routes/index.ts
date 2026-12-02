@@ -62,6 +62,8 @@ import { workbookV2RunRoutes } from "./workbook-v2-runs.routes.js";
 import { workbookV2LiveRoutes } from "./workbook-v2-live.routes.js";
 import { workbookV2ColumnToolRoutes } from "./workbook-v2-column-tools.routes.js";
 import { workbookV2ViewRoutes } from "./workbook-v2-views.routes.js";
+import { workbookV2ArchiveRoutes } from "./workbook-v2-archive.routes.js";
+import { workbookV2ExportRoutes } from "./workbook-v2-exports.routes.js";
 import { workbookV2ActivityRoutes } from "./workbook-v2-activity.routes.js";
 import { workbookV2ImportRoutes } from "./workbook-v2-imports.routes.js";
 import { workbookV2ProspectRoutes } from "./workbook-v2-prospects.routes.js";
@@ -128,6 +130,7 @@ import { isPublicRoute } from "../plugins/auth.js";
 import { complianceRoutes } from "./compliance.routes.js";
 import { enterpriseControlPlaneRoutes } from "./enterprise-control-plane.routes.js";
 import { jwksRoutes } from "./jwks.routes.js";
+import { githubSecretScanningRoutes } from "./github-secret-scanning.routes.js";
 import { authCoreRoutes } from "./auth-core.routes.js";
 import { authRecoveryRoutes } from "./auth-recovery.routes.js";
 import { authGoogleRoutes } from "./auth-google.routes.js";
@@ -140,6 +143,8 @@ export async function registerRoutes(app: FastifyInstance) {
   await registerPublicApi(app);
   // AUTH-BE-12 — true root path, not under /api/v1 (standard .well-known convention).
   await app.register(jwksRoutes);
+  // PAPI-110: signed by GitHub, so outside the member-auth scope below.
+  await app.register(githubSecretScanningRoutes);
 
   await app.register(async (v1) => {
     // Early access: a workspace not approved yet reaches only sign-in and its own request; a
@@ -217,6 +222,8 @@ export async function registerRoutes(app: FastifyInstance) {
     await v1.register(workbookV2LiveRoutes);
     await v1.register(workbookV2ColumnToolRoutes);
     await v1.register(workbookV2ViewRoutes);
+    await v1.register(workbookV2ExportRoutes);
+    await v1.register(workbookV2ArchiveRoutes);
     await v1.register(workbookV2ActivityRoutes);
     await v1.register(workbookV2ImportRoutes);
     await v1.register(workbookV2ProspectRoutes);

@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
+import { DsarService } from "./dsar.service.js";
 import { createDb, maintainPublicApiTables, postCreditTransaction, schema } from "@skout/db";
 import { availableCredits } from "./api-credits.service.js";
-import { cachedDatumCount, deliverBillableDatum, forgetSubject } from "./api-datum-cache.service.js";
+import { cachedDatumCount, deliverBillableDatum, eraseFromApiRecords, forgetSubject } from "./api-datum-cache.service.js";
 
 /** PAPI-034 against a real, migrated Postgres: the 30-day "same datum, no charge" rule. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -113,5 +114,45 @@ maybe("30-day cache-hit rule (PAPI-034, CRED-4)", () => {
     const r = await maintainPublicApiTables(db, new Date(Date.now() + 31 * DAY));
     expect(r.datumCachePurged).toBeGreaterThanOrEqual(1);
     expect(await cachedDatumCount(db, a.ws)).toBe(0);
+  });
+
+  it("completing an erasure request removes the person from this workspace's API cache and saved responses (PRD §9.6)", async () => {
+    const a = await setup();
+    const b = await setup();
+    const email = `dsar-${randomUUID().slice(0, 8)}@acme.test`;
+    const other = `x${email}`;
+    const put = (ws: string, subjectKey: string, datumType: string, value: unknown) =>
+      db.insert(schema.apiDatumCache).values({ workspaceId: ws, subjectKey, datumType, value });
+    for (const w of [a, b]) {
+      await put(w.ws, "person:p-dsar", "email", { email: email.toUpperCase() });
+      await put(w.ws, "person:p-dsar", "phone", { phone: "+10000000000" });
+      await put(w.ws, "person:p-other", "email", { email: other });
+      await put(w.ws, "search:abc:1", "search_page", { people: [] });
+      await put(w.ws, "company:acme.test", "company", { name: "Acme" });
+      for (const [key, e] of [["named", email], ["unrelated", other]] as const)
+        await db.insert(schema.apiIdempotency).values({ workspaceId: w.ws, key, requestHash: "h", response: { data: { email: e } }, statusCode: 200 });
+    }
+    const [user] = await db.insert(schema.users).values({ email: `actor-${randomUUID()}@test.com` }).returning();
+    const [request] = await db
+      .insert(schema.dataSubjectRequests)
+      .values({ workspaceId: a.ws, requestType: "erasure", subjectEmail: email, subjectType: "contact", subjectId: "p-dsar", status: "received", fulfillmentMode: "manual" })
+      .returning();
+    await new DsarService(db).updateStatus(a.ws, request!.id, "completed", undefined, { userId: user!.id, requestId: randomUUID(), storage: null });
+
+    const left = async (ws: string) => {
+      const cache = await db.select({ k: schema.apiDatumCache.subjectKey }).from(schema.apiDatumCache).where(eq(schema.apiDatumCache.workspaceId, ws));
+      const saved = await db.select({ k: schema.apiIdempotency.key }).from(schema.apiIdempotency).where(eq(schema.apiIdempotency.workspaceId, ws));
+      return [...cache, ...saved].map((r) => r.k).sort();
+    };
+    expect(await left(a.ws)).toEqual(["company:acme.test", "person:p-other", "unrelated"]);
+    // Another customer's records aren't this workspace's to erase.
+    expect(await left(b.ws)).toHaveLength(7);
+    await db.delete(schema.workspaces).where(eq(schema.workspaces.id, a.ws));
+    await db.delete(schema.users).where(eq(schema.users.id, user!.id));
+  });
+
+  it("does nothing for a person nothing is known about", async () => {
+    const a = await setup();
+    expect(await eraseFromApiRecords(db, a.ws, { emails: [], prospectIds: [], linkedinKeys: [] })).toBe(0);
   });
 });

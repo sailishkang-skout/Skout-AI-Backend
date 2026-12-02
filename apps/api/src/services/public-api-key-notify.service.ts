@@ -188,3 +188,72 @@ export async function notifyOwnersOfOpsKeyAction(
     return 0;
   }
 }
+
+export interface LeakedKeyNotice {
+  workspaceId: string;
+  keyName: string;
+  maskedKey: string;
+  /** Public page where GitHub found the key. Shown only when it is an https URL. */
+  foundAt: string | undefined;
+  appUrl: string | undefined;
+}
+
+export function buildLeakedKeyEmail(
+  to: string,
+  workspaceName: string,
+  n: LeakedKeyNotice,
+): MailOptions {
+  const title = `A leaked API key was revoked in ${workspaceName}`;
+  const foundAt = n.foundAt?.startsWith("https://") ? n.foundAt : null;
+  const link = n.appUrl
+    ? `${n.appUrl.replace(/\/$/, "")}/settings/developers`
+    : null;
+  const lines = [
+    "GitHub found this API key in public, so Skout revoked it. Requests with it are now refused.",
+    `Key: ${n.keyName} (${n.maskedKey})`,
+    ...(foundAt ? [`Found at: ${foundAt}`] : []),
+    "Create a new key, update your systems, and check the key's recent usage for calls you don't recognise.",
+  ];
+  const bodyHtml = `
+    ${lines.map((l) => `<p style="margin:0 0 12px;">${escapeHtml(l)}</p>`).join("")}
+    ${link ? `<p style="margin:0 0 8px;">${ctaButton(link, "Review API keys")}</p>` : ""}
+  `;
+  return {
+    to,
+    subject: title,
+    text: [...lines, ...(link ? ["", `Review API keys: ${link}`] : [])].join(
+      "\n",
+    ),
+    html: renderTransactionalLayout({
+      preheader: title,
+      title,
+      bodyHtml,
+      footerNote:
+        "You're getting this because you own this Skout AI workspace.",
+    }),
+  };
+}
+
+/** KEY-13: every Owner is emailed when a leaked key is revoked. Never fails the revocation. */
+export async function notifyOwnersOfLeakedKey(
+  db: Db,
+  send: (m: MailOptions) => Promise<unknown>,
+  n: LeakedKeyNotice,
+): Promise<number> {
+  try {
+    const [ws] = await db
+      .select({ name: workspaces.name })
+      .from(workspaces)
+      .where(eq(workspaces.id, n.workspaceId))
+      .limit(1);
+    const owners = await workspaceOwnerEmails(db, n.workspaceId);
+    for (const to of owners)
+      await send(buildLeakedKeyEmail(to, ws?.name ?? "your workspace", n));
+    return owners.length;
+  } catch (err) {
+    log.error("could not email owners about a leaked API key", err, {
+      workspaceId: n.workspaceId,
+    });
+    return 0;
+  }
+}

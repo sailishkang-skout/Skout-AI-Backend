@@ -4,6 +4,7 @@ import { schema, scopedById, scopedTo } from "@skout/db";
 import type { EnrichField } from "@skout/pal";
 import type { Env } from "../config/env.js";
 import { HttpError } from "../utils/http.js";
+import { assertLegacyWritable } from "./legacy-workbook-access.js";
 import { buildListService } from "./list.service.js";
 import { osConfigFromEnv } from "./smart-list.service.js";
 
@@ -74,6 +75,7 @@ export async function createWorkbook(
   workspaceId: string,
   input: CreateWorkbookInput
 ): Promise<EnrichmentWorkbookRecord> {
+  await assertLegacyWritable(db, workspaceId);
   const [row] = await db
     .insert(enrichmentWorkbooks)
     .values({
@@ -122,6 +124,7 @@ export async function updateWorkbook(
   id: string,
   patch: UpdateWorkbookInput
 ): Promise<EnrichmentWorkbookRecord | null> {
+  await assertLegacyWritable(db, workspaceId);
   const existing = await getWorkbook(db, workspaceId, id);
   if (!existing) return null;
 
@@ -160,6 +163,7 @@ export async function activateWorkbook(
   workspaceId: string,
   id: string
 ): Promise<EnrichmentWorkbookRecord> {
+  await assertLegacyWritable(db, workspaceId);
   const existing = await getWorkbook(db, workspaceId, id);
   if (!existing) throw new HttpError("workbook_not_found", 404);
   if (existing.status === "active") throw new HttpError("workbook_already_active", 409);

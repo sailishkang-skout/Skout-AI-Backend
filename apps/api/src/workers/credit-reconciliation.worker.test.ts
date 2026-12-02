@@ -13,7 +13,8 @@ vi.mock("@skout/observability", async (importOriginal) => {
     createLogger: (module: string) => {
       const base = real.createLogger(module);
       return Object.assign(Object.create(base), {
-        error: (msg: string, fields: Record<string, unknown>) => alerts.errors.push({ msg, fields }),
+        // The logger's own signature: fields passed as the second argument would be lost.
+        error: (msg: string, _err: unknown, fields: Record<string, unknown> = {}) => alerts.errors.push({ msg, fields }),
       });
     },
   };
@@ -63,7 +64,7 @@ maybe("COPS-04 daily credit reconciliation (Postgres)", () => {
         expect.objectContaining({ problem: "hold_committed_without_charge", request_id: "req_lost", expected: 6 }),
       ]);
       const alert = alerts.errors.find((e) => e.msg === "public API credit mismatch" && e.fields.workspace_id === ws.id);
-      expect(alert?.fields).toMatchObject({ problem: "hold_committed_without_charge", runId: report.runId });
+      expect(alert?.fields).toMatchObject({ papi_alert: "reconciliation_mismatch", problem: "hold_committed_without_charge", runId: report.runId });
       const [run] = await sql`select mismatch_count from credit_reconciliation_runs where id = ${report.runId}`;
       expect(run.mismatch_count).toBeGreaterThanOrEqual(1);
     } finally {

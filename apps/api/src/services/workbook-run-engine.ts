@@ -8,6 +8,8 @@ import type { Env } from "../config/env.js";
 import { creditsFor, type CellPrice } from "./workbook-billing.service.js";
 import { SubscriptionRestrictedError } from "./cops-subscription-access.js";
 import { recordRunFinished, recordRunStarted } from "./workbook-activity.service.js";
+import { WORKBOOK_ENTITY } from "./workbook-activity-log.js";
+import { writeCopsAudit } from "./cops-platform.service.js";
 import { sameCellValue } from "./workbook-cell-compare.js";
 import { recordCellChanges, trackingCellChanges } from "./workbook-cell-changes.js";
 import { cellFromResult } from "./workbook-cell-provenance.js";
@@ -27,6 +29,7 @@ import type { ActionOperation, ColumnShape, Condition, EnrichmentOperation } fro
 import { rowsThatMayRun, runForRow } from "./workbook-v2-runs.service.js";
 import { WorkbookV2Error, findLiveWorkbook, lockLiveWorkbook, type WorkbookActor } from "./workbook-v2.service.js";
 import { buildRunProviders, runWorkbookCell, type ProviderPlan, type RunProviders } from "./workbook-waterfall.service.js";
+import { availableCredits } from "./api-credits.service.js";
 
 /**
  * Workbooks V2 runs (WB2-050; Workbooks PRD RUN-4, PRD §10).
@@ -85,6 +88,8 @@ interface RunSettings {
   reads?: string[];
   /** Actions: what the run was started against (such as the CRM account). */
   binding?: string;
+  /** The person chose to run as many rows as the balance covers: each chunk reserves only what fits. */
+  partial?: boolean;
   /** Actions on more than 100 rows: each row is acted on only as it was when confirmed (WB2-066). */
   confirmed?: { summary: string; rows: number };
 }
@@ -193,7 +198,7 @@ export async function startRun(
   deps: { queue: RunQueue; holds: WorkbookCreditHolds | null },
   actor: WorkbookActor,
   workbookId: string,
-  input: { columnId: string; scope: RunScope; rowIds?: number[]; previewToken: string; confirmOverwrite?: boolean; confirmationToken?: string }
+  input: { columnId: string; scope: RunScope; rowIds?: number[]; previewToken: string; confirmOverwrite?: boolean; confirmationToken?: string; allowPartial?: boolean }
 ): Promise<RunDto> {
   if (!(await deps.queue.ready())) throw unavailable();
   // Outside the transaction: checking an action may ask the CRM, which must not hold the workbook's lock.
@@ -240,6 +245,7 @@ export async function startRun(
           // An action's cell says what was last done, so a later result takes its place without asking.
           overwrite: input.confirmOverwrite === true || context.kind === "action",
           reads: context.reads,
+          ...(input.allowPartial && context.kind === "enrichment" ? { partial: true } : {}),
           ...(context.kind === "enrichment" ? {} : { config: context.settings, columns: context.columns }),
           ...(context.binding ? { binding: context.binding } : {}),
         } satisfies RunSettings as unknown as Record<string, unknown>,
@@ -364,6 +370,17 @@ export async function controlRun(db: Db, deps: { queue: RunQueue; holds: Workboo
         // A worker still finishing its last row keeps its lease, so the next one doesn't ask the same provider again.
         .set({ status: already, pauseReason: null, updatedAt: new Date() })
         .where(eq(workbookRuns.id, runId));
+      // Who paused or resumed a run is audited too (SEC-11); cancelling is recorded with the run's end.
+      await writeCopsAudit(tx, {
+        tenantId: actor.workspaceId,
+        actor: actor.userId ? { type: "user", id: actor.userId } : { type: "integration", id: null },
+        entityType: WORKBOOK_ENTITY,
+        entityId: workbookId,
+        action: `workbook.run.${action === "pause" ? "paused" : "resumed"}`,
+        after: { runId, columnId: run.columnId },
+        correlationId: actor.requestId || randomUUID(),
+        sourceChannel: "api",
+      });
       return;
     }
     await clearWaitingCells(tx, workbookId, run.columnId, runId);
@@ -518,6 +535,17 @@ async function pauseRun(db: Db, runId: string, owner: string, reason: string) {
     .where(and(eq(workbookRuns.id, runId), eq(workbookRuns.leaseOwner, owner), eq(workbookRuns.status, "running")));
 }
 
+/**
+ * The first rows whose ceilings together fit in `available`. When not even the first fits, it alone is returned, so
+ * that reserving for it is refused and the run pauses saying why.
+ */
+export function affordable<T extends { maxCredits: number }>(rows: T[], available: number): T[] {
+  let total = 0;
+  let count = 0;
+  while (count < rows.length && total + rows[count]!.maxCredits <= available) total += rows[count++]!.maxCredits;
+  return rows.slice(0, Math.max(count, 1));
+}
+
 /** One chunk of one run. Safe to call at any time, from any number of workers. */
 export async function processRunChunk(deps: EngineDeps, workspaceId: string, runId: string): Promise<ChunkOutcome> {
   const { db, config, holds } = deps;
@@ -556,7 +584,7 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
     }
     const blocked = blockedRows(claimed.workbookId, claimed.columnId, settings);
     const perChunk = deps.rowsPerChunk ?? ROWS_PER_CHUNK;
-    const rows = await db
+    let rows = await db
       .select()
       .from(workbookRunRows)
       .where(and(eq(workbookRunRows.runId, runId), ne(workbookRunRows.status, "done"), or(isNull(workbookRunRows.notBefore), lte(workbookRunRows.notBefore, now)), not(blocked)))
@@ -567,6 +595,8 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
 
     const chunk: Chunk = { deps, workspaceId, runId, workbookId: claimed.workbookId, columnId: claimed.columnId, owner, settings: settings!, userId: claimed.startedBy!, holdId: null };
     if (kind === "enrichment") {
+      // A run chosen as partial takes rows, in order, only as far as the balance covers the most they could cost.
+      if (settings?.partial) rows = affordable(rows, (await availableCredits(db, workspaceId)).available);
       // The most these rows can still cost, never past what the run was confirmed for.
       const amount = Math.min(
         rows.reduce((sum, r) => sum + r.maxCredits, 0),
@@ -855,15 +885,16 @@ async function askForRow(chunk: Chunk, row: RunRow, prompt: string): Promise<voi
   if (done.skipped !== null) return deliver(chunk, row, { kind: "skip", code: done.skipped });
   const answer = done.result;
   if (!answer.ok) {
-    if (answer.unavailable) throw new Standstill("The AI service refused Skout's access. Resume once it is fixed.");
-    if (answer.retry && row.attempts + 1 < RATE_LIMIT_TRIES) return putOff(chunk, row, RATE_LIMIT_BACKOFF_MS * (row.attempts + 1));
+    if (answer.unavailable) throw new Standstill("The AI service can't take Skout's requests (its access, credit or model setting). Resume once it is fixed.");
+    if (answer.retry && row.attempts + 1 < RATE_LIMIT_TRIES) return putOff(chunk, row, Math.max(RATE_LIMIT_BACKOFF_MS * (row.attempts + 1), answer.retryAfterMs ?? 0));
     return deliver(chunk, row, { kind: "output", output: { outcome: "error", code: answer.code } });
   }
   const output: Output = {
     outcome: "found",
     value: answer.value,
-    verification: answer.researched ? "web_research" : "model_only",
-    ...(answer.researched ? { details: { sources: answer.sources } } : {}),
+    // Only an answer with pages behind it is called researched; a search that returned none is shown as the model's own.
+    verification: answer.sources.length ? "web_research" : "model_only",
+    ...(answer.researched ? { details: { sources: answer.sources, citations: answer.citations } } : {}),
     provenance: { model: answer.model, researched: answer.researched, retrievedAt: new Date().toISOString(), prompt },
   };
   await keep(chunk, row, { output });
