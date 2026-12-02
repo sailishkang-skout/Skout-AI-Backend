@@ -27,6 +27,7 @@ import { startCreditReconciliationWorker } from "./workers/credit-reconciliation
 import { startPublicApiMaintenanceWorker } from "./workers/public-api-maintenance.worker.js";
 import { startPublicApiKeyExpiryWorker } from "./workers/public-api-key-expiry.worker.js";
 import { startApiSpikeAlertWorker } from "./workers/api-spike-alert.worker.js";
+import { startPublicApiMetricsWorker } from "./workers/public-api-metrics.worker.js";
 import { startCreditHoldSweeperWorker } from "./workers/credit-hold-sweeper.worker.js";
 import { startCopsOnboardingEvaluatorWorker } from "./workers/cops-onboarding-evaluator.worker.js";
 import { startRetentionSignalsSweepWorker } from "./workers/retention-signals-sweep.worker.js";
@@ -88,6 +89,7 @@ async function main() {
   const stopPublicApiMaintenanceWorker = await startPublicApiMaintenanceWorker(config);
   const stopPublicApiKeyExpiryWorker = await startPublicApiKeyExpiryWorker(config);
   const stopApiSpikeAlertWorker = await startApiSpikeAlertWorker(config);
+  const stopPublicApiMetricsWorker = await startPublicApiMetricsWorker(config);
   const stopCreditHoldSweeperWorker = await startCreditHoldSweeperWorker(config);
   const stopCopsOnboardingEvaluatorWorker = await startCopsOnboardingEvaluatorWorker(config);
   const stopRetentionSignalsSweepWorker = await startRetentionSignalsSweepWorker(config);
@@ -165,6 +167,7 @@ async function main() {
     await stopPublicApiMaintenanceWorker();
     await stopPublicApiKeyExpiryWorker();
     await stopApiSpikeAlertWorker();
+    await stopPublicApiMetricsWorker();
     await stopCreditHoldSweeperWorker();
     await stopCopsOnboardingEvaluatorWorker();
     await stopAlertDigestSweepWorker();
