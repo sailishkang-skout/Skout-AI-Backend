@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { refuseArchivedWrites } from "./legacy-workbook-read-only.js";
 import { InsufficientCreditsError } from "../services/enrichment/index.js";
 import {
   activateWorkbook,
@@ -53,6 +54,8 @@ function handleError(err: unknown, reply: { status: (code: number) => { send: (b
 
 /** 8.3 Enrichment workbooks — a named waterfall config plus pausable/resumable batch runs. */
 export async function workbookRoutes(app: FastifyInstance) {
+  refuseArchivedWrites(app);
+
   app.post("/workbooks", async (request, reply) => {
     const workspaceId = requireWorkspaceId(request);
     const body = createWorkbookSchema.parse(request.body ?? {});

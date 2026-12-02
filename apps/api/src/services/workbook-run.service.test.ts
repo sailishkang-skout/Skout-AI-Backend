@@ -19,6 +19,8 @@ vi.mock("./enrichment/index.js", () => ({
 }));
 
 vi.mock("../workers/workbook-run.queue.js", () => ({ enqueueWorkbookRunJob }));
+// Old workbooks still in use here; the archived case is tested against a real database (WB2-100).
+vi.mock("./legacy-workbook-access.js", () => ({ assertLegacyWritable: async () => {} }));
 
 const { InsufficientCreditsError } = await import("./enrichment/index.js");
 const {

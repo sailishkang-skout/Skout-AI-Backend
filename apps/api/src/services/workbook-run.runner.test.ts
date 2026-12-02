@@ -19,6 +19,9 @@ vi.mock("./enrichment/index.js", () => ({
 
 const emitSkoutEvent = vi.fn(async (_db: unknown, _config: unknown, input: unknown) => ({ id: "evt-1", ...(input as object) }));
 vi.mock("./skout-event.service.js", () => ({ emitSkoutEvent }));
+// The stand-in database here holds only runs; whether old workbooks are archived (WB2-100) is answered directly.
+const archived = vi.hoisted(() => ({ value: false }));
+vi.mock("./legacy-workbook-access.js", () => ({ legacyWorkbooksArchived: async () => archived.value, assertLegacyWritable: async () => {} }));
 
 const computeColumnsForRow = vi.fn().mockResolvedValue(undefined);
 vi.mock("./workbook-column-compute.service.js", () => ({ computeColumnsForRow: (...args: unknown[]) => computeColumnsForRow(...args) }));
@@ -123,6 +126,7 @@ function okJob(prospectId: string, creditsUsed = 1, results: unknown[] = []) {
 }
 
 beforeEach(() => {
+  archived.value = false;
   vi.clearAllMocks();
   computeColumnsForRow.mockResolvedValue(undefined);
   getActivation.mockImplementation((_ws: string, prospectId: string) =>
@@ -185,6 +189,19 @@ describe("runWorkbookRunJob", () => {
     await runWorkbookRunJob(db as never, config, RUN_ID, WORKSPACE);
 
     expect(getRunState().status).toBe("failed");
+  });
+
+  it("stops before the next row when the workbook is archived mid-run, ending the run with what it did", async () => {
+    const fake = makeFakeDb(baseRun());
+    enrichProspect.mockImplementation((_ws: string, snap: { prospectId: string }) => {
+      archived.value = true;
+      return Promise.resolve(okJob(snap.prospectId));
+    });
+
+    await runWorkbookRunJob(fake.db as never, config, RUN_ID, WORKSPACE);
+
+    expect(fake.getRunState()).toMatchObject({ status: "partial", errorMessage: "workbook_archived", processedRows: 1 });
+    expect(enrichProspect).toHaveBeenCalledTimes(1);
   });
 
   it("stops at the next row boundary when paused mid-run, leaving processedRows accurate for resume", async () => {

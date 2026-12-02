@@ -7,6 +7,7 @@ import type { Env } from "../config/env.js";
 import { buildEnrichmentService, InsufficientCreditsError } from "./enrichment/index.js";
 import { getWorkbook } from "./workbook.service.js";
 import { emitSkoutEvent } from "./skout-event.service.js";
+import { legacyWorkbooksArchived } from "./legacy-workbook-access.js";
 import { listColumns } from "./workbook-column.service.js";
 import { computeColumnsForRow } from "./workbook-column-compute.service.js";
 
@@ -35,6 +36,9 @@ function buildFieldContext(results: FieldResult[], snapshot: Record<string, unkn
 const { enrichmentWorkbookRuns, enrichmentBatches } = schema;
 const log = createLogger("workbook-run.runner");
 
+const endArchived = (db: Db, runId: string) =>
+  db.update(enrichmentWorkbookRuns).set({ status: "partial", errorMessage: "workbook_archived", completedAt: new Date() }).where(eq(enrichmentWorkbookRuns.id, runId));
+
 /**
  * Processes one workbook run's target rows through the existing enrichProspect/job
  * pipeline. Resumable: starts at `processedRows`, since targetProspectIds is fixed at
@@ -50,6 +54,12 @@ export async function runWorkbookRunJob(db: Db, config: Env, runId: string, work
     return;
   }
   if (run.status === "paused") return; // re-enqueued before resume flipped it back to running
+
+  // A run still queued or going when its workbook was archived is ended here, with what it had done kept.
+  if (await legacyWorkbooksArchived(db, workspaceId)) {
+    if (["pending", "queued", "running"].includes(run.status)) await endArchived(db, runId);
+    return;
+  }
 
   const workbook = await getWorkbook(db, workspaceId, run.workbookId);
   if (!workbook) {
@@ -95,7 +105,7 @@ export async function runWorkbookRunJob(db: Db, config: Env, runId: string, work
   let succeededRows = run.succeededRows;
   let failedRows = run.failedRows;
   let creditsUsed = run.creditsUsed;
-  let stoppedReason: "paused" | "budget_exhausted" | "insufficient_credits" | null = null;
+  let stoppedReason: "paused" | "budget_exhausted" | "insufficient_credits" | "workbook_archived" | null = null;
 
   for (let i = processedRows; i < targetIds.length; i++) {
     const [current] = await db
@@ -104,6 +114,11 @@ export async function runWorkbookRunJob(db: Db, config: Env, runId: string, work
       .where(eq(enrichmentWorkbookRuns.id, runId));
     if (current?.status === "paused") {
       stoppedReason = "paused";
+      break;
+    }
+
+    if (await legacyWorkbooksArchived(db, workspaceId)) {
+      stoppedReason = "workbook_archived";
       break;
     }
 

@@ -62,6 +62,7 @@ import { workbookV2RunRoutes } from "./workbook-v2-runs.routes.js";
 import { workbookV2LiveRoutes } from "./workbook-v2-live.routes.js";
 import { workbookV2ColumnToolRoutes } from "./workbook-v2-column-tools.routes.js";
 import { workbookV2ViewRoutes } from "./workbook-v2-views.routes.js";
+import { workbookV2ArchiveRoutes } from "./workbook-v2-archive.routes.js";
 import { workbookV2ExportRoutes } from "./workbook-v2-exports.routes.js";
 import { workbookV2ActivityRoutes } from "./workbook-v2-activity.routes.js";
 import { workbookV2ImportRoutes } from "./workbook-v2-imports.routes.js";
@@ -222,6 +223,7 @@ export async function registerRoutes(app: FastifyInstance) {
     await v1.register(workbookV2ColumnToolRoutes);
     await v1.register(workbookV2ViewRoutes);
     await v1.register(workbookV2ExportRoutes);
+    await v1.register(workbookV2ArchiveRoutes);
     await v1.register(workbookV2ActivityRoutes);
     await v1.register(workbookV2ImportRoutes);
     await v1.register(workbookV2ProspectRoutes);

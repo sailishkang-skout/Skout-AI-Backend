@@ -3,6 +3,7 @@ import type { Db } from "@skout/db";
 import { schema, scopedTo, scopedById } from "@skout/db";
 import type { Env } from "../config/env.js";
 import { HttpError } from "../utils/http.js";
+import { assertLegacyWritable } from "./legacy-workbook-access.js";
 import { buildEnrichmentService, InsufficientCreditsError } from "./enrichment/index.js";
 import { getWorkbook } from "./workbook.service.js";
 import { getColumnValuesForRun, listColumns } from "./workbook-column.service.js";
@@ -192,6 +193,7 @@ export async function startWorkbookRun(
   workbookId: string,
   input: StartWorkbookRunInput
 ): Promise<WorkbookRunRecord> {
+  await assertLegacyWritable(db, workspaceId);
   const workbook = await getWorkbook(db, workspaceId, workbookId);
   if (!workbook) throw new HttpError("workbook_not_found", 404);
   if (input.mode !== "sample" && workbook.status !== "active") {
@@ -255,6 +257,7 @@ export async function pauseWorkbookRun(
   workspaceId: string,
   runId: string
 ): Promise<WorkbookRunRecord> {
+  await assertLegacyWritable(db, workspaceId);
   const run = await getWorkbookRun(db, workspaceId, runId);
   if (!run) throw new HttpError("run_not_found", 404);
   if (!PAUSABLE_STATUSES.has(run.status)) throw new HttpError("run_not_pausable", 409);
@@ -274,6 +277,7 @@ export async function resumeWorkbookRun(
   workspaceId: string,
   runId: string
 ): Promise<WorkbookRunRecord> {
+  await assertLegacyWritable(db, workspaceId);
   const run = await getWorkbookRun(db, workspaceId, runId);
   if (!run) throw new HttpError("run_not_found", 404);
   if (run.status !== "paused") throw new HttpError("run_not_paused", 409);
@@ -300,6 +304,7 @@ export async function rerunFailedRows(
   workspaceId: string,
   runId: string
 ): Promise<WorkbookRunRecord> {
+  await assertLegacyWritable(db, workspaceId);
   const run = await getWorkbookRun(db, workspaceId, runId);
   if (!run) throw new HttpError("run_not_found", 404);
   if (!RERUNNABLE_STATUSES.has(run.status)) throw new HttpError("run_not_rerunnable", 409);

@@ -2,6 +2,7 @@ import { asc, eq } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, scopedTo, scopedById } from "@skout/db";
 import { HttpError } from "../utils/http.js";
+import { assertLegacyWritable } from "./legacy-workbook-access.js";
 import { extractTemplateKeys } from "./workbook-column-template.js";
 import { getWorkbook } from "./workbook.service.js";
 
@@ -88,6 +89,7 @@ export async function createColumn(
   workbookId: string,
   input: CreateColumnInput
 ): Promise<WorkbookColumnRecord> {
+  await assertLegacyWritable(db, workspaceId);
   const workbook = await getWorkbook(db, workspaceId, workbookId);
   if (!workbook) throw new HttpError("workbook_not_found", 404);
 
@@ -134,6 +136,7 @@ export async function createColumn(
 }
 
 export async function deleteColumn(db: Db, workspaceId: string, workbookId: string, columnId: string): Promise<boolean> {
+  await assertLegacyWritable(db, workspaceId);
   const [existing] = await db
     .select({ id: workbookColumnDefinitions.id })
     .from(workbookColumnDefinitions)

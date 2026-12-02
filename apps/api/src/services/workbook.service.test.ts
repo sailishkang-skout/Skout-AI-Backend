@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { activateWorkbook, createWorkbook, getWorkbook, listWorkbooks, updateWorkbook } from "./workbook.service.js";
 import { HttpError } from "../utils/http.js";
 
+// Old workbooks still in use here; the archived case is tested against a real database (WB2-100).
+vi.mock("./legacy-workbook-access.js", () => ({ assertLegacyWritable: async () => {} }));
+
 const WORKSPACE = "ws-1";
 const WORKBOOK_ID = "wb-1";
 

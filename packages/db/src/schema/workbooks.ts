@@ -616,3 +616,30 @@ export const workbookCellChanges = pgTable(
     index("workbook_cell_changes_age_idx").on(t.changedAt),
   ]
 );
+
+/**
+ * An old (`enrichment_workbooks`) workbook being, or having been, converted to a workbook here (WB2-101). One per old
+ * workbook. `plan` and `report` are the server's own working notes.
+ */
+export const workbookLegacyConversions = pgTable(
+  "workbook_legacy_conversions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    legacyWorkbookId: uuid("legacy_workbook_id").notNull(),
+    workbookId: uuid("workbook_id").references(() => workbooks.id, { onDelete: "set null" }),
+    status: text("status").$type<"queued" | "processing" | "completed" | "failed">().notNull(),
+    totalRows: integer("total_rows").notNull().default(0),
+    doneRows: integer("done_rows").notNull().default(0),
+    plan: jsonb("plan").$type<Record<string, unknown>>(),
+    report: jsonb("report").$type<Record<string, unknown>>(),
+    error: text("error"),
+    requestedBy: uuid("requested_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [uniqueIndex("workbook_legacy_conversions_source_key").on(t.legacyWorkbookId), index("workbook_legacy_conversions_workspace_idx").on(t.workspaceId)]
+);

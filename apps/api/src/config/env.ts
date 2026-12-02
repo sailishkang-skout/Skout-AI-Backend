@@ -574,6 +574,12 @@ const envSchema = z
     WORKBOOK_PROVIDER_RATE_PER_MINUTE: z.coerce.number().int().min(1).default(300),
     /** JSON overrides by provider id, e.g. {"hunter":15}. */
     WORKBOOK_PROVIDER_RATE_LIMITS: z.string().optional(),
+    /** The day Workbooks V2 became generally available, YYYY-MM-DD (UTC). Unset: not yet. Starts the six months after which the old workbooks may be removed (WB2-102). */
+    WORKBOOKS_V2_GA_DATE: z
+      .string()
+      .regex(/^$|^\d{4}-\d{2}-\d{2}$/, "use YYYY-MM-DD")
+      .refine((v) => !v || new Date(`${v}T00:00:00Z`).toISOString().startsWith(v), "not a date")
+      .optional(),
   })
   .superRefine((data, ctx) => {
     // PAPI-002: never run the public API without a real pepper. Base64 of 32 bytes is 44 characters.
