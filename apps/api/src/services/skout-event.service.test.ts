@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { Env } from "../config/env.js";
 
-const enqueueDexterEventJob = vi.fn(async (..._args: unknown[]) => {});
+const enqueueDexterEventJob = vi.fn(async (..._args: unknown[]): Promise<string> => "added");
 vi.mock("../workers/dexter-event.queue.js", () => ({
   enqueueDexterEventJob: (...args: unknown[]) => enqueueDexterEventJob(...args),
 }));
@@ -16,14 +16,16 @@ const { emitSkoutEvent, isDexterSpineEvent } = await import("./skout-event.servi
 const config = {} as Env;
 
 const insertValues = vi.fn(() => Promise.resolve());
+const updateSet = vi.fn((..._args: unknown[]) => ({ where: vi.fn(() => Promise.resolve()) }));
 function makeFakeDb() {
-  return { insert: vi.fn(() => ({ values: insertValues })) } as never;
+  return { insert: vi.fn(() => ({ values: insertValues })), update: vi.fn(() => ({ set: updateSet })) } as never;
 }
 let fakeDb = makeFakeDb();
 
 beforeEach(() => {
   vi.clearAllMocks();
   insertValues.mockImplementation(() => Promise.resolve());
+  enqueueDexterEventJob.mockImplementation(async () => "added");
   fakeDb = makeFakeDb();
 });
 
@@ -56,15 +58,35 @@ describe("emitSkoutEvent", () => {
     expect(event.correlationId).not.toBe(event.id);
   });
 
-  it("dispatches an outbound webhook when a db is provided", async () => {
+  it("R6: does not send webhooks inline; they are a bus consumer (dexter-event.worker)", async () => {
+    await emitSkoutEvent(fakeDb, config, { type: "opportunity.updated", tenantId: "ws-1", aggregateId: "deal-1", data: {} });
+    expect(dispatchWebhookEvent).not.toHaveBeenCalled();
+  });
+
+  it("R6: marks the outbox row published once the bus accepted it", async () => {
+    await emitSkoutEvent(fakeDb, config, { type: "opportunity.updated", tenantId: "ws-1", aggregateId: "deal-1", data: {} });
+    expect(updateSet).toHaveBeenCalledWith(expect.objectContaining({ publishedAt: expect.any(Date) }));
+  });
+
+  it("R6: leaves the outbox row unpublished for the relay when the bus is slow", async () => {
+    enqueueDexterEventJob.mockImplementationOnce(async () => "timeout");
+    await emitSkoutEvent(fakeDb, config, { type: "opportunity.updated", tenantId: "ws-1", aggregateId: "deal-1", data: {} });
+    expect(insertValues).toHaveBeenCalled();
+    expect(updateSet).not.toHaveBeenCalled();
+  });
+
+  it("envelope v2: records causation and actor", async () => {
     const event = await emitSkoutEvent(fakeDb, config, {
-      type: "opportunity.updated",
+      type: "reply.classified",
       tenantId: "ws-1",
-      aggregateId: "deal-1",
+      aggregateId: "t-1",
+      causationId: "cause-1",
+      actor: { type: "ai", id: "reply-tagger" },
       data: {},
     });
-
-    expect(dispatchWebhookEvent).toHaveBeenCalledWith(fakeDb, config, "opportunity.updated", "ws-1", event);
+    expect(event.causationId).toBe("cause-1");
+    expect(event.actor).toEqual({ type: "ai", id: "reply-tagger" });
+    expect(insertValues).toHaveBeenCalledWith(expect.objectContaining({ causationId: "cause-1", actorType: "ai", actorId: "reply-tagger" }));
   });
 
   it("skips webhook dispatch entirely when db is null", async () => {
@@ -90,7 +112,9 @@ describe("emitSkoutEvent", () => {
     });
 
     expect(event.type).toBe("enrichment.completed");
-    expect(dispatchWebhookEvent).toHaveBeenCalled();
+    // Stored in the outbox, not marked published: the relay retries it.
+    expect(insertValues).toHaveBeenCalled();
+    expect(updateSet).not.toHaveBeenCalled();
   });
 
   it("still returns the event and does not throw when webhook dispatch rejects", async () => {
@@ -149,8 +173,8 @@ describe("emitSkoutEvent", () => {
     });
 
     expect(event.type).toBe("touchpoint.completed");
+    // No outbox row: published directly, as before.
     expect(enqueueDexterEventJob).toHaveBeenCalled();
-    expect(dispatchWebhookEvent).toHaveBeenCalled();
   });
 });
 

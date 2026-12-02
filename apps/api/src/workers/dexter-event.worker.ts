@@ -1,6 +1,8 @@
 import { Worker } from "bullmq";
 import { captureException, createLogger } from "@skout/observability";
-import { parseCopsEvent, type CopsPhase1EventType } from "@skout/shared";
+import { parseCopsEvent, processCopsEventOnce, type CopsPhase1EventType, type SkoutEvent } from "@skout/shared";
+import { dispatchWebhookEvent, type WebhookEventType } from "../services/webhook.service.js";
+import { handleDexterEvent as handleOrchestratorEvent, TRIGGERABLE_EVENT_TYPES } from "./dexter-orchestrator.worker.js";
 import { createDb, schema, type Db } from "@skout/db";
 import { and, eq } from "drizzle-orm";
 import type { Env } from "../config/env.js";
@@ -145,6 +147,85 @@ export async function handleDexterEvent(
     return;
   }
 
+  await runSkoutEventConsumers(event, db, config);
+  log.info("processed dexter spine event", { type: event.type, correlationId: event.correlationId });
+}
+
+/** One consumer of the SkoutEvent bus. Each runs at most once per event (cops_processed_events). */
+export interface SkoutEventConsumer {
+  name: string;
+  handles: (event: SkoutEvent) => boolean;
+  run: (event: SkoutEvent, db: Db | null, config?: Env) => Promise<void>;
+}
+
+export const SKOUT_EVENT_CONSUMERS: SkoutEventConsumer[] = [
+  { name: "spine-metrics", handles: () => true, run: async (event) => recordSpineMetric(event) },
+  {
+    // Webhooks used to be sent inline from emitSkoutEvent; now they are a bus consumer, so an
+    // event that waited in the outbox still reaches customer endpoints.
+    name: "spine-webhooks",
+    handles: () => true,
+    run: async (event, db, config) => {
+      if (!db || !config) return;
+      await dispatchWebhookEvent(db, config, event.type as WebhookEventType, event.tenantId, event as unknown as Record<string, unknown>);
+    },
+  },
+  {
+    // R6 (F-07) — the orchestrator listened on a separate queue that only the signal sweep wrote
+    // to, so icp/tam/regional_brief approvals never reached it. It now consumes the main bus.
+    name: "dexter-orchestrator",
+    handles: (event) => TRIGGERABLE_EVENT_TYPES.has(event.type),
+    run: async (event, db, config) => {
+      if (!db || !config) return;
+      await handleOrchestratorEvent(db, config, event as SkoutEvent<Record<string, unknown>>);
+    },
+  },
+];
+
+/**
+ * Runs every consumer that handles the event. A consumer that already processed this event id is
+ * skipped, and a failing consumer releases its claim and rethrows so the bus retries it, while
+ * consumers that already succeeded are not repeated.
+ */
+export async function runSkoutEventConsumers(
+  event: SkoutEvent,
+  db: Db | null,
+  config?: Env,
+  consumers: SkoutEventConsumer[] = SKOUT_EVENT_CONSUMERS
+): Promise<void> {
+  const store = db
+    ? {
+        insertIfAbsent: async (consumer: string, eventId: string) => {
+          const [claimed] = await db
+            .insert(copsProcessedEvents)
+            .values({ consumer, eventId })
+            .onConflictDoNothing()
+            .returning({ eventId: copsProcessedEvents.eventId });
+          return Boolean(claimed);
+        },
+        release: async (consumer: string, eventId: string) => {
+          await db
+            .delete(copsProcessedEvents)
+            .where(and(eq(copsProcessedEvents.consumer, consumer), eq(copsProcessedEvents.eventId, eventId)));
+        },
+      }
+    : null;
+
+  const failures: unknown[] = [];
+  for (const consumer of consumers) {
+    if (!consumer.handles(event)) continue;
+    try {
+      if (store) await processCopsEventOnce(store, consumer.name, event.id, () => consumer.run(event, db, config));
+      else await consumer.run(event, db, config);
+    } catch (err) {
+      failures.push(err);
+      log.warn("skout event consumer failed", { consumer: consumer.name, type: event.type, id: event.id, err: String(err) });
+    }
+  }
+  if (failures.length > 0) throw failures[0];
+}
+
+function recordSpineMetric(event: SkoutEvent): void {
   switch (event.type) {
     case "icp.approved":
       incrJourneyMetric("icpApproved");
@@ -165,7 +246,6 @@ export async function handleDexterEvent(
     default:
       break;
   }
-  log.info("processed dexter spine event", { type: event.type, correlationId: event.correlationId });
 }
 
 export async function startDexterEventWorker(config: Env): Promise<() => Promise<void>> {

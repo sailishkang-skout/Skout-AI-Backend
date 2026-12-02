@@ -1,3 +1,9 @@
+/**
+ * DEPRECATED (R6): the Dexter orchestrator now consumes the main SkoutEvent bus
+ * (`skout-dexter-event`, see dexter-event.worker.ts). Nothing enqueues here any more; the
+ * orchestrator worker on this queue stays up only to drain jobs already queued before deploy.
+ * Remove both once a release has run with this change.
+ */
 import { Queue } from "bullmq";
 import type { SkoutEvent } from "@skout/shared";
 import { createLogger } from "@skout/observability";

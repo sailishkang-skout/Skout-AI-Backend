@@ -31,7 +31,7 @@ const log = createLogger("dexter-orchestrator.worker");
  * signal happened somewhere in this workspace") rather than targeted at the specific
  * signal/prospect — the same granularity the other three triggerable events already have.
  */
-const TRIGGERABLE_EVENT_TYPES = new Set([
+export const TRIGGERABLE_EVENT_TYPES = new Set([
   "regional_brief.approved",
   "icp.approved",
   "tam.approved",
@@ -44,6 +44,8 @@ export async function handleDexterEvent(
   event: SkoutEvent<Record<string, unknown>>
 ): Promise<void> {
   if (!TRIGGERABLE_EVENT_TYPES.has(event.type)) return;
+  // Loop guard (envelope v2): something an AI did never starts another orchestrator run.
+  if (event.actor?.type === "ai") return;
 
   const triggers = await matchTriggers(db, event.tenantId, event.type);
   for (const trigger of triggers) {

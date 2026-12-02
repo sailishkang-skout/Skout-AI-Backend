@@ -42,6 +42,18 @@ export interface SkoutEvent<T extends Record<string, unknown> = Record<string, u
   occurredAt: string;
   /** Domain-specific payload. Callers narrow the generic param T. */
   data: T;
+  /**
+   * Envelope v2 (additive, optional): the id of the event that directly caused this one. With
+   * correlationId it lets a consumer reconstruct the chain and refuse loops.
+   */
+  causationId?: string;
+  /** Envelope v2 (additive, optional): who made this happen. "ai" events never re-trigger the same playbook. */
+  actor?: SkoutEventActor;
+}
+
+export interface SkoutEventActor {
+  type: "user" | "system" | "ai" | "integration";
+  id: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -116,6 +128,9 @@ export interface CreateEventInput<T extends Record<string, unknown>> {
   aggregateId: string;
   /** Omit to start a new correlation chain (correlationId = event.id). */
   correlationId?: string;
+  /** The event that directly caused this one, when there is one. */
+  causationId?: string;
+  actor?: SkoutEventActor;
   data: T;
 }
 
@@ -144,6 +159,8 @@ export function createEvent<T extends Record<string, unknown>>(
     correlationId: input.correlationId ?? id,
     occurredAt: new Date().toISOString(),
     data: input.data,
+    ...(input.causationId ? { causationId: input.causationId } : {}),
+    ...(input.actor ? { actor: input.actor } : {}),
   };
 }
 

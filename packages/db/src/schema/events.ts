@@ -1,4 +1,5 @@
-import { index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { index, integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { workspaces } from "./workspaces.js";
 
 /**
@@ -35,10 +36,27 @@ export const skoutEvents = pgTable(
     /** When the event actually happened (SkoutEvent.occurredAt), not when this row was written. */
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Envelope v2 — the event that directly caused this one. */
+    causationId: text("causation_id"),
+    /** Envelope v2 — user | system | ai | integration, and their id. */
+    actorType: text("actor_type"),
+    actorId: text("actor_id"),
+    /**
+     * R6 — this table is also the outbox. A row is written first; publishing to the bus happens
+     * after, and the relay retries rows that are not yet published. Null = not yet on the bus.
+     */
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    publishAttempts: integer("publish_attempts").notNull().default(0),
+    nextPublishAt: timestamp("next_publish_at", { withTimezone: true }).notNull().defaultNow(),
+    lastPublishError: text("last_publish_error"),
+    deadLetteredAt: timestamp("dead_lettered_at", { withTimezone: true }),
   },
   (table) => [
     index("skout_events_workspace_occurred_idx").on(table.workspaceId, table.occurredAt),
     index("skout_events_workspace_type_idx").on(table.workspaceId, table.type),
     index("skout_events_correlation_idx").on(table.correlationId),
+    index("skout_events_unpublished_idx")
+      .on(table.nextPublishAt)
+      .where(sql`${table.publishedAt} is null and ${table.deadLetteredAt} is null`),
   ]
 );

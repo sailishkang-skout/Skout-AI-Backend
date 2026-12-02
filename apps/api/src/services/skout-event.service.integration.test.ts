@@ -1,8 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDb, schema } from "@skout/db";
 import { eq } from "drizzle-orm";
 import { loadEnv } from "../config/env.js";
 import { emitSkoutEvent, listSkoutEvents } from "./skout-event.service.js";
+
+// No Redis here: the bus is unavailable, so emitted events wait in the outbox (R6).
+vi.mock("../workers/dexter-event.queue.js", () => ({ enqueueDexterEventJob: vi.fn(async () => "timeout") }));
 
 const { workspaces } = schema;
 

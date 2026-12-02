@@ -1513,6 +1513,13 @@
       "when": 1800593008000,
       "tag": "0207_dexter_plan_approved_by",
       "breakpoints": true
+    },
+    {
+      "idx": 222,
+      "version": "7",
+      "when": 1800593009000,
+      "tag": "0208_skout_events_outbox",
+      "breakpoints": true
     }
   ]
 }
