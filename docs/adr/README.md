@@ -19,3 +19,4 @@
 | [0017](./0017-event-driven-idempotent-replayable-workflows.md) | Event-driven workflows with idempotency and replay |
 | [0018](./0018-ai-recommends-humans-approve.md) | AI recommendations require permissioned human approval |
 | [0019](./0019-enrichment-security-boundary-and-integration.md) | Enrichment integration, tenancy, and security boundary (ENR-01; addenda for ENR-02, ENR-03, ENR-04) |
+| [0021](./0021-workbook-v2-views-deleted-paste-architecture-gate.md) | Saved views, deleted workbooks and paste ids use existing state (**review requested, not given**) |
