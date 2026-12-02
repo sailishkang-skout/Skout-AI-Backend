@@ -36,6 +36,7 @@ const UNSCOPED: Record<string, string> = {
   auth_sessions: "per-user auth",
   auth_verification_tokens: "per-user auth",
   user_credentials: "per-user auth",
+  user_avatars: "per-user profile photo, keyed by users.id like users itself; identity is global",
   invite_otps: "per-invite auth",
   invite_sessions: "per-invite auth",
   // Children that are only reachable through a workspace-scoped parent.
