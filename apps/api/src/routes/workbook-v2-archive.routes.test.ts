@@ -244,8 +244,12 @@ describe.skipIf(!hasDatabase)("Legacy workbook archive, conversion and retiremen
     });
 
     it("refuses the assistant's run tool too", async () => {
-      const tools = createWorkspaceToolRunner(db, config, u.workspaceId, true, "skout", u.userId, true);
-      const answer = JSON.parse(await tools.run("start_enrichment_run", { workbookId: f.id, listId: f.listId, mode: "sample" }));
+      const tools = createWorkspaceToolRunner(db, config, u.workspaceId, true, "skout", u.userId);
+      // R2: the run needs the person's confirmation; once confirmed, the archive still refuses it.
+      const preview = JSON.parse(await tools.run("start_enrichment_run", { workbookId: f.id, listId: f.listId, mode: "sample" }));
+      const answer = preview.error
+        ? preview
+        : await tools.confirmPreview(tools.getPendingToolPreview()!.previewId!).then((r) => (r.ok ? JSON.parse(r.output) : r));
       expect(answer).toMatchObject({ error: "WORKBOOK_ARCHIVED" });
       expect(await db.select().from(enrichmentWorkbookRuns).where(eq(enrichmentWorkbookRuns.workbookId, f.id))).toHaveLength(2);
     });
