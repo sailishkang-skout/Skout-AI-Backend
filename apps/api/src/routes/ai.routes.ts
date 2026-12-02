@@ -25,6 +25,9 @@ import { buildSequenceService, enrollListWithSideEffects } from "../services/seq
 import { HttpError, requireWorkspaceId } from "../utils/http.js";
 import { pinAiClaim } from "../services/ai-evidence.service.js";
 import { gateEnrollConsent } from "../services/consent-enroll.service.js";
+import { upsertActionMode } from "../services/policy-gateway.service.js";
+import { writeCopsAudit } from "../services/cops-platform.service.js";
+import { resolveCorrelationId } from "@skout/shared";
 
 /**
  * Section 7.1 / Section 5 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
@@ -144,6 +147,8 @@ const draftAutoApproveSettingsSchema = z.object({
   minIcpScore: z.number().int().min(0).max(100).nullable().optional(),
   minConfidence: z.number().min(0).max(1).nullable().optional(),
   alwaysReviewListIds: z.array(z.string().uuid()).optional(),
+  /** Why the setting changed; recorded in the audit log. */
+  reason: z.string().trim().max(1000).optional(),
 });
 
 export async function aiRoutes(app: FastifyInstance) {
@@ -176,7 +181,22 @@ export async function aiRoutes(app: FastifyInstance) {
     if (input.enabled && (input.minIcpScore == null || input.minConfidence == null)) {
       return reply.status(422).send({ error: "Set both a minimum ICP score and a minimum confidence before turning auto-approve on" });
     }
+    const before = await getDraftAutoApproveSettings(app.db, workspaceId);
     const settings = await setDraftAutoApproveSettings(app.db, workspaceId, input, request.userId);
+    // R3/R4 — keep the Policy Gateway key truthful and leave an audit record of who changed it.
+    await upsertActionMode(app.db, workspaceId, "ai.draft_auto_approve", input.enabled ? "auto" : "draft", request.userId);
+    await writeCopsAudit(app.db, {
+      tenantId: workspaceId,
+      actor: request.userId ? { type: "user", id: request.userId } : { type: "system", id: null },
+      entityType: "automation_policy",
+      entityId: workspaceId,
+      action: "ai.draft_auto_approve.updated",
+      before: before ? { enabled: before.enabled, minIcpScore: before.minIcpScore, minConfidence: before.minConfidence } : null,
+      after: { enabled: settings.enabled, minIcpScore: settings.minIcpScore, minConfidence: settings.minConfidence },
+      reason: input.reason ?? null,
+      correlationId: resolveCorrelationId(request.headers["x-request-id"] as string | undefined),
+      sourceChannel: "api",
+    });
     return reply.send({ data: settings });
   });
 

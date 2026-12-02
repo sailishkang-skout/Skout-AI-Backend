@@ -1499,6 +1499,13 @@
       "when": 1800593006000,
       "tag": "0205_signals_workspace_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 220,
+      "version": "7",
+      "when": 1800593007000,
+      "tag": "0206_auto_approve_policy_key",
+      "breakpoints": true
     }
   ]
 }

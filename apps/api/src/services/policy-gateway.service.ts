@@ -20,6 +20,8 @@ export const DEFAULT_ACTION_MODES: Record<string, AutomationMode> = {
   "ai.draft_auto_approve": "draft",
   "linkedin.voice_confirm": "approve",
   "enrichment.start_run": "ask",
+  /** Automation approval node (COPS-10). Was missing, so it fell back to "ask" and an approved step paused again. */
+  "workflow.step_approval": "approve",
 };
 
 /**
@@ -212,6 +214,8 @@ export type ClassifyResult = {
  * - ask → proposed (caller must not execute)
  * - draft → staged (caller should create a draft / pending artifact)
  * - approve → denied until a prior approved decision exists (caller passes priorApproval=true)
+ * - priorApproval=true → allowed in any mode: pass it only when a person actually approved this
+ *   exact action (never as a constant); role limits still apply.
  */
 export async function classifyAndRecord(
   db: Db,
@@ -228,9 +232,10 @@ export async function classifyAndRecord(
 ): Promise<ClassifyResult> {
   const mode = await getActionMode(db, opts.workspaceId, opts.actionKey);
   let outcome: ClassifyResult["outcome"] = "proposed";
-  if (mode === "auto") outcome = "allowed";
+  // A recorded human approval satisfies every mode that asks for one (ask, draft, approve).
+  if (mode === "auto" || opts.priorApproval) outcome = "allowed";
   else if (mode === "draft") outcome = "staged";
-  else if (mode === "approve") outcome = opts.priorApproval ? "allowed" : "denied";
+  else if (mode === "approve") outcome = "denied";
   else outcome = "proposed";
   // A member without a permitted role is denied whatever the mode; system runs carry no actor.
   const roleDenied = opts.actorUserId ? !(await actorMayRun(db, opts.workspaceId, opts.actionKey, opts.actorUserId)) : false;

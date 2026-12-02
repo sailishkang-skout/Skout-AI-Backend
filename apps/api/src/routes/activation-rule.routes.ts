@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
+  approveHeldRuleRun,
   createActivationRule,
   listActivationRules,
   listRuleRuns,
@@ -79,6 +80,29 @@ export async function activationRuleRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
     const runs = await listRuleRuns(app.db, request.workspaceId, id);
     return reply.send({ data: runs });
+  });
+
+  /**
+   * R3 — approve a firing the Policy Gateway held (activation_rule.fire in draft/ask/approve).
+   * Owners and admins only: approving runs an automated action, often outreach, for the workspace.
+   * Dismissing a held firing uses the reverse endpoint below.
+   */
+  app.post("/activation-rules/runs/:runId/approve", async (request, reply) => {
+    if (!request.workspaceId) return reply.code(401).send(errorResponse("Not authenticated", 401));
+    if (!app.db) return reply.code(503).send(errorResponse("Database unavailable", 503));
+    if (request.role !== "owner" && request.role !== "admin") {
+      return reply.code(403).send(errorResponse("Requires role: owner or admin", 403));
+    }
+    const { runId } = request.params as { runId: string };
+    try {
+      const result = await approveHeldRuleRun(app.db, app.config, request.workspaceId, runId);
+      if (result.status === "not_found") return reply.code(404).send(errorResponse("Run not found", 404));
+      if (result.status === "not_pending") return reply.code(409).send(errorResponse("This run is not waiting for approval", 409));
+      return reply.send({ data: result });
+    } catch (err) {
+      if (err instanceof HttpError) return reply.code(err.statusCode).send(errorResponse(err.message, err.statusCode));
+      throw err;
+    }
   });
 
   /** Manually reverse a rule's action (unenroll / remove from list) per the R13.4 AC. */

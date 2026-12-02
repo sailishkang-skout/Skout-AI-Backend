@@ -2,6 +2,12 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { AiDraftService } from "./ai-draft.service.js";
 import { HttpError } from "../utils/http.js";
 
+const getActionMode = vi.hoisted(() => vi.fn());
+vi.mock("./policy-gateway.service.js", () => ({ getActionMode: (...a: unknown[]) => getActionMode(...a) }));
+beforeEach(() => {
+  getActionMode.mockReset().mockResolvedValue("auto");
+});
+
 function chain(result: unknown) {
   const c: Record<string, ReturnType<typeof vi.fn> | undefined> = {};
   c.from = vi.fn().mockReturnValue(c);
@@ -138,6 +144,21 @@ describe("AiDraftService", () => {
       });
       expect(row.status).toBe("approved");
       expect(row.autoApproved).toBe(true);
+    });
+
+    it("R3: stays pending_review when Agent governance has ai.draft_auto_approve off, even above threshold", async () => {
+      getActionMode.mockResolvedValue("draft");
+      const db = makeAutoApproveDb(
+        [
+          [{ workspaceId: "ws-1", enabled: true, minIcpScore: 80, minConfidence: 0.9, alwaysReviewListIds: [], updatedBy: null, updatedAt: new Date() }],
+          [{ score: 90 }],
+        ],
+        baseDraft
+      );
+      const row = await new AiDraftService(db).create("ws-1", { prospectId: "p-1", subject: "Hello", body: "Body text", confidenceScore: 0.95 });
+      expect(row.status).toBe("pending_review");
+      expect(row.autoApproved).toBe(false);
+      expect(getActionMode).toHaveBeenCalledWith(db, "ws-1", "ai.draft_auto_approve");
     });
 
     it("stays pending_review when auto-approve settings are disabled", async () => {

@@ -97,9 +97,14 @@ async function buildTestApp(): Promise<FastifyInstance> {
 }
 
 const mockSetAutoApprove = vi.hoisted(() => vi.fn());
+const mockUpsertActionMode = vi.hoisted(() => vi.fn());
+const mockWriteAudit = vi.hoisted(() => vi.fn());
+vi.mock("../services/policy-gateway.service.js", () => ({ upsertActionMode: mockUpsertActionMode }));
+vi.mock("../services/cops-platform.service.js", () => ({ writeCopsAudit: mockWriteAudit }));
 vi.mock("../services/draft-auto-approve.service.js", async () => ({
   ...(await vi.importActual<typeof import("../services/draft-auto-approve.service.js")>("../services/draft-auto-approve.service.js")),
   setDraftAutoApproveSettings: mockSetAutoApprove,
+  getDraftAutoApproveSettings: vi.fn().mockResolvedValue(null),
 }));
 
 describe("ai routes — auto-approve settings", () => {
@@ -133,6 +138,19 @@ describe("ai routes — auto-approve settings", () => {
     expect(mockSetAutoApprove).toHaveBeenCalledTimes(1);
     expect((await put(role, { enabled: false })).statusCode).toBe(200);
     expect(mockSetAutoApprove).toHaveBeenCalledTimes(1);
+  });
+
+  it("R3/R4: keeps the Policy Gateway key in sync and writes an audit record", async () => {
+    mockUpsertActionMode.mockClear();
+    mockWriteAudit.mockClear();
+    expect((await put("owner", { enabled: true, minIcpScore: 70, minConfidence: 0.8, reason: "Pilot on hot accounts" })).statusCode).toBe(200);
+    expect(mockUpsertActionMode).toHaveBeenCalledWith(expect.anything(), "ws-1", "ai.draft_auto_approve", "auto", expect.anything());
+    expect(mockWriteAudit).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ action: "ai.draft_auto_approve.updated", reason: "Pilot on hot accounts" })
+    );
+    await put("owner", { enabled: false });
+    expect(mockUpsertActionMode).toHaveBeenLastCalledWith(expect.anything(), "ws-1", "ai.draft_auto_approve", "draft", expect.anything());
   });
 });
 
