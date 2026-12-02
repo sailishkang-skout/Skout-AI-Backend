@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { schema } from "@skout/db";
@@ -10,6 +10,22 @@ import {
   spikeEventId,
 } from "../services/api-spike-alert.service.js";
 import { edgeCountry } from "../public-api/plugin.js";
+
+const spikeLogs = vi.hoisted(() => [] as Record<string, unknown>[]);
+vi.mock("@skout/observability", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@skout/observability")>();
+  return {
+    ...real,
+    createLogger: (module: string) => {
+      const base = real.createLogger(module);
+      if (module !== "api-spike-alert") return base;
+      return Object.assign(Object.create(base), {
+        warn: (_msg: string, fields: Record<string, unknown> = {}) =>
+          spikeLogs.push(fields),
+      });
+    },
+  };
+});
 
 /** PAPI-094 (OPS-5, PRD §9.4) against a real, migrated Postgres: the abuse dashboard and spike alerts. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -322,7 +338,12 @@ maybe("PAPI-094 CustomerOps API abuse dashboard", () => {
       INTERNAL_WORKSPACE_ID: staffWs,
       spikeMinRequests: 50,
     };
+    spikeLogs.length = 0;
     const first = await runApiSpikeAlerts(app.db!, cfg);
+    // PAPI-114: the line the monitoring alert matches on.
+    expect(spikeLogs).toContainEqual(
+      expect.objectContaining({ papi_alert: "spike", key_id: hotKey }),
+    );
     expect(first.spikes).toBeGreaterThanOrEqual(1);
     const mine = await app
       .db!.select()

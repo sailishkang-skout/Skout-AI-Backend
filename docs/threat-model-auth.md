@@ -148,3 +148,11 @@ Recommended test cases for independent penetration testing:
 5. **CSRF Verification**: Craft cross-origin form POSTs to `/api/v1/auth/refresh` and `/api/v1/auth/logout` without matching `x-csrf-token`. Verify rejection with 403.
 6. **Open Redirect**: Test parameter vectors on OAuth callbacks and redirects: `//attacker.com`, `\attacker.com`, `/\attacker.com`, `https://attacker.com`, `javascript:alert(1)`. Verify fallback to `/dashboard`.
 
+
+---
+
+## 6. Public API
+
+The public API (`/api/public/v1`) has its own credential (API keys) and its own threats: key leak, key guessing, scraping,
+SSRF, billing fraud, replay, enumeration and the shared origin. They are in
+[public-api/threat-model.md](public-api/threat-model.md) (PAPI-112).
