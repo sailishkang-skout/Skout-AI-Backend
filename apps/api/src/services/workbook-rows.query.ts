@@ -36,6 +36,8 @@ export interface RowQuery {
   sort: RowSort[];
   filters: RowFilter[];
   search?: string;
+  /** Only these rows, wherever they now are. Rows that are gone, or belong to another workbook, match nothing. */
+  rowIds?: number[];
   /** Cells to return; all when omitted. Does not affect filtering, search or sorting. */
   columnIds?: string[];
 }
@@ -111,6 +113,7 @@ function sourcePredicate(sources: WorkbookRowSourceFilter[]): SQL {
 function filterParts(workbookId: string, query: RowQuery) {
   const joins: SQL[] = [];
   const where: SQL[] = [sql`r.workbook_id = ${workbookId}::uuid`];
+  if (query.rowIds) where.push(sql`r.id IN (${list(query.rowIds)})`);
   query.filters.forEach((filter, i) => {
     if (filter.type === "source") {
       where.push(sourcePredicate(filter.sources));
@@ -155,7 +158,7 @@ function sortParts(workbookId: string, query: RowQuery, dataTypes: ReadonlyMap<s
   return { joins, order };
 }
 
-const isFiltered = (query: RowQuery) => query.filters.length > 0 || query.search !== undefined;
+const isFiltered = (query: RowQuery) => query.filters.length > 0 || query.search !== undefined || query.rowIds !== undefined;
 
 /**
  * The statement for one page of row ids. With filters or a search, each id also carries the number of matching rows,

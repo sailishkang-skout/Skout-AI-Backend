@@ -837,6 +837,17 @@ describe.skipIf(!hasDatabase)("Workbooks V2 rows routes", () => {
       expect((await query(u, b, { search: "zzzz" })).window).toMatchObject({ returned: 0, matched: 0, total: 6 });
     });
 
+    it("reads particular rows wherever they now sit, and nothing from another workbook", async () => {
+      const other = await book(u);
+      const [elsewhere] = await add(u, other, [{ name: "zulu" }]);
+      expect(await labels({ rowIds: [id.echo, id.bravo] })).toEqual(["bravo", "echo"]);
+      expect(await labels({ rowIds: [id.echo, id.bravo], sort: [{ columnId: b.col.employees, direction: "desc" }] })).toEqual(["echo", "bravo"]);
+      const res = await query(u, b, { rowIds: [id.alpha, elsewhere, 999_999_999] });
+      expect(res.data.map((r) => r.id)).toEqual([id.alpha]);
+      expect(res.window).toMatchObject({ matched: 1, total: 6 });
+      for (const rowIds of [[], [0], ["1"], Array.from({ length: 501 }, (_, i) => i + 1)]) expect((await call(u, "POST", `/${b.id}/rows/query`, { rowIds })).statusCode).toBe(422);
+    });
+
     it("never returns internal provenance, from any rows endpoint", async () => {
       const bodies = [
         (await call(u, "GET", `/${b.id}/rows`)).body,

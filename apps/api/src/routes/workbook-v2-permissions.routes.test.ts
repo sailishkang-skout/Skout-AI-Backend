@@ -32,6 +32,11 @@ const ROUTES: Record<string, Access> = {
   "GET /workbooks-v2/status": "view",
   "GET /workbooks-v2": "view",
   "GET /workbooks-v2/:id": "view",
+  "GET /workbooks-v2/deleted": "edit",
+  "GET /workbooks-v2/:id/views": "view",
+  "POST /workbooks-v2/:id/views": "edit",
+  "PATCH /workbooks-v2/:id/views/:viewId": "edit",
+  "DELETE /workbooks-v2/:id/views/:viewId": "edit",
   "GET /workbooks-v2/:id/rows": "view",
   "POST /workbooks-v2/:id/rows/query": "view",
   "GET /workbooks-v2/:id/activity": "view",
@@ -208,6 +213,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
 
   interface Book {
     id: string;
+    /** A saved view. */
+    view: string;
     input: string;
     spare: string;
     formula: string;
@@ -241,7 +248,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     const [balance] = await db.select().from(creditBalances).where(eq(creditBalances.workspaceId, owner.workspaceId));
     if (!balance) await db.insert(creditBalances).values({ workspaceId: owner.workspaceId, balance: 500 });
     const [finished] = await db.insert(workbookRuns).values({ workbookId: id, columnId: ids.enrichment, scope: "all", status: "completed", startedBy: owner.userId }).returning();
-    return { id, ...ids, run: finished!.id, rows: (added.json().data.rows as Array<{ id: number }>).map((r) => r.id) };
+    const view = (await call(owner, "POST", `/${id}/views`, { name: "Saved" })).json().data.id as string;
+    return { id, ...ids, view, run: finished!.id, rows: (added.json().data.rows as Array<{ id: number }>).map((r) => r.id) };
   }
 
   /** Everything a run or a push could change: credits, runs, queued jobs and the workbook itself. */
@@ -564,6 +572,11 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
         ["GET /workbooks-v2/:id/runs/:runId", "GET", `/${b.id}/runs/${b.run}`],
         ["GET /workbooks-v2/:id/changes", "GET", `/${b.id}/changes`],
         ["GET /workbooks-v2/:id/ai-templates", "GET", `/${b.id}/ai-templates`],
+        ["GET /workbooks-v2/deleted", "GET", `/deleted`],
+        ["GET /workbooks-v2/:id/views", "GET", `/${b.id}/views`],
+        ["POST /workbooks-v2/:id/views", "POST", `/${b.id}/views`, { name: `v-${memberId.slice(0, 8)}-${Math.random()}` }],
+        ["PATCH /workbooks-v2/:id/views/:viewId", "PATCH", `/${b.id}/views/${b.view}`, { name: `w-${Math.random()}` }],
+        ["DELETE /workbooks-v2/:id/views/:viewId", "DELETE", `/${b.id}/views/${b.view}`],
         ["POST /workbooks-v2/:id/ai-test", "POST", `/${b.id}/ai-test`, { columnId: b.ai }],
         ["GET /workbooks-v2/:id/crm-targets/:provider/:object", "GET", `/${b.id}/crm-targets/hubspot/contact`],
         ["GET /workbooks-v2/:id/events", "GET", `/${b.id}/events`],

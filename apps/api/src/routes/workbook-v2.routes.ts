@@ -7,6 +7,7 @@ import {
   deleteWorkbook,
   duplicateWorkbook,
   getWorkbook,
+  listDeletedWorkbooks,
   listWorkbooks,
   renameWorkbook,
   restoreWorkbook,
@@ -56,6 +57,16 @@ export async function workbookV2Routes(app: FastifyInstance) {
       const { db, actor } = await authorize(request, "enrichment:read");
       const query = listQuery.parse(request.query ?? {});
       return { status: 200, body: await listWorkbooks(db, actor.workspaceId, query.page, query.pageSize) };
+    })
+  );
+
+  // What can still be restored. For those who may restore it.
+  app.get(
+    "/workbooks-v2/deleted",
+    handle(async (request) => {
+      const { db, actor } = await authorize(request, "enrichment:capture");
+      const query = listQuery.parse(request.query ?? {});
+      return { status: 200, body: await listDeletedWorkbooks(db, actor.workspaceId, query.page, query.pageSize) };
     })
   );
 
