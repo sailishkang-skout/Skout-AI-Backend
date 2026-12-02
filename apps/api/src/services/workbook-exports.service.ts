@@ -347,6 +347,23 @@ async function stillAllowed(db: Db, workspaceId: string, userId: string): Promis
   return Boolean(member) && (await getMemberPermissions(db, workspaceId, userId)).includes(EXPORT_PERMISSION);
 }
 
+export const ERASED_WHILE_WRITING = "A person was erased while this file was being prepared, so it was not kept. Export again.";
+
+/**
+ * Stops every export of a workspace that is being written (SEC-8): it may already hold someone who has just been erased.
+ * Its job notices at the next piece, or when it has stored the file, and removes what it wrote. Exports still waiting
+ * are left: they read the workbook afterwards.
+ */
+export async function stopExportsBeingWritten(db: Db, workspaceId: string): Promise<number> {
+  const writing = await db
+    .select({ row: workbookExports })
+    .from(workbookExports)
+    .innerJoin(workbooks, eq(workbooks.id, workbookExports.workbookId))
+    .where(and(eq(workbooks.workspaceId, workspaceId), eq(workbookExports.status, "processing")));
+  for (const { row } of writing) await fail(db, row, workspaceId, ERASED_WHILE_WRITING);
+  return writing.length;
+}
+
 /** Thrown inside a job whose export was cancelled, or given up on, while it was being written. */
 class Stopped extends Error {}
 

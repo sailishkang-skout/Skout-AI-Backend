@@ -18,7 +18,7 @@ import { jobRoleCounts } from "./company-jobs.service.js";
 import { resolveCompanyCountry } from "./company-country.js";
 import { cleanCompanyName, normalizedCompanyName, prospectIdForCanonicalKey, publicIdFromProfileUrl } from "./capture-identity.js";
 import { deleteCaptureEvidence } from "./capture-evidence.js";
-import { auditErasure, erasureSubject, eraseFromImportFiles, eraseFromWorkbooks } from "../workbook-erasure.service.js";
+import { auditErasure, erasureSubject, eraseFromImportFiles, eraseFromWorkbooks, eraseFromExportsAfter } from "../workbook-erasure.service.js";
 import { eraseFromApiRecords } from "../api-datum-cache.service.js";
 import type { ImportStorage } from "../workbook-import-storage.js";
 import { CaptureError, type CaptureActor } from "./capture-ingest.service.js";
@@ -1033,8 +1033,9 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
     .limit(1);
   if (!held) return null;
   // WB2-027: the person leaves every Workbooks V2 workbook too. Import files first; they can't join the transaction.
-  const files = await eraseFromImportFiles(db, storage, workspaceId, await erasureSubject(db, workspaceId, { prospectId }));
-  return db.transaction(async (tx) => {
+  const subject = await erasureSubject(db, workspaceId, { prospectId });
+  const files = await eraseFromImportFiles(db, storage, workspaceId, subject);
+  const result = await db.transaction(async (tx) => {
     const [activation] = await tx
       .select({ prospectId: prospectActivations.prospectId })
       .from(prospectActivations)
@@ -1051,9 +1052,9 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
     // Before anything is deleted: what the person is known by is read from these records, and workbooks are locked
     // before the rows of anything else.
     const eraser = { workspaceId, userId: actor.userId };
-    const subject = await erasureSubject(tx as unknown as Db, workspaceId, { prospectId });
-    const erased = await eraseFromWorkbooks(tx as unknown as Db, eraser, subject);
-    await eraseFromApiRecords(tx as unknown as Db, workspaceId, subject);
+    const known = await erasureSubject(tx as unknown as Db, workspaceId, { prospectId });
+    const erased = await eraseFromWorkbooks(tx as unknown as Db, eraser, known);
+    await eraseFromApiRecords(tx as unknown as Db, workspaceId, known);
     let evidenceRemoved = await deleteCaptureEvidence(tx, workspaceId, "prospect", [prospectId]);
     let contactRemoved = false;
     if (contact) {
@@ -1115,6 +1116,9 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
     }
     return { deletedId: prospectId, evidenceRemoved, contactRemoved, workbookRowsRemoved: erased.rowsRemoved };
   });
+  // Exports that were reading or finishing while the person was being deleted (SEC-8).
+  await eraseFromExportsAfter(db, storage, workspaceId, subject);
+  return result;
 }
 
 /**
