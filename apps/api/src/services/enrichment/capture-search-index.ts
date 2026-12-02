@@ -31,6 +31,29 @@ export function isLinkedinCapture(snapshot: Json): boolean {
   return snapshot.captureSource === "linkedin-public-profile" || !!str(snapshot.linkedinPublicId);
 }
 
+/** Hostnames reserved for examples and tests (RFC 2606/6761): never a real person's company. */
+const RESERVED_EXAMPLE_HOST = /(?:^|\.)example(?:\.(?:com|net|org))?$|\.(?:test|invalid|localhost)$/i;
+
+function hostOf(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const v = value.trim().toLowerCase();
+  const at = v.lastIndexOf("@");
+  if (at !== -1 && !v.includes("/")) return v.slice(at + 1);
+  return v.replace(/^https?:\/\//, "").replace(/^www\./, "").split(/[/:?#]/)[0];
+}
+
+/**
+ * True for a captured profile whose company website or email is on a reserved example domain
+ * (initech-1a2b3c.example, sandbox.example, example.com): test data, which must never reach the
+ * shared search index that every workspace searches.
+ */
+export function isExampleData(doc: Pick<ProspectDocument, "companyDomain" | "email">): boolean {
+  return [doc.companyDomain, doc.email].some((v) => {
+    const host = hostOf(v);
+    return !!host && RESERVED_EXAMPLE_HOST.test(host);
+  });
+}
+
 /** Search document for one captured person, built from the saved prospect snapshot. */
 export function capturedPersonDocument(
   prospectId: string,
@@ -115,7 +138,7 @@ export async function indexCapturedPeople(
       .map((row) =>
         capturedPersonDocument(row.prospectId, row.companyId ?? row.prospectId, (row.snapshot ?? {}) as Json, row.updatedAt)
       )
-      .filter((doc) => doc.fullName);
+      .filter((doc) => doc.fullName && !isExampleData(doc));
     const result = await bulkUpsertProspects(cfg, docs);
     indexed += result.ingested;
     failed += result.failed;

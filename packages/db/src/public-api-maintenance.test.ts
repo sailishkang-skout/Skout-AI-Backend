@@ -52,6 +52,48 @@ maybe("PAPI-012 public API tables and maintenance", () => {
     expect((await maintainPublicApiTables(db)).partitionsCreated).toBe(0);
   });
 
+  it("waits for a workspace delete before touching the log, so the two can't deadlock", async () => {
+    // A cascading delete locks workspaces, then the log. Creating a partition must take them in that order too:
+    // if it took the log first and then waited for workspaces, the delete reaching the log would deadlock with it.
+    const victim = randomUUID();
+    await sql`insert into workspaces (id, name, slug) values (${victim}, 'PAPI-012 lock', ${"papi012-lock-" + victim})`;
+    const deleter = postgres(url as string, { max: 1, onnotice: () => {} });
+    const maintainer = postgres(url as string, { max: 1, onnotice: () => {} });
+    let done: Promise<void> = Promise.resolve();
+    try {
+      await deleter`begin`;
+      // The delete's first step: workspaces is locked, the log not yet.
+      await deleter`update workspaces set name = name where id = ${victim}`;
+      const [{ pid }] = await maintainer`select pg_backend_pid() as pid`;
+      const creating = maintainer`select api_request_log_ensure_partitions('2031-01-01T00:00:00Z'::timestamptz, 0) as n`;
+      done = creating.execute().then(
+        () => undefined,
+        () => undefined
+      );
+      let waiting = false;
+      for (let i = 0; i < 50 && !waiting; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        const [w] = await sql`select count(*)::int as n from pg_locks where pid = ${pid} and not granted`;
+        waiting = w!.n > 0;
+      }
+      expect(waiting).toBe(true);
+      // While it waits, it holds nothing on the log or its partitions.
+      const held = await sql`
+        select c.relname from pg_locks l join pg_class c on c.oid = l.relation
+        where l.pid = ${pid} and l.granted and (c.relname = 'api_request_log' or c.relname like 'api_request_log_y%')`;
+      expect(held).toEqual([]);
+      await deleter`delete from workspaces where id = ${victim}`;
+      await deleter`commit`;
+      expect((await creating)[0]!.n).toBe(1);
+    } finally {
+      await deleter`rollback`.catch(() => {});
+      await done;
+      await sql`drop table if exists api_request_log_y2031m01`;
+      await deleter.end();
+      await maintainer.end();
+    }
+  });
+
   it("routes rows to the right month and stores price_applied", async () => {
     const [row] = await sql`
       insert into api_request_log (request_id, workspace_id, method, endpoint, status_code, credits_charged, price_applied)

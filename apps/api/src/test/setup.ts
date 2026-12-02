@@ -35,6 +35,13 @@ if (authModeBeforeDotenv === undefined) delete process.env.AUTH_MODE;
 delete process.env.CLICKHOUSE_URL;
 delete process.env.AI_SERVICE_URL;
 delete process.env.EMAIL_INTEL_SERVICE_URL;
+// Never the real search index: a developer's .env points at the shared (staging) cluster, and
+// capture routes index every person they save into it. Test captures such as "Tess <run id>" at
+// "Initech <run id>" then showed up in every workspace's Prospect Search. A suite that needs
+// OpenSearch passes OPENSEARCH_URL to buildApp itself (and mocks the client).
+delete process.env.OPENSEARCH_URL;
+delete process.env.OPENSEARCH_USERNAME;
+delete process.env.OPENSEARCH_PASSWORD;
 // Fail-closed flags may be true in a developer's .env for local smoke tests;
 // integration tests assume shadow/default-off behavior unless a suite opts in.
 delete process.env.RBAC_ENFORCEMENT_ENABLED;

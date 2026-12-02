@@ -1115,6 +1115,7 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
   // WB2-027: the person leaves every Workbooks V2 workbook too. Import files first; they can't join the transaction.
   const subject = await erasureSubject(db, workspaceId, { prospectId });
   const files = await eraseFromImportFiles(db, storage, workspaceId, subject);
+  const changed = new Set<string>();
   const result = await db.transaction(async (tx) => {
     const [activation] = await tx
       .select({ prospectId: prospectActivations.prospectId })
@@ -1133,7 +1134,7 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
     // before the rows of anything else.
     const eraser = { workspaceId, userId: actor.userId };
     const known = await erasureSubject(tx as unknown as Db, workspaceId, { prospectId });
-    const erased = await eraseFromWorkbooks(tx as unknown as Db, eraser, known);
+    const erased = await eraseFromWorkbooks(tx as unknown as Db, eraser, known, changed);
     await eraseFromApiRecords(tx as unknown as Db, workspaceId, known);
     let evidenceRemoved = await deleteCaptureEvidence(tx, workspaceId, "prospect", [prospectId]);
     let contactRemoved = false;
@@ -1197,7 +1198,7 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
     return { deletedId: prospectId, evidenceRemoved, contactRemoved, workbookRowsRemoved: erased.rowsRemoved };
   });
   // Exports that were reading or finishing while the person was being deleted (SEC-8).
-  await eraseFromExportsAfter(db, storage, workspaceId, subject);
+  await eraseFromExportsAfter(db, storage, workspaceId, subject, changed);
   return result;
 }
 
