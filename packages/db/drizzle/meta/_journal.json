@@ -1415,6 +1415,13 @@
       "when": 1800092000000,
       "tag": "0190_workbook_v2_ai_actions",
       "breakpoints": true
+    },
+    {
+      "idx": 208,
+      "version": "7",
+      "when": 1800192000000,
+      "tag": "0191_workbook_v2_action_confirmations",
+      "breakpoints": true
     }
   ]
 }

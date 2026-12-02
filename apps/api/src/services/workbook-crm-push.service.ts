@@ -14,7 +14,7 @@ import {
   type HubSpotPushObject,
 } from "./hubspot.client.js";
 import { findOptedOut } from "./cops-can-contact.js";
-import { auditAction, type Action, type ActionContext, type ActionResult } from "./workbook-actions.service.js";
+import { auditAction, type Action, type ActionContext, type ActionInputs, type ActionResult } from "./workbook-actions.service.js";
 import { normalizedEmail } from "./workbook-person.service.js";
 import { WorkbookV2Error } from "./workbook-v2.service.js";
 
@@ -107,6 +107,19 @@ function assertProvider(provider: string) {
   }
 }
 
+/** The values a row would send, or why it sends nothing. */
+function prepare(settings: CrmPushSettings, inputs: ActionInputs): { values: Record<string, string>; email?: string } | { skip: string } {
+  const values: Record<string, string> = { ...inputs };
+  let email: string | undefined;
+  if (values.email && settings.object === "contact") {
+    email = normalizedEmail(values.email);
+    if (!email) return { skip: "invalid_email" };
+    values.email = email;
+  }
+  if (values.domain) values.domain = values.domain.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split(/[/?#]/)[0]!;
+  return Object.keys(values).length ? { values, ...(email ? { email } : {}) } : { skip: "nothing_to_push" };
+}
+
 export function crmPushAction(context: ActionContext, settings: CrmPushSettings): Action {
   const { workspaceId, config } = context;
   const type = objectType(settings.object);
@@ -129,7 +142,20 @@ export function crmPushAction(context: ActionContext, settings: CrmPushSettings)
       if (!settings.mapping.some((m) => m.crmField === keyField)) {
         throw new WorkbookV2Error("INVALID_CRM_MAPPING", 422, `Map the ${settings.object}'s ${keyField}: it is how an existing record is found, and what a new one needs.`, { requiredFields: [keyField] });
       }
-      return { target: `HubSpot ${type}` };
+      return { target: `HubSpot ${type}`, binding: (await connected(db)).accountId };
+    },
+
+    // What can be known without asking HubSpot about each row; it may still refuse a row, or find two matches.
+    async assess(db, rows) {
+      const skipped = new Map<number, string>();
+      const emails: Array<{ ref: number; kind: "email"; value: string }> = [];
+      for (const { row, inputs } of rows) {
+        const prepared = prepare(settings, inputs);
+        if ("skip" in prepared) skipped.set(row.rowId, prepared.skip);
+        else if (prepared.email) emails.push({ ref: row.rowId, kind: "email", value: prepared.email });
+      }
+      for (const rowId of await findOptedOut(db, workspaceId, emails)) skipped.set(rowId, "suppressed");
+      return skipped;
     },
 
     async execute(db, row, inputs, commit): Promise<ActionResult | "committed"> {
@@ -140,15 +166,12 @@ export function crmPushAction(context: ActionContext, settings: CrmPushSettings)
         if (error instanceof WorkbookV2Error) return { outcome: "pause", reason: error.message };
         throw error;
       }
-      const values: Record<string, string> = { ...inputs };
-      const email = settings.object === "contact" ? normalizedEmail(values.email) : undefined;
-      if (values.email && settings.object === "contact") {
-        if (!email) return { outcome: "skipped", code: "invalid_email" };
-        values.email = email;
-        if ((await findOptedOut(db, workspaceId, [{ ref: row.rowId, kind: "email", value: email }])).size) return { outcome: "skipped", code: "suppressed" };
-      }
-      if (values.domain) values.domain = values.domain.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split(/[/?#]/)[0]!;
-      if (!Object.keys(values).length) return { outcome: "skipped", code: "nothing_to_push" };
+      const prepared = prepare(settings, inputs);
+      if ("skip" in prepared) return { outcome: "skipped", code: prepared.skip };
+      const { values, email } = prepared;
+      if (email && (await findOptedOut(db, workspaceId, [{ ref: row.rowId, kind: "email", value: email }])).size) return { outcome: "skipped", code: "suppressed" };
+      // The account this run was started for, and no other.
+      if (context.binding && open.accountId !== context.binding) return { outcome: "pause", reason: "A different HubSpot account is connected now. Cancel this run and start a new one." };
 
       const finish = async (recordId: string, done: "Created" | "Updated") => {
         await commit(async (tx) => {

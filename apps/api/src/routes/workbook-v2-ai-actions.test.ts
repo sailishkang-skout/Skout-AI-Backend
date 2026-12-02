@@ -561,7 +561,13 @@ describe.skipIf(!hasDatabase)("Workbooks V2 AI, formulas and actions", () => {
       await consent(u, "ada@acme.com");
       const b = await book(u, ["Name", "Email"], [["Ada Lovelace", "ADA@acme.com"], ["Bo", "bo@acme.com"], ["Out", "out@acme.com"], ["Nocon", "nocon@acme.com"], ["Bad", "not-an-email"], ["None", undefined], ["Twin", "ada@acme.com"]]);
       const id = await column(b, sequenceId);
-      expect(await preview(u, b, id)).toMatchObject({ actionTarget: "Q1 Founders", rows: { toRun: 5, skipped: { missingInput: 1, suppressed: 1 } }, dataCredits: { max: 0 }, aiActions: { expected: 0 } });
+      expect(await preview(u, b, id)).toMatchObject({
+        actionTarget: "Q1 Founders",
+        rows: { toRun: 1, skipped: { missingInput: 1, suppressed: 1, ineligible: 4 } },
+        confirmation: { required: false, summary: 'Enrol 1 person in "Q1 Founders".', rows: 1, exact: true },
+        dataCredits: { max: 0 },
+        aiActions: { expected: 0 },
+      });
       expect(await run(u, b, id)).toMatchObject({ status: "completed", creditsUsed: 0, counts: { found: 1, skipped: 6, error: 0 } });
       expect(await outcomes(b, "Enrol")).toEqual([
         ["found", "Enrolled"], ["skipped", "already_enrolled"], ["skipped", "suppressed"], ["skipped", "no_consent"], ["skipped", "invalid_email"], ["needs_input", "needs_email"], ["skipped", "already_enrolled"],
@@ -617,6 +623,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 AI, formulas and actions", () => {
     it("needs an active sequence and permission to enrol, at the start and while running", async () => {
       const u = await user();
       const draft = await sequence(u, "draft");
+      for (const email of ["ada@acme.com", "bo@acme.com"]) await consent(u, email);
       const b = await book(u, ["Email"], [["ada@acme.com"], ["bo@acme.com"]]);
       const id = await column(b, draft);
       const refused = await call(u, "POST", `/${b.id}/runs/preview`, { columnId: id });

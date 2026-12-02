@@ -4,7 +4,7 @@ import { schema } from "@skout/db";
 import { workbookCreditHolds } from "../services/workbook-credit-holds.js";
 import { controlRun, getRun, listRuns, startRun, type RunAction } from "../services/workbook-run-engine.js";
 import { previewRun } from "../services/workbook-run-planner.js";
-import { findRunTarget, notImplemented } from "../services/workbook-v2-runs.service.js";
+import { findRunTarget } from "../services/workbook-v2-runs.service.js";
 import { WorkbookV2Error } from "../services/workbook-v2.service.js";
 import { workbookV2RunQueue } from "../workers/workbook-run.queue.js";
 import { WORKBOOK_RUN_PERMISSION, workbookRouteHelpers } from "./workbook-v2.common.js";
@@ -29,6 +29,8 @@ const runBody = z
     previewToken: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     /** Required when the preview says filled cells would run again. */
     confirmOverwrite: z.boolean().optional(),
+    /** Required when an action's preview says confirmation is required (more than 100 rows). */
+    confirmationToken: z.string().min(20).max(100).optional(),
   })
   .strict()
   .refine(selected, SELECTED);
@@ -36,7 +38,7 @@ const runBody = z
 /**
  * Running Workbooks V2 columns (WB2-014, WB2-050, WB2-051). Previewing, starting, pausing, resuming and cancelling
  * need `enrichment.run`, checked first, so someone without it learns nothing and changes nothing; reading runs needs
- * `enrichment:read`. Pushing to a CRM, and running AI and action columns, answer 501 until they exist.
+ * `enrichment:read`.
  */
 export async function workbookV2RunRoutes(app: FastifyInstance) {
   const { authorize, handle } = workbookRouteHelpers(app);
@@ -58,7 +60,6 @@ export async function workbookV2RunRoutes(app: FastifyInstance) {
       const { id } = idParams.parse(request.params);
       const { previewToken, ...input } = runBody.parse(request.body ?? {});
       const column = await findRunTarget(db, actor.workspaceId, id, input.columnId, "run", input.rowIds);
-      if (column.operation === "send_to_webhook") return notImplemented("run");
       if (!previewToken) throw new WorkbookV2Error("PREVIEW_REQUIRED", 422, "Preview the run first, then start it with the preview's token.");
       return { status: 202, body: { data: await startRun(db, app.config, deps(db), actor, id, { ...input, previewToken }) } };
     })
@@ -70,10 +71,10 @@ export async function workbookV2RunRoutes(app: FastifyInstance) {
       const { db, actor } = await authorize(request, WORKBOOK_RUN_PERMISSION);
       const { id } = idParams.parse(request.params);
       // The same as starting a run, for a Push to CRM column only.
-      const { previewToken, confirmOverwrite, ...input } = runBody.parse(request.body ?? {});
+      const { previewToken, ...input } = runBody.parse(request.body ?? {});
       await findRunTarget(db, actor.workspaceId, id, input.columnId, "crm_push", input.rowIds);
       if (!previewToken) throw new WorkbookV2Error("PREVIEW_REQUIRED", 422, "Preview the run first, then start it with the preview's token.");
-      return { status: 202, body: { data: await startRun(db, app.config, deps(db), actor, id, { ...input, previewToken, confirmOverwrite }) } };
+      return { status: 202, body: { data: await startRun(db, app.config, deps(db), actor, id, { ...input, previewToken }) } };
     })
   );
 

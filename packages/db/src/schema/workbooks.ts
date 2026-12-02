@@ -510,6 +510,41 @@ export const workbookRunRows = pgTable(
 );
 
 /**
+ * What a person was shown before an action on more than 100 rows, and the run they confirmed it into (WB2-066). Only a
+ * hash of the token is kept.
+ */
+export const workbookActionConfirmations = pgTable(
+  "workbook_action_confirmations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    workbookId: uuid("workbook_id")
+      .notNull()
+      .references(() => workbooks.id, { onDelete: "cascade" }),
+    /** Not a foreign key: who confirmed what stays on record after the column goes. */
+    columnId: uuid("column_id").notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull(),
+    /** The preview token of the plan that was shown. */
+    planToken: text("plan_token").notNull(),
+    summary: text("summary").notNull(),
+    rowCount: integer("row_count").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    runId: uuid("run_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("workbook_action_confirmations_token_key").on(t.tokenHash),
+    index("workbook_action_confirmations_column_idx").on(t.workbookId, t.columnId, t.userId),
+  ]
+);
+
+/**
  * The CRM record behind each email or domain a workspace's workbooks have pushed (WB2-064), claimed before a record is
  * created so that no key gets two. A row without a record id is a creation whose answer never came.
  */

@@ -120,7 +120,13 @@ function inTransaction<T>(db: Db, run: (tx: Db) => Promise<T>): Promise<T> {
  * A run has been accepted. Call it in the transaction that accepts the run. `rows` is how many rows were selected; the
  * most it can cost is the run's `max_credits`.
  */
-export async function recordRunStarted(db: Db, workspaceId: string, runId: string, input: { rows: number }): Promise<Recorded> {
+export async function recordRunStarted(
+  db: Db,
+  workspaceId: string,
+  runId: string,
+  /** `confirmed`: what the person who started it confirmed, for an action on more than 100 rows. */
+  input: { rows: number; confirmed?: { summary: string; rows: number } }
+): Promise<Recorded> {
   if (!isCount(input.rows)) throw invalid("rows must be a whole number of rows");
   return inTransaction(db, async (tx) => {
     const { run, column, actor } = await lockRun(tx, workspaceId, runId);
@@ -131,7 +137,7 @@ export async function recordRunStarted(db: Db, workspaceId: string, runId: strin
     await recordWorkbookActivity(tx, actor, run.workbookId, {
       action: "workbook.run.started",
       channel: "worker",
-      after: { runId: run.id, columnId: run.columnId, columnName: column.name, scope: run.scope, rows: input.rows, maxCredits: run.maxCredits },
+      after: { runId: run.id, columnId: run.columnId, columnName: column.name, scope: run.scope, rows: input.rows, maxCredits: run.maxCredits, ...(input.confirmed ? { confirmed: input.confirmed } : {}) },
     });
     return { recorded: true };
   });

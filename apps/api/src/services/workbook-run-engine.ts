@@ -16,8 +16,9 @@ import type { WorkbookCreditHolds } from "./workbook-credit-holds.js";
 import type { InputMapping } from "./workbook-inputs.js";
 import type { ProviderThrottle } from "./workbook-provider-throttle.js";
 import { findReusable, type Reused, type ReuseRule } from "./workbook-reuse.service.js";
-import { conditionColumns, describePlan, hasValue, loadRunContext, planRows, readCells, readiness, rowInputs, type RunScope } from "./workbook-run-planner.js";
-import { ACTION_PERMISSIONS, buildAction, type Action, type ActionInputs, type ActionResult, type ActionRow } from "./workbook-actions.service.js";
+import { conditionColumns, describePlan, hasValue, loadRunContext, planRows, prepared, readCells, readiness, rowInputs, type RunScope } from "./workbook-run-planner.js";
+import { CONFIRM_ABOVE, refuseSpentConfirmation, useConfirmation } from "./workbook-action-confirmation.service.js";
+import { ACTION_PERMISSIONS, buildAction, rowMark, type Action, type ActionInputs, type ActionResult, type ActionRow, type Attempt } from "./workbook-actions.service.js";
 import { askAi, type AiColumnConfig } from "./workbook-ai.service.js";
 import { aiAllowance, currentPeriod, meterAi, refundAi } from "./cops-usage.service.js";
 import { refreshFormulas } from "./workbook-formulas.service.js";
@@ -82,6 +83,10 @@ interface RunSettings {
   config?: Record<string, unknown>;
   columns?: ColumnShape[];
   reads?: string[];
+  /** Actions: what the run was started against (such as the CRM account). */
+  binding?: string;
+  /** Actions on more than 100 rows: each row is acted on only as it was when confirmed (WB2-066). */
+  confirmed?: { summary: string; rows: number };
 }
 
 const kindOf = (settings: RunSettings | null) => settings?.kind ?? "enrichment";
@@ -188,7 +193,7 @@ export async function startRun(
   deps: { queue: RunQueue; holds: WorkbookCreditHolds | null },
   actor: WorkbookActor,
   workbookId: string,
-  input: { columnId: string; scope: RunScope; rowIds?: number[]; previewToken: string; confirmOverwrite?: boolean }
+  input: { columnId: string; scope: RunScope; rowIds?: number[]; previewToken: string; confirmOverwrite?: boolean; confirmationToken?: string }
 ): Promise<RunDto> {
   if (!(await deps.queue.ready())) throw unavailable();
   // Outside the transaction: checking an action may ask the CRM, which must not hold the workbook's lock.
@@ -204,7 +209,10 @@ export async function startRun(
     const tx = rawTx as unknown as Db;
     // The workbook's lock: its rows and cells stay as the preview is checked, and two starts take turns.
     await lockLiveWorkbook(tx, actor.workspaceId, workbookId);
-    const context = await loadRunContext(tx, config, actor.workspaceId, workbookId, input.columnId, input.rowIds);
+    const context = prepared(await loadRunContext(tx, config, actor.workspaceId, workbookId, input.columnId, input.rowIds), ready, actor.userId ?? "");
+    if (input.confirmationToken && actor.userId) {
+      await refuseSpentConfirmation(tx, { workspaceId: actor.workspaceId, workbookId, columnId: input.columnId, userId: actor.userId }, input.confirmationToken);
+    }
     const [busy] = await tx
       .select({ id: workbookRuns.id })
       .from(workbookRuns)
@@ -233,6 +241,7 @@ export async function startRun(
           overwrite: input.confirmOverwrite === true || context.kind === "action",
           reads: context.reads,
           ...(context.kind === "enrichment" ? {} : { config: context.settings, columns: context.columns }),
+          ...(context.binding ? { binding: context.binding } : {}),
         } satisfies RunSettings as unknown as Record<string, unknown>,
       })
       .returning({ id: workbookRuns.id });
@@ -246,7 +255,7 @@ export async function startRun(
           seq: seq++,
           plannedAs: r.plannedAs,
           maxCredits: r.maxCredits,
-          result: r.reuse ? ({ ...r.reuse } as Record<string, unknown>) : r.code ? { code: r.code } : null,
+          result: r.reuse ? ({ ...r.reuse } as Record<string, unknown>) : r.code ? { code: r.code } : r.expect ? { expect: r.expect } : null,
         }))
       );
       waiting.push(...rows.filter((r) => r.plannedAs === "waiting").map((r) => r.rowId));
@@ -256,7 +265,8 @@ export async function startRun(
         preview: await describePlan(tx, context, input.scope, totals, ready),
       });
     }
-    if (totals.toRun + totals.waiting + totals.fromCache === 0) throw new WorkbookV2Error("NOTHING_TO_RUN", 422, "No row can run with this choice.");
+    // An action records why each row was skipped, so a run of nothing but skips is still worth having.
+    if (totals.toRun + totals.waiting + totals.fromCache + totals.skipped.ineligible === 0) throw new WorkbookV2Error("NOTHING_TO_RUN", 422, "No row can run with this choice.");
     const asking = totals.toRun + totals.waiting > 0;
     if (asking && context.kind === "enrichment" && !context.plan!.steps.length) throw new WorkbookV2Error("NO_PROVIDERS", 422, "No data source is available for this column.");
     if (asking && context.kind === "ai") {
@@ -270,12 +280,23 @@ export async function startRun(
         preview: await describePlan(tx, context, input.scope, totals, ready),
       });
     }
+    // More than 100 rows: only with the confirmation shown for exactly this plan, spent in this transaction.
+    let confirmed: RunSettings["confirmed"];
+    if (context.kind === "action" && totals.selected > CONFIRM_ABOVE) {
+      if (!input.confirmationToken || !actor.userId) {
+        throw new WorkbookV2Error("CONFIRMATION_REQUIRED", 422, "This acts on more than 100 rows. Confirm what the preview shows to start it.", {
+          confirmation: (await describePlan(tx, context, input.scope, totals, ready)).confirmation,
+        });
+      }
+      confirmed = await useConfirmation(tx, { workspaceId: actor.workspaceId, workbookId, columnId: input.columnId, userId: actor.userId }, input.confirmationToken, totals.token, run!.id);
+      await tx.update(workbookRuns).set({ settings: sql`settings || ${JSON.stringify({ confirmed })}::text::jsonb` }).where(eq(workbookRuns.id, run!.id));
+    }
     await markQueued(tx, workbookId, input.columnId, waiting);
     await tx
       .update(workbookRuns)
       .set({ maxCredits: totals.maxCredits, rowsTotal: totals.selected, counts: { queued: totals.selected, found: 0, not_found: 0, skipped: 0, error: 0 } })
       .where(eq(workbookRuns.id, run!.id));
-    await recordRunStarted(tx, actor.workspaceId, run!.id, { rows: totals.selected });
+    await recordRunStarted(tx, actor.workspaceId, run!.id, { rows: totals.selected, ...(confirmed ? { confirmed } : {}) });
     return run!.id;
   });
   // Left queued if this fails: the sweeper picks it up.
@@ -567,7 +588,12 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
         chunk.providers.verifiers = deps.throttle.wrap(chunk.providers.verifiers, workspaceId);
       }
     } else if (kind === "action") {
-      chunk.action = buildAction(settings!.operation as ActionOperation, { config, workspaceId, workbookId: claimed.workbookId, runId, userId: claimed.startedBy! }, settings!.config!);
+      chunk.action = buildAction(
+        settings!.operation as ActionOperation,
+        { config, workspaceId, workbookId: claimed.workbookId, columnId: claimed.columnId, runId, userId: claimed.startedBy!, binding: settings!.binding },
+        settings!.config!,
+        settings!.columns ?? []
+      );
     }
 
     // Marks rows whose person has opted out since, and notes their cells, before anything is done for any of them.
@@ -701,21 +727,30 @@ async function processRow(chunk: Chunk, row: RunRow, suppressed: boolean): Promi
     return deliver(chunk, row, { kind: "output", output: (row.result as unknown as { output: Output }).output });
   }
   if (row.plannedAs === "reuse") return deliver(chunk, row, { kind: "reuse", reused: row.result as unknown as Reused });
+  if (row.plannedAs === "ineligible" && chunk.action?.skipped) {
+    const found = await rowNow(chunk, row.rowId);
+    if (found?.resolved.ok) await chunk.action.skipped(db, found.person, found.resolved.inputs as ActionInputs, (row.result as { code: string }).code);
+  }
   // Opted out when the run started but not now: still left out, as the person was shown.
   if (row.plannedAs !== "run" && row.plannedAs !== "waiting") return deliver(chunk, row, { kind: "skip", code: (row.result as { code?: string } | null)?.code ?? row.plannedAs });
 
   // The row as it is now: an input cleared or a condition no longer met costs nothing.
-  const cells = (await readCells(db, workbookId, [row.rowId], [columnId, ...readsOf(columnId, settings)])).get(row.rowId)!;
-  const [stored] = await db.select({ prospectId: workbookRows.prospectId, crmRef: workbookRows.crmRef }).from(workbookRows).where(and(eq(workbookRows.workbookId, workbookId), eq(workbookRows.id, row.rowId)));
-  if (!stored) return deliver(chunk, row, { kind: "skip", code: "row_missing" });
-  const person: ActionRow = { rowId: row.rowId, ...stored };
-  const resolved = rowInputs(
-    { kind, operation: kind === "enrichment" ? (settings.operation as EnrichmentOperation) : null, mapping: settings.mapping, settings: settings.config ?? {}, columns: settings.columns ?? [], column: { id: columnId, type: kind, operation: settings.operation } },
-    cells,
-    person
-  );
+  const now = await rowNow(chunk, row.rowId);
+  if (!now) return deliver(chunk, row, { kind: "skip", code: "row_missing" });
+  const { cells, person, resolved } = now;
   if (!resolved.ok) return deliver(chunk, row, { kind: "skip", code: resolved.code });
   if (!conditionHolds(settings.condition ?? undefined, cells)) return deliver(chunk, row, { kind: "skip", code: "condition" });
+  if (kind === "action") {
+    // Permission as it is now, immediately before doing anything.
+    const needed = ACTION_PERMISSIONS[settings.operation as ActionOperation];
+    const refused = await refusal(db, workspaceId, chunk.userId, needed);
+    if (refused) throw new Standstill(refused);
+    // A confirmed row that has since changed is not what the person confirmed.
+    const expected = (row.result as { expect?: string } | null)?.expect;
+    if (settings.confirmed && expected && expected !== rowMark(person, resolved.inputs as ActionInputs)) {
+      return deliver(chunk, row, { kind: "skip", code: "changed_since_confirmation" });
+    }
+  }
   // Filled since the preview, in a run that wasn't confirmed to replace anything: nothing to look up.
   if (!settings.overwrite && hasValue(cells.get(columnId))) return deliver(chunk, row, { kind: "skip", code: "already_filled" });
   // A row that waited for its inputs could not be matched against stored values at the start, so it is now.
@@ -757,6 +792,22 @@ async function processRow(chunk: Chunk, row: RunRow, suppressed: boolean): Promi
   if (kind === "ai") return askForRow(chunk, row, resolved.inputs as string);
   if (kind === "action") return actForRow(chunk, row, person, resolved.inputs as ActionInputs);
   return lookUpRow(chunk, row, resolved.inputs as ColumnInputs);
+}
+
+/** What a row holds at this moment, and what its column can work from. Null when the row has gone. */
+async function rowNow(chunk: Chunk, rowId: number) {
+  const { deps, workbookId, columnId, settings } = chunk;
+  const kind = kindOf(settings);
+  const cells = (await readCells(deps.db, workbookId, [rowId], [columnId, ...readsOf(columnId, settings)])).get(rowId)!;
+  const [stored] = await deps.db.select({ prospectId: workbookRows.prospectId, crmRef: workbookRows.crmRef }).from(workbookRows).where(and(eq(workbookRows.workbookId, workbookId), eq(workbookRows.id, rowId)));
+  if (!stored) return null;
+  const person: ActionRow = { rowId, ...stored };
+  const resolved = rowInputs(
+    { kind, operation: kind === "enrichment" ? (settings.operation as EnrichmentOperation) : null, mapping: settings.mapping, settings: settings.config ?? {}, columns: settings.columns ?? [], column: { id: columnId, type: kind, operation: settings.operation } },
+    cells,
+    person
+  );
+  return { cells, person, resolved };
 }
 
 /** Puts a row back to be tried again later. */
@@ -827,7 +878,7 @@ async function actForRow(chunk: Chunk, row: RunRow, person: ActionRow, inputs: A
       chunk.action!.execute(deps.db, person, inputs, async (work) => {
         // The action's writes and the row's result are saved together, or not at all.
         await deliver(chunk, row, async (tx) => ({ kind: "output", output: outputOf(await work(tx)) }));
-      })
+      }, attemptFor(chunk, row.rowId))
     );
   } catch (error) {
     if (error instanceof Superseded || pausing(error)) throw error;
@@ -844,6 +895,27 @@ async function actForRow(chunk: Chunk, row: RunRow, person: ActionRow, inputs: A
     return deliver(chunk, row, { kind: "output", output: { outcome: "error", code: result.code } });
   }
   await deliver(chunk, row, { kind: "output", output: outputOf(result) });
+}
+
+/** The note on a run row that its request may have left (`result.sending`). */
+function attemptFor(chunk: Chunk, rowId: number): Attempt {
+  const where = and(eq(workbookRunRows.runId, chunk.runId), eq(workbookRunRows.rowId, rowId));
+  return {
+    begin: () =>
+      chunk.deps.db.transaction(async (rawTx) => {
+        const tx = rawTx as unknown as Db;
+        await assertOurs(tx, chunk, true);
+        const noted = await tx
+          .update(workbookRunRows)
+          .set({ result: sql`coalesce(result, '{}'::jsonb) || '{"sending": true}'::jsonb` })
+          .where(and(where, ne(workbookRunRows.status, "done"), sql`(result ->> 'sending') IS NULL`))
+          .returning({ rowId: workbookRunRows.rowId });
+        return noted.length > 0;
+      }),
+    release: async () => {
+      await chunk.deps.db.update(workbookRunRows).set({ result: sql`result - 'sending'` }).where(where);
+    },
+  };
 }
 
 function outputOf(result: ActionResult): Output {

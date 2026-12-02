@@ -1,6 +1,6 @@
 # Workbooks V2: AI columns, formulas and actions
 
-WB2-060 to WB2-064. Runs work as described in [`workbooks-v2-runs.md`](workbooks-v2-runs.md) (preview, start with its token, pause, resume, cancel, waiting on other columns, live updates, notifications). Everything runs only when a person starts it; adding rows starts nothing. AI and action columns reserve and charge **no Data Credits**, so unlike enrichment runs they also work where the credit reservation system doesn't support workbooks yet.
+WB2-060 to WB2-066. Runs work as described in [`workbooks-v2-runs.md`](workbooks-v2-runs.md) (preview, start with its token, pause, resume, cancel, waiting on other columns, live updates, notifications). Everything runs only when a person starts it; adding rows starts nothing. AI and action columns reserve and charge **no Data Credits**, so unlike enrichment runs they also work where the credit reservation system doesn't support workbooks yet.
 
 ## Routes added or changed
 
@@ -14,7 +14,7 @@ Under `/api/v1/workbooks-v2`.
 | `POST /:id/runs/preview`, `POST /:id/runs` | `enrichment.run` | now for AI and action columns too |
 | `POST /:id/crm-push` | `enrichment.run` | the same as `POST /:id/runs`, for a Push to CRM column (was `501`) |
 
-Preview adds `aiActions: { expected, available, premium: { expected, available } }` and, for actions, `actionTarget`. Run adds `aiActionsUsed`. Start errors added: `422 ACTION_UNAVAILABLE`, `CRM_CONNECTION_REQUIRED`, `CRM_PROVIDER_UNAVAILABLE`, `INVALID_CRM_MAPPING`, `AI_ALLOWANCE_REQUIRED`; `503 AI_UNAVAILABLE`. Sending to a webhook is still `501`.
+Preview adds `aiActions: { expected, available, premium: { expected, available } }` and, for actions, `actionTarget`. Run adds `aiActionsUsed`. Start errors added: `422 ACTION_UNAVAILABLE`, `CRM_CONNECTION_REQUIRED`, `CRM_PROVIDER_UNAVAILABLE`, `INVALID_CRM_MAPPING`, `AI_ALLOWANCE_REQUIRED`; `503 AI_UNAVAILABLE`. Action starts take `confirmationToken` for more than 100 rows. Start errors for actions also include `422 WEBHOOK_URL_NOT_ALLOWED`, `CONFIRMATION_REQUIRED`, `CONFIRMATION_INVALID`, `CONFIRMATION_EXPIRED`; `409 CONFIRMATION_USED`, `CONFIRMATION_STALE`.
 
 ## AI columns
 
@@ -85,3 +85,53 @@ Settings `{ listId, inputs?, condition? }` (identity columns default to those na
 - Empty values are not sent, so a push never blanks a field.
 - 429 and 5xx are retried; 401 marks the connection for reconnection and pauses; 403 pauses; other refusals are `crm_rejected`. HubSpot's messages are never stored or shown.
 - **Companies need the `crm.objects.companies.write` scope**: add it to the HubSpot app, set `HUBSPOT_COMPANY_WRITE_SCOPES=true`, and reconnect.
+
+### Send to webhook (WB2-065)
+
+Settings `{ url, columns: [{ columnId, field? }], condition? }`. One `POST` for each row, one row at a time:
+
+```json
+{ "event": "workbook.row", "workbookId": "…", "columnId": "…", "runId": "…", "rowId": 1, "data": { "Name": "Ada", "Company.headcount": 40 } }
+```
+
+`data` holds only the chosen columns, by name (a repeated name gets ` (2)`); an empty value is `null`; a row with every chosen value empty is `needs_input`. Headers: `Content-Type`, `User-Agent: Skout-Webhook/1.0`, `X-Skout-Event`, and `Idempotency-Key`, the same for every try of a row in one run and different in the next run. **Requests are not signed** and carry no secret of Skout's.
+
+**Address safety (SEC-6)**, with the guard and sender the public API's webhooks use (`webhook-url-guard.ts`, `guarded-post.ts`):
+
+- HTTPS only; no user or password; no local or internal names; malformed host names refused.
+- Private, loopback, link-local, metadata (including Azure's `168.63.129.16`), carrier-grade NAT, multicast, reserved and IPv6 transition ranges refused, in every written form.
+- Checked when saved and when a run is previewed or started (every address the name resolves to), and again **inside each connection's own DNS lookup**, so the address checked is the address connected to. A name that can't be resolved at save or preview is left to that last check.
+- A new connection for every request; redirects are not followed; 5 s to connect, 10 s in all; at most 16 KB of an answer is read, then the connection is closed. Any port is allowed.
+- The address is never logged or put in an error. Whoever may edit a workbook sees it; viewers see only its origin. Activity and audit entries name the origin at most.
+
+| What happened | Row | Sent again by the run? |
+|---|---|---|
+| 2xx | done, `Sent` | no |
+| never connected (DNS, refused, TLS, connect timeout) | `webhook_unreachable` | yes, 3 tries |
+| 429 or 503 | `webhook_busy` | yes, 3 tries |
+| address refused at connection | `webhook_blocked_address` | no |
+| 3xx | `webhook_redirect` | no |
+| other 4xx | `webhook_rejected` | no |
+| other 5xx | `webhook_server_error` | no: it may have been processed |
+| no answer after connecting, or the worker stopped mid-request | `webhook_unconfirmed` | no: it may have arrived |
+
+Running the failed rows again is a person's choice and sends new requests. Delivery is therefore at most once for each row in a run unless the receiver itself answered 429 or 503.
+
+## Confirming large actions (WB2-066)
+
+Every action preview has:
+
+```
+confirmation: { required, summary, rows, exact, skipped: [{ code, reason, rows }], token?, expiresAt? }
+```
+
+- `summary`: `Enrol 4,210 people in "Q1 Founders".`, `Add 850 prospects to "Enterprise Leads".`, `Push 1,250 contacts to HubSpot.`, `Send 1,500 rows to the configured webhook.` (`actionTarget` holds a webhook's origin.)
+- `rows` is what the action would be performed on, after the same skip rules execution applies: missing values, conditions, suppression and opt-outs; for sequences also invalid or mismatched addresses, already enrolled, bounces, consent and repeats within the run; for lists identity, membership and repeats; for CRM invalid addresses, nothing to push and missing match key. A bad mapping or missing connection refuses the preview.
+- `exact: false` ("up to") when rows are still waiting on another column, or a sequence's send-eligibility service is configured (it is asked only at sending). A destination can still refuse a row it is sent.
+- **Required when the run targets more than 100 rows** (`rows.selected`, skipped ones included). The start must send `token` as `confirmationToken`.
+- A token works once, for 15 minutes, for the person it was shown to, on that workbook and column, for exactly the plan shown (rows, order, values, linked records, settings, target, CRM account, skip decisions). Only its hash is stored; a new preview ends earlier ones. A start that fails spends nothing.
+- The run does only what was confirmed: rows counted as skipped stay skipped, and a row whose values changed afterwards is skipped (`changed_since_confirmation`). Rows that were waiting are the exception: their values didn't exist yet. Opt-outs, permissions and each action's rules are checked again immediately before every row.
+- Who confirmed, the sentence, the count and the run are kept (`workbook_action_confirmations`, and the `workbook.run.started` activity entry).
+
+Large action previews ask Skout's records a few questions per 500 rows: 4,210 rows previewed in under 0.4 s on a laptop. Rows already linked to prospects are looked up one by one and take longer.
+
