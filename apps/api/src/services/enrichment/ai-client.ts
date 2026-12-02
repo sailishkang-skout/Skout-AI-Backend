@@ -39,6 +39,8 @@ export interface IcpConfig {
   customerPainPoints?: string[];
   /** When false, saving ICP does not enqueue a workspace-wide re-score. Default: true. */
   autoRescoreOnChange?: boolean;
+  /** R14 — re-score a prospect (or list) after enrichment completes. Spends score credits. Default: false. */
+  autoRescoreOnEnrichment?: boolean;
   /** Raw answers captured by the signup onboarding wizard (stored alongside the derived ICP). */
   onboarding?: OnboardingProfile;
 }

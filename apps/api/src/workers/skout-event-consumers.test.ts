@@ -51,6 +51,8 @@ describe("runSkoutEventConsumers", () => {
     expect(names).toEqual(["spine-metrics", "spine-webhooks", "dexter-orchestrator"]);
     const notTriggerable = { ...EVENT, type: "reply.classified" as const };
     expect(SKOUT_EVENT_CONSUMERS.filter((c) => c.handles(notTriggerable)).map((c) => c.name)).not.toContain("dexter-orchestrator");
+    const enriched = { ...EVENT, type: "enrichment.completed" as const };
+    expect(SKOUT_EVENT_CONSUMERS.filter((c) => c.handles(enriched)).map((c) => c.name)).toContain("enrichment-rescore");
   });
 
   it("does not run a consumer twice for a redelivered event", async () => {

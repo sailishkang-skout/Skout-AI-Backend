@@ -2,6 +2,7 @@ import { Worker } from "bullmq";
 import { captureException, createLogger } from "@skout/observability";
 import { parseCopsEvent, processCopsEventOnce, type CopsPhase1EventType, type SkoutEvent } from "@skout/shared";
 import { dispatchWebhookEvent, type WebhookEventType } from "../services/webhook.service.js";
+import { rescoreAfterEnrichment } from "../services/enrichment-rescore.service.js";
 import { handleDexterEvent as handleOrchestratorEvent, TRIGGERABLE_EVENT_TYPES } from "./dexter-orchestrator.worker.js";
 import { createDb, schema, type Db } from "@skout/db";
 import { and, eq } from "drizzle-orm";
@@ -168,6 +169,16 @@ export const SKOUT_EVENT_CONSUMERS: SkoutEventConsumer[] = [
     run: async (event, db, config) => {
       if (!db || !config) return;
       await dispatchWebhookEvent(db, config, event.type as WebhookEventType, event.tenantId, event as unknown as Record<string, unknown>);
+    },
+  },
+  {
+    // R14 — enrichment results feed scoring (opt-in per workspace; see enrichment-rescore.service.ts).
+    name: "enrichment-rescore",
+    handles: (event) => event.type === "enrichment.completed",
+    run: async (event, db, config) => {
+      if (!db || !config) return;
+      const outcome = await rescoreAfterEnrichment(db, config, event);
+      log.debug("enrichment rescore", { outcome, eventId: event.id });
     },
   },
   {

@@ -33,6 +33,7 @@ export async function getWorkspaceIcp(db: Db | null, workspaceId: string): Promi
       typeof cfg.productDescription === "string" ? cfg.productDescription : undefined,
     customerPainPoints: cfg.customerPainPoints as string[] | undefined,
     autoRescoreOnChange: cfg.autoRescoreOnChange as boolean | undefined,
+    autoRescoreOnEnrichment: cfg.autoRescoreOnEnrichment as boolean | undefined,
     onboarding: cfg.onboarding as OnboardingProfile | undefined,
   };
 }
