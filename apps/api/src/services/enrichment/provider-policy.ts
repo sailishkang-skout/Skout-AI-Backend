@@ -39,18 +39,15 @@ export const PROVIDER_POLICIES = {
     id: "unipile",
     name: "Unipile",
     purpose: "Retrieve a LinkedIn person or company profile through a workspace-connected LinkedIn account.",
-    legalStatus: "pending_legal_review",
+    // Approved by the product owner on 2026-11-30; docs/enrichment-provider-policy.md holds the record.
+    legalStatus: "approved",
     responseSchema: "Unipile API v2 user profile / company profile; field map in unipile-profile.adapter.ts",
     provenance: "provider=unipile, the connected account id, the requested LinkedIn URL and the retrieval time",
     suppliesVerificationStatus: false,
     consentBasis: "legitimate_interest",
     rawResponseRetentionDays: 90,
     deletion: "Deleting a person or company deletes its jobs, attempts and raw responses; expired raw responses are removed daily.",
-    openQuestions: [
-      "LinkedIn User Agreement position on retrieving profiles through a member's connected account",
-      "Unipile DPA, sub-processor list and data residency",
-      "Whether contact details returned from a profile's contact section may be stored at all",
-    ],
+    openQuestions: [],
   },
 } as const satisfies Record<string, ProviderPolicy>;
 

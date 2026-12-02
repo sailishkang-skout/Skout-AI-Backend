@@ -165,6 +165,8 @@ export const deals = pgTable(
     amount: numeric("amount", { precision: 14, scale: 2 }),
     currency: text("currency").notNull().default("USD"),
     closeDate: date("close_date"),
+    /** When the deal was won or lost; null while open. Kept by the deals_set_closed_at trigger (0189). */
+    closedAt: timestamp("closed_at", { withTimezone: true }),
     probability: integer("probability"),
     status: text("status").notNull().default("open"),
     /** §8.12 CRM Intelligence — renewal-risk detection needs a contract end date to compare

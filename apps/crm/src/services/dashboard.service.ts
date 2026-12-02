@@ -469,7 +469,8 @@ export class DashboardService {
     const lastActivityByCompany = new Map<string, Date>();
     for (const row of lastActivities) {
       if (row.entityId) {
-        lastActivityByCompany.set(row.entityId, row.lastActivityAt);
+        // The driver returns max() of a timestamp as text.
+        lastActivityByCompany.set(row.entityId, new Date(row.lastActivityAt));
       }
     }
 

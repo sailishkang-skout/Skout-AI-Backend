@@ -84,16 +84,10 @@ export function passesAutoApproveThreshold(
   draft: { icpScore: number | null; confidenceScore: number | null }
 ): boolean {
   if (!settings.enabled) return false;
-  if (settings.minIcpScore != null && (draft.icpScore == null || draft.icpScore < settings.minIcpScore)) {
-    return false;
-  }
-  if (
-    settings.minConfidence != null &&
-    (draft.confidenceScore == null || draft.confidenceScore < settings.minConfidence)
-  ) {
-    return false;
-  }
-  return true;
+  // A blank minimum is not "anything goes": settings saved before both were required approve nothing.
+  if (settings.minIcpScore == null || settings.minConfidence == null) return false;
+  if (draft.icpScore == null || draft.icpScore < settings.minIcpScore) return false;
+  return draft.confidenceScore != null && draft.confidenceScore >= settings.minConfidence;
 }
 
 /** Is this prospect on any of the workspace's always-review lists (auto-approve bypass)? */

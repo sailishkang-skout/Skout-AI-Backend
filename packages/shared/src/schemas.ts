@@ -826,6 +826,7 @@ export const meetingListQuerySchema = paginationQuerySchema.extend({
   /** Calendar view — filters on scheduledAt, inclusive. */
   from: z.string().datetime().optional(),
   to: z.string().datetime().optional(),
+  sort: z.enum(["asc", "desc"]).default("asc"),
 });
 
 export const meetingCreateSchema = z.object({

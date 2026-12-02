@@ -3,7 +3,7 @@ import { z } from "zod";
 import { eq, desc } from "drizzle-orm";
 import { schema, scopedTo } from "@skout/db";
 import { errorResponse } from "../utils/http.js";
-import { REGIONAL_TAM_MIN_DEALS, getRegionalTamGate } from "../services/regional-tam-gate.service.js";
+import { REGIONAL_TAM_MIN_DEALS, countClosedCrmDeals, countWinLossDeals, getRegionalTamGate } from "../services/regional-tam-gate.service.js";
 import { buildCompetitivePositioningPolicy } from "../services/competitive-positioning.service.js";
 
 const { competitiveWinLossDeals, competitiveWinLossOwners } = schema;
@@ -42,7 +42,7 @@ export async function competitiveRoutes(app: FastifyInstance) {
       .where(scopedTo(competitiveWinLossDeals, request.workspaceId))
       .orderBy(desc(competitiveWinLossDeals.createdAt));
 
-    const dealsReviewed = deals.length;
+    const dealsReviewed = await countWinLossDeals(app.db, request.workspaceId);
     const status = dealsReviewed >= MIN_DEALS ? "complete" : "in_progress";
     const gate = dealsReviewed >= MIN_DEALS ? "validated" : "not_validated";
     const positioning = buildCompetitivePositioningPolicy(gate, dealsReviewed);
@@ -109,10 +109,7 @@ export async function competitiveRoutes(app: FastifyInstance) {
       })
       .returning();
 
-    const deals = await app.db
-      .select({ id: competitiveWinLossDeals.id })
-      .from(competitiveWinLossDeals)
-      .where(scopedTo(competitiveWinLossDeals, request.workspaceId));
+    const dealsReviewed = await countWinLossDeals(app.db, request.workspaceId);
 
     return reply.code(201).send({
       data: {
@@ -120,8 +117,8 @@ export async function competitiveRoutes(app: FastifyInstance) {
         productOwnerUserId: owner!.productOwnerUserId,
         assignedAt: owner!.assignedAt.toISOString(),
         dueAt: owner!.dueAt.toISOString(),
-        status: deals.length >= MIN_DEALS ? "complete" : "in_progress",
-        dealsReviewed: deals.length,
+        status: dealsReviewed >= MIN_DEALS ? "complete" : "in_progress",
+        dealsReviewed,
       },
     });
   });
@@ -156,7 +153,8 @@ export async function competitiveRoutes(app: FastifyInstance) {
 
     const gate = await getRegionalTamGate(app.db, request.workspaceId);
 
-    if (count.length === MIN_DEALS) {
+    // Closed CRM deals may have passed the gate already; then this row changes nothing.
+    if (count.length === MIN_DEALS && (await countClosedCrmDeals(app.db, request.workspaceId)) < MIN_DEALS) {
       const { emitSkoutEvent } = await import("../services/skout-event.service.js");
       await emitSkoutEvent(app.db, app.config, {
         type: "tam.approved",
@@ -168,10 +166,10 @@ export async function competitiveRoutes(app: FastifyInstance) {
 
     return reply.code(201).send({
       data: row,
-      dealsReviewed: count.length,
-      status: count.length >= MIN_DEALS ? "complete" : "in_progress",
+      dealsReviewed: gate.dealsReviewed,
+      status: gate.gate === "validated" ? "complete" : "in_progress",
       regionalTamGate: gate.gate,
-      positioning: buildCompetitivePositioningPolicy(gate.gate, count.length),
+      positioning: buildCompetitivePositioningPolicy(gate.gate, gate.dealsReviewed),
     });
   });
 }

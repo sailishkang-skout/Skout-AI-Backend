@@ -73,6 +73,10 @@ function makeUpdateDb(updatedRow: Record<string, unknown>, stageNames: string[] 
         where: vi.fn().mockReturnValue({
           limit: vi.fn(async () => [{ name: stageNames[stageIndex++] }]),
         }),
+        // The stage's closed flags, read to set the deal's status.
+        innerJoin: vi.fn().mockReturnValue({
+          where: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue([{ won: false, lost: false }]) }),
+        }),
       }),
     }),
   };

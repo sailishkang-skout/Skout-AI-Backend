@@ -5,6 +5,7 @@ import {
   type EnrichmentBatch,
   type EnrichmentJob,
   type EnrichmentStore,
+  type ListJobsOptions,
   type ProspectList,
   type ProspectScore,
 } from "./types.js";
@@ -173,10 +174,13 @@ export class MemoryStore implements EnrichmentStore {
     return job && job.workspaceId === workspaceId ? job : null;
   }
 
-  async listJobs(workspaceId: string): Promise<EnrichmentJob[]> {
-    return [...this.jobs.values()]
-      .filter((j) => j.workspaceId === workspaceId)
-      .sort((a, b) => b.queuedAt.localeCompare(a.queuedAt));
+  async listJobs(workspaceId: string, opts: ListJobsOptions = {}): Promise<EnrichmentJob[]> {
+    const since = opts.since?.getTime();
+    const jobs = [...this.jobs.values()]
+      .filter((j) => j.workspaceId === workspaceId && (since === undefined || Date.parse(j.queuedAt) >= since))
+      .sort((a, b) => b.queuedAt.localeCompare(a.queuedAt))
+      .slice(0, opts.limit);
+    return opts.withoutDetails ? jobs.map((j) => ({ ...j, results: [], attempts: [] })) : jobs;
   }
 
   async createBatch(batch: Omit<EnrichmentBatch, "id">): Promise<EnrichmentBatch> {

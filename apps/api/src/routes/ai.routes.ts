@@ -169,7 +169,14 @@ export async function aiRoutes(app: FastifyInstance) {
   app.put("/ai/draft-auto-approve-settings", async (request, reply) => {
     const workspaceId = requireWorkspaceId(request);
     if (!app.db) return reply.code(503).send({ error: "database_unavailable" });
+    // These settings decide which emails go out without a person reading them.
+    if (request.role !== "owner" && request.role !== "admin") {
+      return reply.status(403).send({ error: "Only workspace owners and admins can change auto-approve settings" });
+    }
     const input = draftAutoApproveSettingsSchema.parse(request.body ?? {});
+    if (input.enabled && (input.minIcpScore == null || input.minConfidence == null)) {
+      return reply.status(422).send({ error: "Set both a minimum ICP score and a minimum confidence before turning auto-approve on" });
+    }
     const settings = await setDraftAutoApproveSettings(app.db, workspaceId, input, request.userId);
     return reply.send({ data: settings });
   });

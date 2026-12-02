@@ -1450,6 +1450,48 @@
       "when": 1800592000000,
       "tag": "0198_workbook_run_rows_working_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 213,
+      "version": "7",
+      "when": 1800593000000,
+      "tag": "0199_enrichment_results_job_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 214,
+      "version": "7",
+      "when": 1800593001000,
+      "tag": "0200_user_avatars",
+      "breakpoints": true
+    },
+    {
+      "idx": 215,
+      "version": "7",
+      "when": 1800593002000,
+      "tag": "0201_remove_commercial_contracting_stages",
+      "breakpoints": true
+    },
+    {
+      "idx": 216,
+      "version": "7",
+      "when": 1800593003000,
+      "tag": "0202_align_deal_status_with_stage",
+      "breakpoints": true
+    },
+    {
+      "idx": 217,
+      "version": "7",
+      "when": 1800593004000,
+      "tag": "0203_deals_closed_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 218,
+      "version": "7",
+      "when": 1800593005000,
+      "tag": "0204_workspace_companies",
+      "breakpoints": true
     }
   ]
 }

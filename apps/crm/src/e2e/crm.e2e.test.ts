@@ -377,7 +377,7 @@ describe.skipIf(!hasDatabase)("CRM service E2E", () => {
     expect((dealAsB.json() as { error: string }).error).toBe("company_not_found");
   });
 
-  it("pipelines: a brand-new workspace gets exactly one default pipeline with 8 stages", async () => {
+  it("pipelines: a brand-new workspace gets exactly one default pipeline with 6 stages", async () => {
     const headers = asUser("crm-default-pipeline@test.com");
 
     const pipelines = await app.inject({ method: "GET", url: "/api/v1/pipelines", headers });
@@ -385,7 +385,7 @@ describe.skipIf(!hasDatabase)("CRM service E2E", () => {
     const body = pipelines.json() as { data: { isDefault: boolean; stages: unknown[] }[]; total: number };
     expect(body.total).toBe(1);
     expect(body.data[0].isDefault).toBe(true);
-    expect(body.data[0].stages).toHaveLength(8);
+    expect(body.data[0].stages).toHaveLength(6);
 
     const pipelinesAgain = await app.inject({ method: "GET", url: "/api/v1/pipelines", headers });
     expect((pipelinesAgain.json() as { total: number }).total).toBe(1);
@@ -534,8 +534,6 @@ describe.skipIf(!hasDatabase)("CRM service E2E", () => {
       "Qualified",
       "Discovery",
       "Demo",
-      "Commercial",
-      "Contracting",
       "Payment/Procurement",
       "Closed Won",
       "Closed Lost",
@@ -547,6 +545,35 @@ describe.skipIf(!hasDatabase)("CRM service E2E", () => {
     const body = list.json() as { data: { id: string; isDefault: boolean }[] };
     expect(body.data.some((p) => p.id === pipeline.id)).toBe(true);
     expect(body.data.filter((p) => p.isDefault)).toHaveLength(1);
+  });
+
+  it("deals: status follows the stage, both ways", async () => {
+    const headers = asUser("crm-deal-status@test.com");
+    const post = async (url: string, payload: object) => (await app.inject({ method: "POST", url, headers, payload })).json();
+    const patch = (id: string, payload: object) => app.inject({ method: "PATCH", url: `/api/v1/deals/${id}`, headers, payload });
+    const { data } = (await app.inject({ method: "GET", url: "/api/v1/pipelines", headers })).json() as {
+      data: { stages: { id: string; name: string }[] }[];
+    };
+    const stage = (name: string) => data[0]!.stages.find((x) => x.name === name)!.id;
+    const company = await post("/api/v1/companies", { name: "Status Co" });
+    const deal = await post("/api/v1/deals", { name: "Status deal", companyId: company.id, amount: 500 });
+    expect(deal.status).toBe("open");
+
+    expect((await patch(deal.id, { stageId: stage("Closed Lost") })).json().status).toBe("lost");
+    const summary = (await app.inject({ method: "GET", url: "/api/v1/deals/summary", headers })).json();
+    expect(summary.openDeals).toBe(0);
+    // A stale status sent with the move does not win over the stage.
+    expect((await patch(deal.id, { stageId: stage("Closed Won"), status: "open" })).json().status).toBe("won");
+    expect((await patch(deal.id, { stageId: stage("Demo") })).json().status).toBe("open");
+    expect((await patch(deal.id, { name: "Renamed" })).json().status).toBe("open");
+    const closed = await post("/api/v1/deals", { name: "Born won", companyId: company.id, stageId: stage("Closed Won") });
+    expect(closed.status).toBe("won");
+
+    // Another workspace's stage is refused and changes nothing.
+    const other = (await app.inject({ method: "GET", url: "/api/v1/pipelines", headers: asUser("crm-deal-status-other@test.com") })).json() as { data: { stages: { id: string; name: string }[] }[] };
+    const foreign = other.data[0]!.stages.find((x) => x.name === "Closed Won")!.id;
+    expect((await patch(deal.id, { stageId: foreign })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: `/api/v1/deals/${deal.id}`, headers })).json().status).toBe("open");
   });
 
   it("tasks: create and complete", async () => {

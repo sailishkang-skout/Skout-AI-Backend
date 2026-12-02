@@ -88,10 +88,52 @@ async function buildTestApp(): Promise<FastifyInstance> {
   app.addHook("preHandler", async (req) => {
     req.workspaceId = "ws-1";
     req.userId = "u-1";
+    const role = req.headers["x-test-role"];
+    if (typeof role === "string") req.role = role as never;
   });
   await app.register(aiRoutes);
   return app;
 }
+
+const mockSetAutoApprove = vi.hoisted(() => vi.fn());
+vi.mock("../services/draft-auto-approve.service.js", async () => ({
+  ...(await vi.importActual<typeof import("../services/draft-auto-approve.service.js")>("../services/draft-auto-approve.service.js")),
+  setDraftAutoApproveSettings: mockSetAutoApprove,
+}));
+
+describe("ai routes — auto-approve settings", () => {
+  const put = async (role: string | undefined, payload: Record<string, unknown>) => {
+    const app = await buildTestApp();
+    mockSetAutoApprove.mockReset().mockResolvedValue({ enabled: payload.enabled });
+    return app.inject({
+      method: "PUT",
+      url: "/ai/draft-auto-approve-settings",
+      payload,
+      ...(role ? { headers: { "x-test-role": role } } : {}),
+    });
+  };
+
+  it.each([undefined, "member", "viewer"])("refuses %s", async (role) => {
+    expect((await put(role, { enabled: false })).statusCode).toBe(403);
+    expect(mockSetAutoApprove).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { enabled: true },
+    { enabled: true, minIcpScore: 80 },
+    { enabled: true, minIcpScore: null, minConfidence: 0.9 },
+  ])("refuses to turn on with a blank minimum: %o", async (payload) => {
+    expect((await put("owner", payload)).statusCode).toBe(422);
+    expect(mockSetAutoApprove).not.toHaveBeenCalled();
+  });
+
+  it.each(["owner", "admin"])("lets an %s turn it on with both minimums, and off without any", async (role) => {
+    expect((await put(role, { enabled: true, minIcpScore: 0, minConfidence: 0 })).statusCode).toBe(200);
+    expect(mockSetAutoApprove).toHaveBeenCalledTimes(1);
+    expect((await put(role, { enabled: false })).statusCode).toBe(200);
+    expect(mockSetAutoApprove).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("ai routes — draft review", () => {
   let app: FastifyInstance;

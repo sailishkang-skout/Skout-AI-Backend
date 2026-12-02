@@ -306,6 +306,18 @@ export class SearchService {
     });
   }
 
+  /**
+   * A few people to show before anyone has searched. Reads our own index only: it never calls a
+   * vendor and never costs credits. LinkedIn captures are left out, since each belongs to the
+   * workspace that captured it.
+   */
+  async previewProspects(limit: number) {
+    const cfg = osConfig(this.env);
+    if (!cfg) return demoCorpus(this.env).slice(0, limit).map((doc) => mapDocToSummary(doc));
+    const res = await osSearch(cfg, { dataSource: ["vendor"], stableOrder: true }, 1, limit);
+    return res.hits.slice(0, limit).map((doc) => mapDocToSummary(doc));
+  }
+
   /** True when this id resolves to a real OpenSearch/demo doc (not the hardcoded fallback). */
   async findExistingProspect(prospectId: string) {
     const cfg = osConfig(this.env);

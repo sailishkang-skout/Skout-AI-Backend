@@ -181,11 +181,20 @@ export async function workspaceRoutes(app: FastifyInstance) {
     if (!request.workspaceId) {
       return reply.code(401).send(errorResponse("Not authenticated", 401));
     }
-    const query = request.query as { limit?: string; offset?: string };
+    const query = request.query as { limit?: string; offset?: string; action?: string };
     const limit = Math.min(parseInt(query.limit ?? "50", 10) || 50, 100);
     const offset = parseInt(query.offset ?? "0", 10) || 0;
-    const result = await svc.getCreditTransactions(request.workspaceId, limit, offset);
+    const action = typeof query.action === "string" && query.action ? query.action.slice(0, 100) : undefined;
+    const result = await svc.getCreditTransactions(request.workspaceId, limit, offset, action);
     return reply.send(result);
+  });
+
+  // GET /api/v1/credits/actions — the kinds of transaction there are, for the filter above
+  app.get("/credits/actions", async (request, reply) => {
+    if (!request.workspaceId) {
+      return reply.code(401).send(errorResponse("Not authenticated", 401));
+    }
+    return reply.send({ data: await svc.getCreditActions(request.workspaceId) });
   });
 
   // POST /api/v1/credits/topup — local/dev fallback when Razorpay is not the billing path

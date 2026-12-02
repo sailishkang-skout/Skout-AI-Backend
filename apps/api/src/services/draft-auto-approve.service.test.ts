@@ -26,12 +26,11 @@ describe("passesAutoApproveThreshold", () => {
     expect(passesAutoApproveThreshold(settings, { icpScore: 85, confidenceScore: 0.5 })).toBe(false);
   });
 
-  it("ignores an unset threshold (null minIcpScore/minConfidence)", () => {
-    expect(
-      passesAutoApproveThreshold(
-        { enabled: true, minIcpScore: null, minConfidence: null },
-        { icpScore: null, confidenceScore: null }
-      )
-    ).toBe(true);
+  it.each([
+    { minIcpScore: null, minConfidence: null },
+    { minIcpScore: 80, minConfidence: null },
+    { minIcpScore: null, minConfidence: 0.9 },
+  ])("approves nothing while a minimum is blank: %o", (blank) => {
+    expect(passesAutoApproveThreshold({ enabled: true, ...blank }, { icpScore: 100, confidenceScore: 1 })).toBe(false);
   });
 });
