@@ -1,3 +1,4 @@
+import { llmChat, resolveModel } from "./llm-gateway.js";
 import {
   COMPANY_SIGNALS,
   COMPANY_STAGES,
@@ -179,15 +180,9 @@ function buildSystemPrompt(): string {
 
 async function llmTranslate(query: string, apiKey: string, timeoutMs: number): Promise<NlTranslatableFilters> {
   const { default: OpenAI } = await import("openai");
-  const client = new OpenAI({
-    apiKey,
-    baseURL: "https://openrouter.ai/api/v1",
-    timeout: timeoutMs,
-    defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-  });
-  const model = process.env.AI_MODEL ?? "openai/gpt-4o-mini";
+  const model = resolveModel("nl_search");
 
-  const res = await client.chat.completions.create({
+  const res = await llmChat({ purpose: "nl_search", apiKey, timeoutMs }, {
     model,
     response_format: { type: "json_object" },
     messages: [

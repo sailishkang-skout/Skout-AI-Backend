@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { llmChat, resolveModel } from "./llm-gateway.js";
 import * as XLSX from "xlsx";
 import { PDFParse } from "pdf-parse";
 import { generateCompanyId, generateProspectId, normalizeDomain } from "@skout/shared";
@@ -497,11 +498,6 @@ async function ocrWithOpenRouter(
     return parseSvg(buffer);
   }
 
-  const client = new OpenAI({
-    apiKey,
-    baseURL: "https://openrouter.ai/api/v1",
-    defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI Import" },
-  });
 
   const b64 = buffer.toString("base64");
   const dataUrl = `data:${mimeType};base64,${b64}`;
@@ -511,8 +507,8 @@ async function ocrWithOpenRouter(
 Rules: companyDomain is required (derive from email domain if needed). Skip incomplete rows. Max 200 rows.`;
 
   try {
-    const result = await client.chat.completions.create({
-      model: process.env.AI_OCR_MODEL ?? "openai/gpt-4o-mini",
+    const result = await llmChat({ purpose: "import_extract", apiKey: apiKey }, {
+      model: process.env.AI_OCR_MODEL ?? resolveModel("import_extract"),
       max_tokens: 4000,
       temperature: 0,
       response_format: { type: "json_object" },
@@ -651,15 +647,10 @@ async function ocrPdfTextOrImage(
     return ocrWithOpenRouter(buffer, "application/pdf", apiKey, "PDF document");
   }
 
-  const client = new OpenAI({
-    apiKey,
-    baseURL: "https://openrouter.ai/api/v1",
-    defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI Import" },
-  });
 
   try {
-    const result = await client.chat.completions.create({
-      model: process.env.AI_OCR_MODEL ?? "openai/gpt-4o-mini",
+    const result = await llmChat({ purpose: "import_extract", apiKey: apiKey }, {
+      model: process.env.AI_OCR_MODEL ?? resolveModel("import_extract"),
       max_tokens: 4000,
       temperature: 0,
       response_format: { type: "json_object" },

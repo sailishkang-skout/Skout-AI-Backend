@@ -1,4 +1,5 @@
 import { injectTraceContext } from "@skout/observability";
+import { llmChat, resolveModel } from "../llm-gateway.js";
 
 export interface ScoreInput {
   prospectId: string;
@@ -272,19 +273,11 @@ async function scoreWithLLM(
   timeoutMs: number,
   openrouterApiKey?: string
 ): Promise<ScoreResult> {
-  const { default: OpenAI } = await import("openai");
-
-  const client = new OpenAI({
-    apiKey: openrouterApiKey,
-    baseURL: "https://openrouter.ai/api/v1",
-    timeout: timeoutMs,
-    defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-  });
-
-  const model = process.env.AI_MODEL ?? "openai/gpt-4o-mini";
+  if (!openrouterApiKey) throw new Error("openrouter_not_configured");
+  const model = resolveModel("enrichment_score");
   const baseline = scoreLocally(input, icp);
 
-  const res = await client.chat.completions.create({
+  const res = await llmChat({ purpose: "enrichment_score", apiKey: openrouterApiKey, timeoutMs }, {
     model,
     response_format: { type: "json_object" },
     messages: [

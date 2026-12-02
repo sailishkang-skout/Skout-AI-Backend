@@ -1,4 +1,5 @@
 import { OpenAI } from "openai";
+import { llmChat } from "./llm-gateway.js";
 import type { Env } from "../config/env.js";
 import { createLogger } from "@skout/observability";
 
@@ -53,16 +54,10 @@ Only include a field/object if the notes actually state it — never guess or in
 export async function extractFieldsFromCallNotes(config: Env, notes: string): Promise<CallNotesExtractionResult> {
   if (!isCallNotesExtractionConfigured(config) || !notes.trim()) return {};
 
-  const client = new OpenAI({
-    apiKey: config.OPENROUTER_API_KEY,
-    baseURL: "https://openrouter.ai/api/v1",
-    defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-  });
 
   let raw: string;
   try {
-    const result = await client.chat.completions.create({
-      model: process.env.AI_MODEL ?? "openai/gpt-4o-mini",
+    const result = await llmChat({ purpose: "call_notes", apiKey: config.OPENROUTER_API_KEY! }, {
       max_tokens: 400,
       temperature: 0.2,
       response_format: { type: "json_object" },

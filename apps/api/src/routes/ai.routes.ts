@@ -26,6 +26,7 @@ import { HttpError, requireWorkspaceId } from "../utils/http.js";
 import { pinAiClaim } from "../services/ai-evidence.service.js";
 import { gateEnrollConsent } from "../services/consent-enroll.service.js";
 import { upsertActionMode } from "../services/policy-gateway.service.js";
+import { getLlmUsage } from "../services/llm-gateway.js";
 import { writeCopsAudit } from "../services/cops-platform.service.js";
 import { resolveCorrelationId } from "@skout/shared";
 
@@ -198,6 +199,18 @@ export async function aiRoutes(app: FastifyInstance) {
       sourceChannel: "api",
     });
     return reply.send({ data: settings });
+  });
+
+  /** R8 — what this workspace's AI features cost, by purpose. Owners and admins. */
+  app.get("/ai/usage", async (request, reply) => {
+    const workspaceId = requireWorkspaceId(request);
+    if (!app.db) return reply.code(503).send({ error: "database_unavailable" });
+    if (request.role !== "owner" && request.role !== "admin") {
+      return reply.status(403).send({ error: "Only workspace owners and admins can see AI usage" });
+    }
+    const { days } = z.object({ days: z.coerce.number().int().min(1).max(90).default(30) }).parse(request.query ?? {});
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    return reply.send({ data: await getLlmUsage(app.db, workspaceId, since) });
   });
 
   app.get("/ai/drafts", async (request, reply) => {
@@ -396,6 +409,7 @@ export async function aiRoutes(app: FastifyInstance) {
           toolRunner,
           agent: body.agent,
           persona: body.persona,
+          workspaceId,
         },
         app.config.OPENROUTER_API_KEY
       );

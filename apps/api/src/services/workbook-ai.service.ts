@@ -1,4 +1,5 @@
 import { createLogger } from "@skout/observability";
+import { recordLlmUsage } from "./llm-gateway.js";
 import { referencedValue, type FormulaCell } from "@skout/shared";
 import type { Env } from "../config/env.js";
 
@@ -217,6 +218,7 @@ export async function askAi(env: Env, config: AiColumnConfig, prompt: string, ti
     return failure;
   };
   let body: unknown;
+  const started = Date.now();
   try {
     const response = await fetch(URL_OPENROUTER, {
       method: "POST",
@@ -226,12 +228,16 @@ export async function askAi(env: Env, config: AiColumnConfig, prompt: string, ti
     });
     if (!response.ok) {
       const error = record(record(await response.json().catch(() => null))?.error) as ProviderError | undefined;
+      recordLlmUsage({ purpose: "workbook_ai", model: asked, latencyMs: Date.now() - started, status: "error", errorType: `http_${response.status}` });
       return note(providerFailure(response.status, error, response.headers), response.status, error);
     }
     body = await response.json();
   } catch {
+    recordLlmUsage({ purpose: "workbook_ai", model: asked, latencyMs: Date.now() - started, status: "error", errorType: "network" });
     return note({ ok: false, code: "ai_failed", retry: true }, null);
   }
+  // R8 — metered like every gateway call (this path needs OpenRouter-specific fields, so it keeps its own fetch).
+  recordLlmUsage({ purpose: "workbook_ai", model: asked, usage: record(record(body)?.usage) as never, latencyMs: Date.now() - started, status: "ok" });
   const first = record((record(body)?.choices as unknown[] | undefined)?.[0]);
   // OpenRouter reports errors met while the model was answering inside a 200 response.
   const inside = (record(record(body)?.error) ?? record(first?.error)) as ProviderError | undefined;

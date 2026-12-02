@@ -1,4 +1,5 @@
 import { OpenAI } from "openai";
+import { llmChat } from "./llm-gateway.js";
 import { desc, eq } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, scopedTo, scopedById } from "@skout/db";
@@ -187,16 +188,10 @@ export async function suggestNextBestAction(
     throw Object.assign(new Error("OpenRouter API key is not configured — set OPENROUTER_API_KEY"), { statusCode: 503 });
   }
 
-  const client = new OpenAI({
-    apiKey: config.OPENROUTER_API_KEY,
-    baseURL: "https://openrouter.ai/api/v1",
-    defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-  });
 
   let raw: string;
   try {
-    const result = await client.chat.completions.create({
-      model: process.env.AI_MODEL ?? "openai/gpt-4o-mini",
+    const result = await llmChat({ purpose: "next_best_action", apiKey: config.OPENROUTER_API_KEY, workspaceId }, {
       max_tokens: 400,
       temperature: 0.4,
       response_format: { type: "json_object" },
