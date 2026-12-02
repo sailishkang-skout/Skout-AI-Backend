@@ -121,6 +121,8 @@ export const dexterPlans = pgTable(
     outcome: jsonb("outcome"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     approvedAt: timestamp("approved_at", { withTimezone: true }),
+    /** R5 — who approved the plan. Null when the workspace's policy approved it automatically. */
+    approvedBy: uuid("approved_by").references(() => users.id, { onDelete: "set null" }),
     invokedAt: timestamp("invoked_at", { withTimezone: true }),
     /** §7.3 Evaluation Loop — set when a human declines a proposed plan instead of approving it. */
     rejectedAt: timestamp("rejected_at", { withTimezone: true }),

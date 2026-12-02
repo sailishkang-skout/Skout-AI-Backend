@@ -265,9 +265,10 @@ export async function dexterPlatformRoutes(app: FastifyInstance) {
   });
 
   app.post("/dexter/plans/:id/approve", async (request, reply) => {
-    if (!request.workspaceId || !app.db) return reply.code(401).send(errorResponse("Unauthorized", 401));
+    // R5 — an approval always has a named approver.
+    if (!request.workspaceId || !request.userId || !app.db) return reply.code(401).send(errorResponse("Unauthorized", 401));
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    return reply.send({ data: await approveDexterPlan(app.db, app.config, request.workspaceId, id) });
+    return reply.send({ data: await approveDexterPlan(app.db, app.config, request.workspaceId, id, request.userId) });
   });
 
   // §7.3 Evaluation Loop — the "overridden" half of accepted-vs-overridden.
