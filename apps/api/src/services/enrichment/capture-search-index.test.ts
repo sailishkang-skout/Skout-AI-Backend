@@ -8,7 +8,7 @@ vi.mock("@skout/opensearch", async (orig) => ({
 }));
 
 import { buildSearchQuery } from "@skout/opensearch";
-import { capturedPersonDocument, indexCapturedPeople, isLinkedinCapture } from "./capture-search-index.js";
+import { capturedPersonDocument, indexCapturedPeople, indexCapturesForSearch, isLinkedinCapture } from "./capture-search-index.js";
 
 describe("capturedPersonDocument", () => {
   it("maps a captured profile into a shared search document", () => {
@@ -86,5 +86,50 @@ describe("indexCapturedPeople (global backfill)", () => {
     const res = await indexCapturedPeople(db, { url: "https://os.test" } as never, null);
     expect(res).toEqual({ indexed: 501, failed: 0 });
     expect(offsets).toEqual([0, 500]);
+  });
+});
+
+describe("indexCapturesForSearch (after a capture is saved)", () => {
+  const capture = (n: number) => ({
+    prospectId: `p${n}`,
+    companyId: "c-slice",
+    snapshot: { fullName: `Slice Person ${n}`, linkedinPublicId: `slice-person-${n}`, captureSource: "company-people-page", companyName: "Slice" },
+    updatedAt: new Date("2026-12-02T00:00:00Z"),
+  });
+  const dbReturning = (rows: unknown[]) => {
+    const chain = {
+      from: () => chain,
+      where: () => chain,
+      orderBy: () => chain,
+      limit: () => chain,
+      offset: async () => rows,
+    };
+    return { select: () => chain } as never;
+  };
+
+  it("indexes the people a company or Sales Navigator capture saved", async () => {
+    bulkUpsert.mockClear();
+    await indexCapturesForSearch(dbReturning([capture(1), capture(2)]), { OPENSEARCH_URL: "https://os.test" } as never, "w1", ["p1", "p2"], () => {
+      throw new Error("should not fail");
+    });
+    expect(bulkUpsert).toHaveBeenCalledTimes(1);
+    const docs = bulkUpsert.mock.calls[0]![1] as Array<Record<string, unknown>>;
+    expect(docs.map((doc) => doc.prospectId)).toEqual(["p1", "p2"]);
+    expect(docs[0]).toMatchObject({ dataSource: "linkedin_capture", companyName: "Slice" });
+  });
+
+  it("does nothing without a search index or without people", async () => {
+    bulkUpsert.mockClear();
+    const db = { select: vi.fn() } as never;
+    await indexCapturesForSearch(db, {} as never, "w1", ["p1"], () => undefined);
+    await indexCapturesForSearch(db, { OPENSEARCH_URL: "https://os.test" } as never, "w1", [], () => undefined);
+    expect(bulkUpsert).not.toHaveBeenCalled();
+  });
+
+  it("reports an indexing failure instead of failing the capture", async () => {
+    bulkUpsert.mockRejectedValueOnce(new Error("opensearch down"));
+    const errors: unknown[] = [];
+    await indexCapturesForSearch(dbReturning([capture(1)]), { OPENSEARCH_URL: "https://os.test" } as never, "w1", ["p1"], (error) => errors.push(error));
+    expect(errors).toHaveLength(1);
   });
 });

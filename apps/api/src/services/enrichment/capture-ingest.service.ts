@@ -1229,8 +1229,14 @@ export async function ingestPersonCapture(db: Db, actor: CaptureActor, input: Pe
   return { ...outcome, person };
 }
 
-export async function ingestSalesSearchCapture(db: Db, actor: CaptureActor, input: SalesSearchIngestInput): Promise<IngestOutcome> {
-  return withRun(
+export async function ingestSalesSearchCapture(
+  db: Db,
+  actor: CaptureActor,
+  input: SalesSearchIngestInput
+): Promise<IngestOutcome & { prospectIds: string[] }> {
+  // The saved people, for Search & Discover indexing. Empty when a retried capture is replayed.
+  const prospectIds: string[] = [];
+  const outcome = await withRun(
     db,
     actor,
     { runId: input.runId, clientRunId: input.clientRunId, kind: "sales_search", sourceUrl: input.sourceUrl, leads: input.peopleProfiles.length, pages: input.pagesRead },
@@ -1277,12 +1283,14 @@ export async function ingestSalesSearchCapture(db: Db, actor: CaptureActor, inpu
             },
           });
         });
+        prospectIds.push(saved.prospectId);
         if (saved.created) counts.created++;
         else counts.merged++;
       }
       return counts;
     }
   );
+  return { ...outcome, prospectIds };
 }
 
 function isCompanyStub(company: CompanyRow): boolean {
@@ -1293,8 +1301,16 @@ export async function ingestCompanyCapture(
   db: Db,
   actor: CaptureActor,
   input: CompanyIngestInput
-): Promise<IngestOutcome & { company: { id: string; created: boolean } | null; jobScan: Awaited<ReturnType<typeof recordJobScan>> | null }> {
+): Promise<
+  IngestOutcome & {
+    company: { id: string; created: boolean } | null;
+    jobScan: Awaited<ReturnType<typeof recordJobScan>> | null;
+    prospectIds: string[];
+  }
+> {
   const people = input.peopleProfiles ?? [];
+  // The saved people, for Search & Discover indexing. Empty when a retried capture is replayed.
+  const prospectIds: string[] = [];
   let companyResult: { id: string; created: boolean } | null = null;
   let jobScanResult: Awaited<ReturnType<typeof recordJobScan>> | null = null;
   const outcome = await withRun(
@@ -1489,13 +1505,14 @@ export async function ingestCompanyCapture(
             },
           })
         );
+        prospectIds.push(saved.prospectId);
         if (saved.created) counts.created++;
         else counts.merged++;
       }
       return counts;
     }
   );
-  return { ...outcome, company: companyResult, jobScan: jobScanResult };
+  return { ...outcome, company: companyResult, jobScan: jobScanResult, prospectIds };
 }
 
 /** Public ids already associated with a saved company, so the extension can skip them. */

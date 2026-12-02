@@ -11,6 +11,8 @@ import {
   type OpenSearchConfig,
   type ProspectDocument,
 } from "@skout/opensearch";
+import type { Env } from "../../config/env.js";
+import { openSearchConfigFromEnv } from "../../lib/opensearch-config.js";
 import { LINKEDIN_CAPTURE_SOURCE } from "../search.service.js";
 
 const { prospectActivations } = schema;
@@ -122,4 +124,26 @@ export async function indexCapturedPeople(
     if (rows.length < pageSize) break;
   }
   return { indexed, failed };
+}
+
+/**
+ * Makes people a capture just saved findable in Search & Discover. Every capture path calls this
+ * (profile, company people list, Sales Navigator search, automatic queue): without it the people
+ * sit in CRM Contacts while prospect search falls through to paid vendors. A no-op when no search
+ * index is configured, and a failure is reported through `onError`, never thrown, so it never
+ * fails the capture.
+ */
+export async function indexCapturesForSearch(
+  db: Db,
+  env: Env,
+  workspaceId: string,
+  prospectIds: string[],
+  onError: (error: unknown) => void
+): Promise<void> {
+  const cfg = openSearchConfigFromEnv(env);
+  if (!cfg || !prospectIds.length) return;
+  await indexCapturedPeople(db, cfg, workspaceId, prospectIds).then(
+    () => undefined,
+    (error: unknown) => onError(error)
+  );
 }
