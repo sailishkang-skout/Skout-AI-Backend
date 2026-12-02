@@ -27,6 +27,7 @@ status = queued | processing | ready | failed | cancelled | expired
 - The requester gets an in-app notification (`workbook.export.finished`, `entityId` = `<workbookId>:<exportId>`) when a large export is ready or fails.
 - Membership, permission and the feature switch are checked again when a background export is written and before its email. A job tries 3 times. One untouched for 30 minutes is reported failed.
 - Cancelling stops the job at its next 1,000 rows and removes anything stored.
-- Downloads end after 7 days. A sweep (every 10 minutes, in the export worker) then removes the file. In versioned buckets (UAT, production) the old version remains until the bucket's lifecycle expiry. Files are **not** removed earlier, including when a person in them is erased (DSAR).
+- Downloads end after 7 days. A sweep (every 10 minutes, in the export worker) then removes the file. In versioned buckets (UAT, production) the old version remains until the bucket's lifecycle expiry.
+- **Erasure** (SEC-8): a DSAR erasure, or deleting a captured person, removes finished export files that hold them. Exports still being written are stopped (`failed`, saying to export again), because they may already hold the person, and finished files are checked a second time once the erasure is saved. A file already downloaded or in a versioned bucket's old version is outside this.
 - The workbook's activity log records each export as started, then completed, failed or cancelled, with the person, time, scope, column ids and row count (EXP-4); a download that broke off and was then repeated records both. Cell values are never recorded.
 - Exports cost no credits.

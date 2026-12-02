@@ -3,7 +3,7 @@ import type { Db } from "@skout/db";
 import { schema, scopedById, scopedTo } from "@skout/db";
 import { HttpError } from "../utils/http.js";
 import { addSuppression } from "./suppression.service.js";
-import { auditErasure, erasureSubject, eraseFromImportFiles, eraseFromWorkbooks, type ErasureCounts, type ImportFileCounts } from "./workbook-erasure.service.js";
+import { auditErasure, erasureSubject, eraseFromImportFiles, eraseFromWorkbooks, type ErasureCounts, type ImportFileCounts, eraseFromExportsAfter } from "./workbook-erasure.service.js";
 import type { ImportStorage } from "./workbook-import-storage.js";
 
 const { dataSubjectRequests, consents, suppressions, copsOnboardingEmailSends, engineeringTickets } = schema;
@@ -25,7 +25,7 @@ export interface ErasureContext {
   storage: ImportStorage | null;
 }
 
-export type ErasureReport = ErasureCounts & ImportFileCounts;
+export type ErasureReport = ErasureCounts & ImportFileCounts & { exportsStopped?: number };
 
 export interface DsarDto {
   id: string;
@@ -177,8 +177,9 @@ export class DsarService {
 
   private async completeErasure(workspaceId: string, request: typeof dataSubjectRequests.$inferSelect, notes: string | undefined, context: ErasureContext): Promise<DsarDto & { erasure: ErasureReport }> {
     const known = { email: request.subjectEmail, subjectId: request.subjectId };
-    const files = await eraseFromImportFiles(this.db, context.storage, workspaceId, await erasureSubject(this.db, workspaceId, known));
-    return this.db.transaction(async (rawTx) => {
+    const subject = await erasureSubject(this.db, workspaceId, known);
+    const files = await eraseFromImportFiles(this.db, context.storage, workspaceId, subject);
+    const saved = await this.db.transaction(async (rawTx) => {
       const tx = rawTx as unknown as Db;
       const actor = { workspaceId, userId: context.userId, requestId: context.requestId };
       // First, so that a row arriving while workbooks are being cleared is already marked.
@@ -188,6 +189,9 @@ export class DsarService {
       await auditErasure(tx, actor, { type: "dsar_request", id: request.id }, erasure);
       return { ...(await this.saveStatus(tx, workspaceId, request.id, "completed", notes)), erasure };
     });
+    // Exports that were reading or finishing while the erasure was saved.
+    const late = await eraseFromExportsAfter(this.db, context.storage, workspaceId, subject);
+    return { ...saved, erasure: { ...saved.erasure, exportsRemoved: saved.erasure.exportsRemoved + late.exportsRemoved, exportsStopped: late.exportsStopped } };
   }
 
   private async saveStatus(db: Db, workspaceId: string, id: string, status: DsarStatus, notes?: string): Promise<DsarDto> {
