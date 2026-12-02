@@ -179,18 +179,19 @@ export class DsarService {
     const known = { email: request.subjectEmail, subjectId: request.subjectId };
     const subject = await erasureSubject(this.db, workspaceId, known);
     const files = await eraseFromImportFiles(this.db, context.storage, workspaceId, subject);
+    const changed = new Set<string>();
     const saved = await this.db.transaction(async (rawTx) => {
       const tx = rawTx as unknown as Db;
       const actor = { workspaceId, userId: context.userId, requestId: context.requestId };
       // First, so that a row arriving while workbooks are being cleared is already marked.
       await addSuppression(tx, workspaceId, request.subjectEmail, DSAR_ERASURE_REASON);
-      const removed = await eraseFromWorkbooks(tx, actor, await erasureSubject(tx, workspaceId, known));
+      const removed = await eraseFromWorkbooks(tx, actor, await erasureSubject(tx, workspaceId, known), changed);
       const erasure = { ...removed, ...files };
       await auditErasure(tx, actor, { type: "dsar_request", id: request.id }, erasure);
       return { ...(await this.saveStatus(tx, workspaceId, request.id, "completed", notes)), erasure };
     });
     // Exports that were reading or finishing while the erasure was saved.
-    const late = await eraseFromExportsAfter(this.db, context.storage, workspaceId, subject);
+    const late = await eraseFromExportsAfter(this.db, context.storage, workspaceId, subject, changed);
     return { ...saved, erasure: { ...saved.erasure, exportsRemoved: saved.erasure.exportsRemoved + late.exportsRemoved, exportsStopped: late.exportsStopped } };
   }
 

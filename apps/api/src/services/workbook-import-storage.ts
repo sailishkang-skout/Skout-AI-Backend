@@ -6,7 +6,7 @@ import path from "node:path";
 import { Transform, finished, pipeline, type Readable } from "node:stream";
 import { pipeline as pipelineDone } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { deleteDocument, getObjectStream, putObjectFromFile } from "@skout/storage";
+import { deleteDocument, getObjectStream, purgeObject, putObjectFromFile } from "@skout/storage";
 import type { Env } from "../config/env.js";
 
 /**
@@ -20,6 +20,8 @@ export interface ImportStorage {
   open(key: string): Promise<Readable | null>;
   /** Removing an object that is not there is not an error. */
   remove(key: string): Promise<void>;
+  /** As `remove`, and also every older version a versioned bucket keeps. For copies of personal data that must go. */
+  purge(key: string): Promise<void>;
 }
 
 export const uploadKey = (workspaceId: string, importId: string) => `workbook-imports/${workspaceId}/${importId}/upload.csv`;
@@ -49,6 +51,9 @@ function localStorage(root: string): ImportStorage {
     async remove(key) {
       await rm(at(key), { force: true });
     },
+    async purge(key) {
+      await rm(at(key), { force: true });
+    },
   };
 }
 
@@ -57,6 +62,7 @@ function bucketStorage(bucket: string): ImportStorage {
     put: (key, filePath) => putObjectFromFile(bucket, key, filePath, "text/csv; charset=utf-8"),
     open: (key) => getObjectStream(bucket, key),
     remove: (key) => deleteDocument(bucket, key),
+    purge: (key) => purgeObject(bucket, key),
   };
 }
 

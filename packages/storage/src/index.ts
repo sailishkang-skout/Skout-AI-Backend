@@ -9,6 +9,7 @@ import {
   DeleteObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
+  ListObjectVersionsCommand,
   S3Client,
   type S3ClientConfig,
 } from "@aws-sdk/client-s3";
@@ -303,6 +304,25 @@ export async function deleteDocument(bucket: string, key: string): Promise<void>
 
 export async function deleteLocalDocument(key: string): Promise<void> {
   await rm(path.join(defaultLocalDocumentDir(), key), { force: true });
+}
+
+/**
+ * Removes every stored copy of one object: in a versioned bucket a plain delete only hides it, so each version and
+ * delete marker is deleted by its id. Works the same on a bucket without versioning. Needs permission to list and
+ * delete versions. Removing an object that is not there is not an error.
+ */
+export async function purgeObject(bucket: string, key: string): Promise<void> {
+  const client = createS3Client();
+  let from: { KeyMarker?: string; VersionIdMarker?: string } = {};
+  for (;;) {
+    const page = await client.send(new ListObjectVersionsCommand({ Bucket: bucket, Prefix: key, ...from }));
+    // The prefix also matches longer keys; only this one goes.
+    for (const found of [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]) {
+      if (found.Key === key) await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key, VersionId: found.VersionId }));
+    }
+    if (!page.IsTruncated) return;
+    from = { KeyMarker: page.NextKeyMarker, VersionIdMarker: page.NextVersionIdMarker };
+  }
 }
 
 export async function readCsvExport(bucket: string, key: string): Promise<string> {

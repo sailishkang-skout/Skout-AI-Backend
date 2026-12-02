@@ -242,10 +242,10 @@ export async function inspectCsv(path: string): Promise<CsvInspection> {
  * formula is prefixed so it stays text (PRD EXP-2, SEC-9).
  *
  * A formula is `=`, `+`, `-` or `@` (or its full-width form) as the first thing shown: spaces, control and invisible
- * characters before it are looked past, since some programs drop them. A leading tab, return or line feed is itself
+ * characters (those Unicode says to ignore, and the blank braille pattern, among them) before it are looked past, since some programs drop them. A leading tab, return or line feed is itself
  * treated as risky.
  */
-const FORMULA_START = /^(?:[\t\r\n]|[\s\p{Cc}\p{Cf}]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])/u;
+const FORMULA_START = /^(?:[\t\r\n]|[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20])/u;
 
 export function csvCell(value: string): string {
   const safe = FORMULA_START.test(value) ? `'${value}` : value;
