@@ -65,8 +65,10 @@ The production web build (`develop` f65daa7) in headless Chromium at 1440 × 900
 
 Grid open to first rows 0.4–0.7 s; jump to a far part of the workbook to its rows loaded 65–200 ms; window requests p95 114–230 ms. Two frames of 181 and 250 ms occurred in one GPU run. **Limits:** one fast laptop, headless, no concurrent load; the frame rate says nothing about how long cells show as loading during a fling.
 
-### Run start (open, unchanged)
-Starting a run on 100,000 rows usually takes 12–30 s here, and sometimes 60–110 s, when the planner's own window query takes 120–180 ms instead of about 2 ms. Seen in 4 of 11 runs of this change and 0 of about 10 runs of `develop` on this machine. The changed code is not executed while a run starts (it serves the rows query and filtered exports only), and the original report recorded 12–99 s on unchanged code, so this is read as the existing plan instability. It could not be reproduced outside the load test and is **not fixed**.
+### Slow run starts (found and fixed)
+Starting a run on 100,000 rows usually took 12–30 s, and sometimes 60–110 s: the planner's window query took 120–180 ms instead of about 2 ms (4 of 11 runs while measuring the changes above; the original report recorded 12–99 s). The plan was reproduced by steering the planner: its anti-join read the column's cells from the whole workbook once for every 500-row window.
+
+`workbook-run-planner.ts` now reads a page of rows in order and looks each row's cell up by its key (a materialized page and a lateral join with a limit), a plan that stayed the same under changed planner settings. Six runs after the change: starts 12.4–22.4 s, window query 1.4–1.6 ms, no slow start. Six runs are evidence, not proof. The load figures in the tables above were measured before this change.
 
 ### Other open items
 - Search reads every cell of the workbook; the text index that would change that was not approved (WB2-003).

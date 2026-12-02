@@ -1,0 +1,88 @@
+{
+ "develop": [
+  {
+   "column1": 12573,
+   "column2": 14293,
+   "column3": 17872
+  },
+  {
+   "column1": 19098,
+   "column2": 20484,
+   "column3": 23688
+  },
+  {
+   "column1": 19815,
+   "column2": 29729,
+   "column3": 24840
+  },
+  {
+   "column1": 14800,
+   "column2": 16733,
+   "column3": 18204
+  },
+  {
+   "column1": 14444,
+   "column2": 16933,
+   "column3": 17824
+  }
+ ],
+ "beforePlannerChange": [
+  {
+   "column1": 15242,
+   "column2": 25239,
+   "column3": 36258
+  },
+  {
+   "column1": 13770,
+   "column2": 19871,
+   "column3": 20022
+  },
+  {
+   "column1": 77561,
+   "column2": 83868,
+   "column3": 106272
+  },
+  {
+   "column1": 77380,
+   "column2": 101180,
+   "column3": 110573
+  },
+  {
+   "column1": 17428,
+   "column2": 27030,
+   "column3": 31678
+  }
+ ],
+ "afterPlannerChange": [
+  {
+   "column1": 12423,
+   "column2": 13242,
+   "column3": 18060
+  },
+  {
+   "column1": 13582,
+   "column2": 16384,
+   "column3": 22371
+  },
+  {
+   "column1": 13959,
+   "column2": 15931,
+   "column3": 17328
+  },
+  {
+   "column1": 12586,
+   "column2": 12709,
+   "column3": 14205
+  },
+  {
+   "column1": 14117,
+   "column2": 15347,
+   "column3": 15653
+  },
+  {
+   "column1": 12498,
+   "column2": 13974,
+   "column3": 16668
+  }
+ ]
+}
