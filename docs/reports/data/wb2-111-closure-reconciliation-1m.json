@@ -1,0 +1,64 @@
+[
+ {
+  "night": 1,
+  "seconds": 111.678,
+  "peakRssMB": 201,
+  "changedNothing": true,
+  "wallets": 102,
+  "walletMismatches": 0,
+  "totals": {
+   "runs": 1000,
+   "charges": 1000015,
+   "creditsCharged": 10000150,
+   "creditsCorrected": 0,
+   "holds": "not_available",
+   "openHolds": 0,
+   "chargesForDeletedColumns": 0
+  },
+  "open": 85,
+  "corrected": 0,
+  "new": 85,
+  "stillOpen": 0,
+  "resolved": 0,
+  "by": {
+   "duplicate_charge/open": 15,
+   "row_charge_mismatch/open": 15,
+   "charge_for_unbillable_outcome/open": 25,
+   "run_total_mismatch/open": 15,
+   "charge_over_run_maximum/open": 15
+  }
+ },
+ {
+  "night": 2,
+  "seconds": 111.444,
+  "peakRssMB": 73,
+  "changedNothing": true,
+  "wallets": 102,
+  "walletMismatches": 0,
+  "totals": {
+   "runs": 1000,
+   "charges": 1000015,
+   "creditsCharged": 10000150,
+   "creditsCorrected": 10,
+   "holds": "not_available",
+   "openHolds": 0,
+   "chargesForDeletedColumns": 0
+  },
+  "open": 81,
+  "corrected": 4,
+  "new": 0,
+  "stillOpen": 81,
+  "resolved": 4,
+  "by": {
+   "duplicate_charge/corrected": 1,
+   "duplicate_charge/open": 14,
+   "row_charge_mismatch/corrected": 1,
+   "row_charge_mismatch/open": 14,
+   "charge_for_unbillable_outcome/open": 25,
+   "run_total_mismatch/open": 14,
+   "charge_over_run_maximum/open": 14,
+   "run_total_mismatch/corrected": 1,
+   "charge_over_run_maximum/corrected": 1
+  }
+ }
+]

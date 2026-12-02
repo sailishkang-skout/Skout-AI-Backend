@@ -60,8 +60,11 @@ export interface WorkbookReconciliation {
     charges: number;
     creditsCharged: number;
     creditsCorrected: number;
-    /** `not_available`: the reservation system could not list its holds, so none were checked. */
-    holds: "checked" | "not_available";
+    /**
+     * `not_available`: the reservation system could not list its holds, so none were checked. `stand_in`: only the
+     * non-production stand-in's holds, which live in one process's memory, were looked at: not a check of holds.
+     */
+    holds: "checked" | "stand_in" | "not_available";
     openHolds: number;
     /** Charges whose run went with a deleted column: explained by the audit log. */
     chargesForDeletedColumns: number;
@@ -74,7 +77,65 @@ const REFERENCE = "^workbook:([0-9a-f-]{36}):run:([0-9a-f-]{36}):row:([0-9]{1,18
 
 type Row = Record<string, unknown>;
 
-export async function reconcileWorkbookCredits(db: Db, opts: { workspaceId?: string; now?: Date; openHolds?: OpenWorkbookHold[] | null } = {}): Promise<WorkbookReconciliation> {
+export async function reconcileWorkbookCredits(db: Db, opts: ReconcileOptions = {}): Promise<WorkbookReconciliation> {
+  // One snapshot for every check. All it creates are temporary tables that go when the transaction ends.
+  return db.transaction(
+    async (tx) => {
+      await tx.execute(sql`SET LOCAL work_mem = '128MB'`);
+      await collectCharges(tx as unknown as Db, opts.workspaceId);
+      return compare(tx as unknown as Db, opts);
+    },
+    { isolationLevel: "repeatable read" }
+  );
+}
+
+type ReconcileOptions = { workspaceId?: string; now?: Date; openHolds?: OpenWorkbookHold[] | null; holdsFromStandIn?: boolean };
+
+const TEMPORARY = ["wb_recon_entry", "wb_recon_back", "wb_recon_charge", "wb_recon_cell"];
+
+/**
+ * The ledger's workbook charges, worked out once for all the checks: `wb_recon_charge` has a line for each charge with
+ * what was taken and what compensating entries left of it, `wb_recon_cell` one for each charged cell of a run. Kept in
+ * temporary tables, with statistics, because every check reads them and at a million charges working them out again for
+ * each did not finish in the time a nightly job has.
+ */
+async function collectCharges(db: Db, workspaceId?: string) {
+  const ws = workspaceId ? sql`and t.workspace_id = ${workspaceId}::uuid` : sql``;
+  // A caller's own transaction may run the checks more than once.
+  await db.execute(sql`SET LOCAL client_min_messages = warning`);
+  for (const table of TEMPORARY) await db.execute(sql.raw(`DROP TABLE IF EXISTS pg_temp.${table}`));
+  // A statement that creates a table takes no bound values, so each is created from a query and then filled.
+  await db.execute(sql`CREATE TEMPORARY TABLE wb_recon_entry (id uuid, workspace_id uuid, reference_id text, action text, kind text, amount int) ON COMMIT DROP`);
+  await db.execute(sql`
+    INSERT INTO wb_recon_entry SELECT t.id, t.workspace_id, t.reference_id, t.action, t.kind, t.amount FROM credit_transactions t
+    WHERE (t.reference_id LIKE 'workbook:%' OR t.action LIKE 'workbook.%') AND t.compensates_id IS NULL ${ws}`);
+  await db.execute(sql`ANALYZE wb_recon_entry`);
+  await db.execute(sql`CREATE TEMPORARY TABLE wb_recon_back (root uuid, amount bigint) ON COMMIT DROP`);
+  // What compensating entries, and entries compensating those, gave back or took again.
+  await db.execute(sql`
+    INSERT INTO wb_recon_back
+    WITH RECURSIVE chain (root, id, amount) AS (
+      SELECT c.compensates_id, c.id, c.amount FROM credit_transactions c JOIN wb_recon_entry e ON e.id = c.compensates_id
+      UNION
+      SELECT chain.root, c.id, c.amount FROM chain JOIN credit_transactions c ON c.compensates_id = chain.id
+    )
+    SELECT root, sum(amount) FROM chain GROUP BY root`);
+  await db.execute(sql`ANALYZE wb_recon_back`);
+  await db.execute(sql`CREATE TEMPORARY TABLE wb_recon_charge (id uuid, workspace_id uuid, reference_id text, action text, kind text, gross int, net int, parts text[]) ON COMMIT DROP`);
+  await db.execute(sql`
+    INSERT INTO wb_recon_charge
+    SELECT e.id, e.workspace_id, e.reference_id, e.action, e.kind, -e.amount, -(e.amount + coalesce(b.amount, 0))::int, regexp_match(e.reference_id, ${REFERENCE})
+    FROM wb_recon_entry e LEFT JOIN wb_recon_back b ON b.root = e.id`);
+  await db.execute(sql`
+    CREATE TEMPORARY TABLE wb_recon_cell ON COMMIT DROP AS
+    SELECT workspace_id, parts[1]::uuid AS workbook_id, parts[2]::uuid AS run_id, parts[3]::bigint AS row_id, parts[4]::uuid AS column_id,
+           count(*)::int AS entries, sum(gross)::int AS gross, sum(net)::int AS net, min(id::text) AS transaction_id, min(action) AS action, max(action) AS other_action
+    FROM wb_recon_charge WHERE parts IS NOT NULL GROUP BY 1, 2, 3, 4, 5`);
+  await db.execute(sql`ANALYZE wb_recon_charge`);
+  await db.execute(sql`ANALYZE wb_recon_cell`);
+}
+
+async function compare(db: Db, opts: ReconcileOptions): Promise<WorkbookReconciliation> {
   const now = opts.now ?? new Date();
   const ws = (column: string) => (opts.workspaceId ? sql`and ${sql.raw(column)} = ${opts.workspaceId}::uuid` : sql``);
   const q = async (query: ReturnType<typeof sql>) => (await db.execute(query)) as unknown as Row[];
@@ -99,24 +160,7 @@ export async function reconcileWorkbookCredits(db: Db, opts: { workspaceId?: str
       ...more,
     });
 
-  // One line for each charged cell of a run: what was taken, and what compensating entries gave back.
-  const charges = sql`
-    with recursive entries (id, root, amount) as (
-      select t.id, t.id, t.amount from credit_transactions t
-      where (t.reference_id like 'workbook:%' or t.action like 'workbook.%') and t.compensates_id is null ${ws("t.workspace_id")}
-      union
-      select c.id, e.root, c.amount from credit_transactions c join entries e on c.compensates_id = e.id
-    ), net as (
-      select root, sum(amount)::int as net from entries group by root
-    ), charge as (
-      select t.id, t.workspace_id, t.reference_id, t.action, t.kind, -t.amount as gross, -n.net as net,
-             regexp_match(t.reference_id, ${REFERENCE}) as parts
-      from net n join credit_transactions t on t.id = n.root
-    ), cells as (
-      select workspace_id, parts[1]::uuid as workbook_id, parts[2]::uuid as run_id, parts[3]::bigint as row_id, parts[4]::uuid as column_id,
-             count(*)::int as entries, sum(gross)::int as gross, sum(net)::int as net, min(id::text) as transaction_id, min(action) as action, max(action) as other_action
-      from charge where parts is not null group by 1, 2, 3, 4, 5
-    )`;
+  const charges = sql`with charge as (select * from wb_recon_charge), cells as (select * from wb_recon_cell)`;
 
   for (const r of await q(sql`${charges}
     select workspace_id, id as transaction_id, gross as actual, action as operation, net = 0 as corrected from charge where parts is null`)) add("malformed_reference", r);
@@ -147,7 +191,15 @@ export async function reconcileWorkbookCredits(db: Db, opts: { workspaceId?: str
     from cells c
     join workbooks b on b.id = c.workbook_id and b.workspace_id = c.workspace_id
     join workbook_runs r on r.id = c.run_id and r.workbook_id = b.id and r.column_id = c.column_id
-    join workbook_run_rows x on x.run_id = r.id and x.row_id = c.row_id`);
+    join workbook_run_rows x on x.run_id = r.id and x.row_id = c.row_id
+    -- Only rows that some check below can say something about: reading every charged row would not fit in memory.
+    where coalesce(r.settings ->> 'kind', 'enrichment') <> 'enrichment'
+      or x.planned_as = 'reuse' or x.status <> 'done' or x.outcome is distinct from 'found'
+      or x.charged_credits <> c.gross
+      or c.action <> 'workbook.' || (r.settings ->> 'operation') or c.other_action <> 'workbook.' || (r.settings ->> 'operation')
+      or r.settings ->> 'operation' is null
+      or (c.entries = 1 and jsonb_typeof(r.settings -> 'price') = 'object'
+          and c.gross is distinct from (r.settings -> 'price' ->> 'platform')::int and c.gross is distinct from (r.settings -> 'price' ->> 'workspace')::int)`);
   for (const r of rows) {
     const gross = Number(r.gross);
     const corrected = Number(r.net) === 0;
@@ -190,12 +242,19 @@ export async function reconcileWorkbookCredits(db: Db, opts: { workspaceId?: str
     where x.charged_credits > 0 ${ws("b.workspace_id")}
       and not exists (select 1 from credit_transactions t where t.workspace_id = b.workspace_id
         and t.idempotency_key = 'workbook:' || b.id || ':run:' || r.id || ':row:' || x.row_id || ':column:' || r.column_id)`)) add("missing_ledger_entry", r);
+  // The cells the ledger names, taken out of the references once, so cells are matched by equality. Matching each cell
+  // against each reference by pattern takes the square of the ledger: it did not finish at a million charges.
   for (const r of await q(sql`
+    with named as (
+      select workspace_id, split_part(reference_id, ':', 2) as workbook_id, split_part(reference_id, ':', 6) as row_id, split_part(reference_id, ':', 8) as column_id
+      from credit_transactions t
+      where reference_id like 'workbook:%:run:%:row:%:column:%' ${ws("t.workspace_id")}
+        and split_part(reference_id, ':', 5) = 'row' and split_part(reference_id, ':', 7) = 'column'
+    )
     select b.workspace_id, b.id as workbook_id, x.row_id, x.column_id, x.credits_charged as expected, 0 as actual
     from workbook_cells x join workbooks b on b.id = x.workbook_id
     where x.credits_charged > 0 ${ws("b.workspace_id")}
-      and not exists (select 1 from credit_transactions t where t.workspace_id = b.workspace_id
-        and t.reference_id like 'workbook:' || b.id || ':run:%:row:' || x.row_id || ':column:' || x.column_id)`)) add("missing_ledger_entry", r);
+      and not exists (select 1 from named n where n.workspace_id = b.workspace_id and n.workbook_id = b.id::text and n.row_id = x.row_id::text and n.column_id = x.column_id::text)`)) add("missing_ledger_entry", r);
 
   // Each run's total, against its rows and against the ledger.
   for (const r of await q(sql`${charges}, ledger as (
@@ -239,7 +298,7 @@ export async function reconcileWorkbookCredits(db: Db, opts: { workspaceId?: str
       charges: Number(totals!.charges),
       creditsCharged: Number(totals!.charged),
       creditsCorrected: Number(totals!.corrected),
-      holds: holds === null ? "not_available" : "checked",
+      holds: holds === null ? "not_available" : opts.holdsFromStandIn ? "stand_in" : "checked",
       openHolds: open.length,
       chargesForDeletedColumns,
     },
@@ -282,4 +341,48 @@ export function summariseWorkbooks(result: WorkbookReconciliation, previous: Wor
     resolved: [...before].filter((key) => !present.has(key)).length,
     byProblem,
   };
+}
+
+/** PRD release gate: "Reconciliation is clean for 7 consecutive days in beta" (WB2-111). */
+export const CLEAN_DAYS_REQUIRED = 7;
+
+export interface RecordedReconciliation {
+  startedAt: Date;
+  triggeredBy: string;
+  summary: Partial<WorkbookDailySummary> | null;
+}
+
+export interface WorkbookCleanDays {
+  met: boolean;
+  /** Consecutive clean days up to the latest nightly run. */
+  cleanDays: number;
+  /** Why counting stopped, when the gate is not met. */
+  reason: "no_recent_run" | "open_findings" | "holds_not_checked" | "day_missing" | "too_few_days" | null;
+  /** The day that stopped the count, YYYY-MM-DD. */
+  stoppedAt: string | null;
+}
+
+/**
+ * Counts clean days from the nightly runs on record. A day counts only if its latest scheduled run found nothing open
+ * and checked the reservation system's holds: a day when holds could not be checked, or only the stand-in's were, is not
+ * clean however few findings it has. Runs by hand don't count. It reads only what it is given.
+ */
+export function workbookCleanDays(runs: RecordedReconciliation[], now = new Date()): WorkbookCleanDays {
+  const day = (date: Date) => date.toISOString().slice(0, 10);
+  const nightly = new Map<string, RecordedReconciliation>();
+  for (const run of [...runs].sort((a, z) => a.startedAt.getTime() - z.startedAt.getTime())) if (run.triggeredBy === "schedule" && run.summary) nightly.set(day(run.startedAt), run);
+  const back = (date: Date, days: number) => new Date(date.getTime() - days * 86_400_000);
+  // Today's run may not have happened yet.
+  let at = nightly.has(day(now)) ? now : back(now, 1);
+  let cleanDays = 0;
+  const stop = (reason: NonNullable<WorkbookCleanDays["reason"]>): WorkbookCleanDays => ({ met: false, cleanDays, reason, stoppedAt: day(at) });
+  while (cleanDays < CLEAN_DAYS_REQUIRED) {
+    const run = nightly.get(day(at));
+    if (!run) return stop(cleanDays ? ([...nightly.keys()].some((d) => d < day(at)) ? "day_missing" : "too_few_days") : "no_recent_run");
+    if (run.summary!.open !== 0) return stop("open_findings");
+    if (run.summary!.totals?.holds !== "checked") return stop("holds_not_checked");
+    cleanDays += 1;
+    at = back(at, 1);
+  }
+  return { met: true, cleanDays, reason: null, stoppedAt: null };
 }
