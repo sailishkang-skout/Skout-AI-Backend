@@ -3,6 +3,7 @@ import { schema, type Db } from "@skout/db";
 import type { ApiPriceOperation } from "@skout/shared";
 import { commit, release, reserve } from "./api-credits.service.js";
 import type { CreditCaps } from "./api-limits.service.js";
+import { createPublicIdCodec, publicIdSecret, type PublicIdCodec } from "../public-api/ids.js";
 
 const { apiDatumCache, apiIdempotency } = schema;
 
@@ -54,45 +55,57 @@ export async function forgetSubject(db: Db, subjectKey: string): Promise<number>
   return rows.length;
 }
 
+/** The codec the public API encodes person ids with, from the same settings it reads. */
+function personIdCodec(): PublicIdCodec | null {
+  const secret = publicIdSecret(process.env);
+  return secret ? createPublicIdCodec(secret) : null;
+}
+
 /**
- * Erasure (PRD §9.6): removes what the public API stored about a person for this workspace: cached
- * data, cached search pages, and saved idempotent responses that name them. The caller suppresses or
- * deletes the person too, so a later call doesn't bring them back. Cached search pages are all
- * dropped (they hold opaque ids); they live at most 24 hours anyway.
+ * Erasure (PRD §9.6): removes what the public API stored about a person: cached data, cached search
+ * pages, and saved idempotent responses that name them. The caller suppresses or deletes the person
+ * too, so a later call doesn't bring them back.
+ *
+ * `everyWorkspace`: a data subject request covers the person, not just the workspace that received
+ * it, so their records go from every workspace. Deleting a person from one workspace passes false.
+ * In the acting workspace every cached search page is dropped (they live at most 24 hours anyway);
+ * in others only the pages that name the person, by email, LinkedIn URL or public person id, so other
+ * customers aren't charged again for unrelated searches.
  */
 export async function eraseFromApiRecords(
   db: Db,
   workspaceId: string,
-  subject: { emails: string[]; prospectIds: string[]; linkedinKeys: string[] }
+  subject: { emails: string[]; prospectIds: string[]; linkedinKeys: string[] },
+  opts: { everyWorkspace?: boolean; ids?: PublicIdCodec | null } = {}
 ): Promise<number> {
+  const ids = opts.ids === undefined ? personIdCodec() : opts.ids;
   const needles = [
     ...subject.emails.map((e) => JSON.stringify(e.toLowerCase())),
     ...subject.linkedinKeys.flatMap((k) => {
       const slug = k.replace(/^in:/, "").toLowerCase();
       return [`linkedin.com/in/${slug}"`, `linkedin.com/in/${slug}/`, `linkedin.com/in/${slug}?`];
     }),
+    ...(ids ? subject.prospectIds.map((id) => JSON.stringify(ids.encode("person", id)).toLowerCase()) : []),
   ];
   const subjects = subject.prospectIds.map((id) => `person:${id}`);
   if (needles.length === 0 && subjects.length === 0) return 0;
   const names = (column: SQLWrapper) => needles.map((n) => sql`strpos(lower(${column}::text), ${n}) > 0`);
 
+  const everywhere = opts.everyWorkspace === true;
+  const allSearchPages = and(eq(apiDatumCache.workspaceId, workspaceId), eq(apiDatumCache.datumType, "search_page"));
   const cached = await db
     .delete(apiDatumCache)
     .where(
       and(
-        eq(apiDatumCache.workspaceId, workspaceId),
-        or(
-          eq(apiDatumCache.datumType, "search_page"),
-          subjects.length ? inArray(apiDatumCache.subjectKey, subjects) : undefined,
-          ...names(apiDatumCache.value)
-        )
+        everywhere ? undefined : eq(apiDatumCache.workspaceId, workspaceId),
+        or(allSearchPages, subjects.length ? inArray(apiDatumCache.subjectKey, subjects) : undefined, ...names(apiDatumCache.value))
       )
     )
     .returning({ k: apiDatumCache.subjectKey });
   const saved = needles.length
     ? await db
         .delete(apiIdempotency)
-        .where(and(eq(apiIdempotency.workspaceId, workspaceId), or(...names(apiIdempotency.response))))
+        .where(and(everywhere ? undefined : eq(apiIdempotency.workspaceId, workspaceId), or(...names(apiIdempotency.response))))
         .returning({ k: apiIdempotency.key })
     : [];
   return cached.length + saved.length;
