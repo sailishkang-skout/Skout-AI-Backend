@@ -1,8 +1,10 @@
 import { Worker, Queue } from "bullmq";
-import { createDb, reconcileCreditLedger, type Db } from "@skout/db";
+import { createDb, reconcileCreditLedger, WORKBOOK_PROBLEMS, type Db } from "@skout/db";
 import { createLogger, withSpan } from "@skout/observability";
 import type { Env } from "../config/env.js";
 import { isRedisAvailable, redisBullMqConnection } from "../lib/redis.js";
+import { alertWorkbookMismatches } from "../services/workbook-reconciliation-alert.service.js";
+import { openWorkbookHolds } from "../services/workbook-credit-holds.js";
 import { alertFields } from "../services/public-api-metrics.service.js";
 
 const log = createLogger("credit-reconciliation.worker");
@@ -17,8 +19,11 @@ const CRON = "15 3 * * *";
  * logs each mismatch as an error for alerting. It never changes a wallet: a mismatch is corrected by
  * a person with a compensating adjustment (runbook: correct credit ledger via compensating entry).
  */
-export async function runCreditReconciliation(db: Db, triggeredBy = "schedule") {
-  const report = await reconcileCreditLedger(db, { record: true, triggeredBy });
+/** Findings logged one by one; the rest are in the recorded run. */
+const LOGGED = 100;
+
+export async function runCreditReconciliation(db: Db, triggeredBy = "schedule", config?: Env) {
+  const report = await reconcileCreditLedger(db, { record: true, triggeredBy, openWorkbookHolds: config ? openWorkbookHolds(config.NODE_ENV) : null });
   for (const m of report.mismatches) {
     log.error("credit ledger mismatch", undefined, alertFields("reconciliation_mismatch", { ...m, runId: report.runId }));
   }
@@ -26,11 +31,22 @@ export async function runCreditReconciliation(db: Db, triggeredBy = "schedule") 
   for (const m of report.apiMismatches) {
     log.error("public API credit mismatch", undefined, alertFields("reconciliation_mismatch", { ...m, runId: report.runId }));
   }
+  // WB2-111: workbook runs, charges and holds. Open findings are alerts; ones already corrected are only reported.
+  const open = report.workbookFindings.filter((f) => f.status === "open");
+  for (const finding of open.slice(0, LOGGED)) {
+    log.error("workbook credit mismatch", { ...finding, meaning: WORKBOOK_PROBLEMS[finding.problem], runId: finding.run_id, reconciliationRunId: report.runId });
+  }
+  log.info("workbook credit reconciliation summary", { ...report.workbookSummary, reconciliationRunId: report.runId });
+  if (config && open.length) {
+    // The record and the logs are written already: an alert that can't be delivered must not fail the run.
+    await alertWorkbookMismatches(db, config, report.workbookSummary, report.runId!).catch((error) => log.error("could not alert about workbook credit mismatches", { reconciliationRunId: report.runId, error: error instanceof Error ? error.name : "unknown" }));
+  }
   log.info("credit reconciliation finished", {
     runId: report.runId,
     walletsChecked: report.walletsChecked,
     mismatches: report.mismatches.length,
     apiMismatches: report.apiMismatches.length,
+    workbookMismatches: open.length,
   });
   return report;
 }
@@ -52,7 +68,7 @@ export async function startCreditReconciliationWorker(config: Env) {
     QUEUE_NAME,
     async () => {
       await withSpan("credit-reconciliation.tick", async () => {
-        await runCreditReconciliation(db);
+        await runCreditReconciliation(db, "schedule", config);
       });
     },
     { connection, concurrency: 1 }

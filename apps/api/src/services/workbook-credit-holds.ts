@@ -33,6 +33,8 @@ export interface WorkbookCreditHolds {
   release(holdId: string): Promise<{ released: number }>;
   /** Releases holds past their expiry, except those of runs still in progress. */
   releaseExpired(): Promise<Array<{ holdId: string; runId: string; released: number }>>;
+  /** Holds not yet settled, for the nightly reconciliation (WB2-111). A system that can't list them leaves this out. */
+  openHolds?(): Array<{ holdId: string; workspaceId: string; runId: string; remaining: number }>;
 }
 
 export interface ReserveInput {
@@ -99,7 +101,11 @@ export function createStubWorkbookCreditHolds(db: Db, options: { nodeEnv: string
     return hold;
   };
 
-  return {
+  const stub: WorkbookCreditHolds = {
+    openHolds() {
+      return [...holds.values()].filter((h) => !h.settled).map((h) => ({ holdId: h.holdId, workspaceId: h.workspaceId, runId: h.runId, remaining: h.remaining }));
+    },
+
     async reserve(input) {
       if (!Number.isInteger(input.amount) || input.amount < 0) throw new Error("A reservation is a whole number of credits");
       return db.transaction(async (rawTx) => {
@@ -180,9 +186,21 @@ export function createStubWorkbookCreditHolds(db: Db, options: { nodeEnv: string
       return out;
     },
   };
+  return stub;
 }
 
 const shared = new WeakMap<Db, WorkbookCreditHolds>();
+/** The stand-ins `workbookCreditHolds` has made in this process. */
+const inUse = new Set<WorkbookCreditHolds>();
+
+/**
+ * The open holds this process knows of, or null where there is nothing that could list them: in production, until the
+ * shared system supports workbooks. The stand-in's holds exist only in the process that made them.
+ */
+export function openWorkbookHolds(nodeEnv: string) {
+  if (nodeEnv === "production") return null;
+  return [...inUse].flatMap((holds) => holds.openHolds?.() ?? []);
+}
 
 /**
  * The reservations runs use, or null where there are none yet: in production, until the shared reservation system
@@ -191,6 +209,9 @@ const shared = new WeakMap<Db, WorkbookCreditHolds>();
 export function workbookCreditHolds(db: Db, nodeEnv: string): WorkbookCreditHolds | null {
   if (nodeEnv === "production") return null;
   let holds = shared.get(db);
-  if (!holds) shared.set(db, (holds = createStubWorkbookCreditHolds(db, { nodeEnv })));
+  if (!holds) {
+    shared.set(db, (holds = createStubWorkbookCreditHolds(db, { nodeEnv })));
+    inUse.add(holds);
+  }
   return holds;
 }

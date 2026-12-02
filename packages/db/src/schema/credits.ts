@@ -58,6 +58,8 @@ export const creditReconciliationRuns = pgTable("credit_reconciliation_runs", {
   mismatchCount: integer("mismatch_count").notNull().default(0),
   mismatches: jsonb("mismatches").notNull().default([]),
   triggeredBy: text("triggered_by").notNull().default("schedule"),
+  /** The workbook part's totals and what changed since the run before (WB2-111). */
+  summary: jsonb("summary").$type<Record<string, unknown>>(),
 });
 
 /**
