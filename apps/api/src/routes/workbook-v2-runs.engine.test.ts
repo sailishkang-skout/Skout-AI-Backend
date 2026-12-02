@@ -574,7 +574,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
         u.workspaceId,
         runId
       );
-      expect(await runOf(u, b, runId)).toMatchObject({ status: "cancelled", creditsUsed: 20, counts: { found: 2, queued: 0, cancelled: 4 } });
+      expect(await runOf(u, b, runId)).toMatchObject({ status: "cancelled", creditsUsed: 20, counts: { found: 2, queued: 0, running: 0, cancelled: 4 } });
       expect(released).toEqual([40]);
       expect((await cellsOf(b)).map((c) => c?.state)).toEqual(["found", "found", undefined, undefined, undefined, undefined]);
       expect(await processRunChunk(engine(), u.workspaceId, runId)).toEqual({ state: "stopped" });

@@ -152,7 +152,8 @@ async function runDtos(db: Db, where: ReturnType<typeof and>, limit: number): Pr
     rows: r.rowsTotal,
     counts: {
       queued: r.counts.queued ?? 0,
-      running: running.get(r.id) ?? 0,
+      // A run that has ended is working on nothing: an answer that arrived too late stays on its row, and is among the cancelled.
+      running: ["queued", "running", "paused"].includes(r.status) ? (running.get(r.id) ?? 0) : 0,
       found: r.counts.found ?? 0,
       notFound: r.counts.not_found ?? 0,
       skipped: r.counts.skipped ?? 0,

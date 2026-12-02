@@ -19,3 +19,4 @@
 | [0017](./0017-event-driven-idempotent-replayable-workflows.md) | Event-driven workflows with idempotency and replay |
 | [0018](./0018-ai-recommends-humans-approve.md) | AI recommendations require permissioned human approval |
 | [0019](./0019-enrichment-security-boundary-and-integration.md) | Enrichment integration, tenancy, and security boundary (ENR-01; addenda for ENR-02, ENR-03, ENR-04) |
+| [0022](./0022-workbook-exports-architecture-gate.md) | The `workbook_exports` table (**review requested, not given**) |
