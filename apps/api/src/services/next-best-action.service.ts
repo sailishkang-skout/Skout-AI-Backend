@@ -142,7 +142,7 @@ async function gatherContext(
   // `sourceProspectId`, or a deal's company `sourceProspectCompanyId` for a signal-only read).
   let sourceProspectId: string | null = null;
   if (contactId) {
-    const [contact] = await db.select({ sourceProspectId: contacts.sourceProspectId }).from(contacts).where(eq(contacts.id, contactId)).limit(1);
+    const [contact] = await db.select({ sourceProspectId: contacts.sourceProspectId }).from(contacts).where(scopedById(contacts, workspaceId, contactId)).limit(1);
     sourceProspectId = contact?.sourceProspectId ?? null;
   }
   if (sourceProspectId) {
