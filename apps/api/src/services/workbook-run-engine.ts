@@ -804,15 +804,16 @@ async function askForRow(chunk: Chunk, row: RunRow, prompt: string): Promise<voi
   if (done.skipped !== null) return deliver(chunk, row, { kind: "skip", code: done.skipped });
   const answer = done.result;
   if (!answer.ok) {
-    if (answer.unavailable) throw new Standstill("The AI service refused Skout's access. Resume once it is fixed.");
-    if (answer.retry && row.attempts + 1 < RATE_LIMIT_TRIES) return putOff(chunk, row, RATE_LIMIT_BACKOFF_MS * (row.attempts + 1));
+    if (answer.unavailable) throw new Standstill("The AI service can't take Skout's requests (its access, credit or model setting). Resume once it is fixed.");
+    if (answer.retry && row.attempts + 1 < RATE_LIMIT_TRIES) return putOff(chunk, row, Math.max(RATE_LIMIT_BACKOFF_MS * (row.attempts + 1), answer.retryAfterMs ?? 0));
     return deliver(chunk, row, { kind: "output", output: { outcome: "error", code: answer.code } });
   }
   const output: Output = {
     outcome: "found",
     value: answer.value,
-    verification: answer.researched ? "web_research" : "model_only",
-    ...(answer.researched ? { details: { sources: answer.sources } } : {}),
+    // Only an answer with pages behind it is called researched; a search that returned none is shown as the model's own.
+    verification: answer.sources.length ? "web_research" : "model_only",
+    ...(answer.researched ? { details: { sources: answer.sources, citations: answer.citations } } : {}),
     provenance: { model: answer.model, researched: answer.researched, retrievedAt: new Date().toISOString(), prompt },
   };
   await keep(chunk, row, { output });

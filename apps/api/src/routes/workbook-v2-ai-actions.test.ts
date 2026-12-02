@@ -441,13 +441,107 @@ describe.skipIf(!hasDatabase)("Workbooks V2 AI, formulas and actions", () => {
       expect((await preview(u, b, column)).aiActions).toMatchObject({ expected: 2, premium: { expected: 2, available: 5 } });
       ai.answer = (c) => (c.prompt.includes("Broken") ? "RAW:{}" : "They sell anvils");
       expect(await run(u, b, column)).toMatchObject({ aiActionsUsed: 2 });
-      expect(ai.calls[0]!.body.plugins).toEqual([{ id: "web", max_results: 5 }]);
+      expect(ai.calls[0]!.body.plugins).toEqual([{ id: "web", max_results: 5, search_prompt: expect.stringContaining("only the JSON object") }]);
       const [cell] = (await call(u, "GET", `/${b.id}/rows`)).json().data.map((r: any) => r.cells[column]);
       expect(cell).toMatchObject({ value: "They sell anvils", verification: "web_research", details: { sources: ["https://acme.com/about"] } });
       expect(cell).not.toHaveProperty("internalProvenance");
       expect([await used(u), await used(u, "premium_ai_actions")]).toEqual([1, 1]);
       const usage = await app.inject({ method: "GET", url: "/api/v1/cops/usage", headers: u.headers });
       expect(usage.json().data.metrics).toEqual(expect.arrayContaining([expect.objectContaining({ key: "premium_ai_actions", used: 1, limit: 5 })]));
+    });
+
+    it("calls an answer whose search found nothing the model's own, still counting the search that was made", async () => {
+      const u = await user();
+      await limit(u, "limits.premium_ai_actions_monthly", 5);
+      const b = await book(u, ["Name"], [["Acme"]]);
+      const column = await aiColumn(b, { type: "text" }, { webResearch: true });
+      const kept = ai.sources;
+      ai.sources = [];
+      try {
+        await run(u, b, column);
+      } finally {
+        ai.sources = kept;
+      }
+      expect((await cellsOf(b, "AI"))[0]).toMatchObject({ state: "found", verification: "model_only", details: { sources: [], citations: [] } });
+      expect([await used(u), await used(u, "premium_ai_actions")]).toEqual([1, 1]);
+    });
+
+    it("gives each row its own sources, which no other workspace can read", async () => {
+      const u = await user();
+      const other = await user();
+      await limit(u, "limits.premium_ai_actions_monthly", 5);
+      const b = await book(u, ["Name"], [["Acme"], ["Globex"]]);
+      const column = await aiColumn(b, { type: "text" }, { webResearch: true });
+      const real = world;
+      vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
+        const response = await real(input, init);
+        if (!String(input).includes("openrouter.ai")) return response;
+        const company = /<value>(\w+)<\/value>/.exec(JSON.parse(init.body as string).messages[1].content)![1]!.toLowerCase();
+        const body = (await response.json()) as any;
+        body.choices[0].message.annotations = [{ type: "url_citation", url_citation: { url: `https://${company}.example/about`, title: company } }];
+        return new Response(JSON.stringify(body), { status: 200 });
+      });
+      await run(u, b, column);
+      expect((await cellsOf(b, "AI")).map((c: any) => c.details.citations)).toEqual([[{ url: "https://acme.example/about", title: "acme" }], [{ url: "https://globex.example/about", title: "globex" }]]);
+      const peek = await call(other, "GET", `/${b.id}/rows`);
+      expect(peek.statusCode).toBe(404);
+      expect(peek.body).not.toContain("acme.example");
+      expect((await call(other, "POST", `/${b.id}/ai-test`, { columnId: column })).statusCode).toBe(404);
+    });
+
+    it("fails only the flagged row, pauses on a model that doesn't exist, and gives unused actions back", async () => {
+      const u = await user();
+      const b = await book(u, ["Name"], [["Flagged"], ["Fine"]]);
+      const column = await aiColumn(b);
+      const real = world;
+      let missing = false;
+      vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
+        if (String(input).includes("openrouter.ai")) {
+          if (missing) return new Response(JSON.stringify({ error: { code: 404, message: "No endpoints found" } }), { status: 404 });
+          if (String(init.body).includes("Flagged")) return new Response(JSON.stringify({ error: { code: 403, message: "flagged", metadata: { reasons: ["x"], flagged_input: "Flagged" } } }), { status: 403 });
+        }
+        return real(input, init);
+      });
+      expect(await run(u, b, column)).toMatchObject({ status: "completed", aiActionsUsed: 1, counts: { found: 1, error: 1 } });
+      expect(await used(u)).toBe(1);
+      missing = true;
+      const next = await aiColumn(b, { type: "text" }, {}, "Other");
+      const runId = await start(u, b, next);
+      expect(await work(u, runId)).toMatchObject({ state: "paused" });
+      expect((await runOf(u, b, runId)).pauseReason).toContain("model setting");
+      await call(u, "POST", `/${b.id}/runs/${runId}/cancel`, {});
+      expect(await used(u)).toBe(1);
+    });
+
+    it("waits at least as long as the provider asks before asking again", async () => {
+      const u = await user();
+      const b = await book(u, ["Name"], [["Ada"]]);
+      const column = await aiColumn(b);
+      const real = world;
+      vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => (String(input).includes("openrouter.ai") ? new Response("{}", { status: 429, headers: { "retry-after": "300" } }) : real(input, init)));
+      const runId = await start(u, b, column);
+      const before = Date.now();
+      expect(await work(u, runId)).toMatchObject({ state: "delayed" });
+      const [row] = await db.select().from(workbookRunRows).where(eq(workbookRunRows.runId, runId));
+      expect(row!.notBefore!.getTime() - before).toBeGreaterThanOrEqual(299_000);
+      await call(u, "POST", `/${b.id}/runs/${runId}/cancel`, {});
+      expect(await used(u)).toBe(0);
+    });
+
+    it("on a production server without a key, starts nothing and calls nobody", async () => {
+      const u = await user();
+      const b = await book(u, ["Name"], [["Ada"]]);
+      const column = await aiColumn(b);
+      const bare = await buildApp({ ...config, OPENROUTER_API_KEY: undefined });
+      try {
+        const res = await bare.inject({ method: "POST", url: `/api/v1/workbooks-v2/${b.id}/ai-test`, headers: u.headers, payload: { columnId: column } });
+        expect(res.statusCode).toBe(503);
+        expect(res.json().code).toBe("AI_UNAVAILABLE");
+      } finally {
+        await bare.close();
+      }
+      expect(ai.calls).toEqual([]);
+      expect(await used(u)).toBe(0);
     });
 
     it("offers the five templates, filled with the workbook's columns and usable as they are", async () => {
