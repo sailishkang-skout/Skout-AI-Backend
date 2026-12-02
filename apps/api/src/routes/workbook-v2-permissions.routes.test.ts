@@ -38,6 +38,7 @@ const ROUTES: Record<string, Access> = {
   "GET /workbooks-v2/:id/exports": "edit",
   "GET /workbooks-v2/:id/exports/:exportId": "edit",
   "GET /workbooks-v2/:id/exports/:exportId/download": "edit",
+  "POST /workbooks-v2/:id/exports/:exportId/cancel": "edit",
   "GET /workbooks-v2/:id/views": "view",
   "POST /workbooks-v2/:id/views": "edit",
   "PATCH /workbooks-v2/:id/views/:viewId": "edit",
@@ -583,6 +584,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
         ["GET /workbooks-v2/:id/exports", "GET", `/${b.id}/exports`],
         ["GET /workbooks-v2/:id/exports/:exportId", "GET", `/${b.id}/exports/${imports.export}`],
         ["GET /workbooks-v2/:id/exports/:exportId/download", "GET", `/${b.id}/exports/${imports.export}/download`],
+        ["POST /workbooks-v2/:id/exports/:exportId/cancel", "POST", `/${b.id}/exports/${imports.export}/cancel`],
         ["GET /workbooks-v2/:id/views", "GET", `/${b.id}/views`],
         ["POST /workbooks-v2/:id/views", "POST", `/${b.id}/views`, { name: `v-${memberId.slice(0, 8)}-${Math.random()}` }],
         ["PATCH /workbooks-v2/:id/views/:viewId", "PATCH", `/${b.id}/views/${b.view}`, { name: `w-${Math.random()}` }],
@@ -628,7 +630,10 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     const expected = (outcome: Record<Access, number | "ok">) =>
       Object.fromEntries(Object.entries(ROUTES).map(([route, access]) => [route, access === "run" && outcome.run === 501 ? LET_THROUGH[route]! : outcome[access]]));
     /** No CRM, Apollo or Google is connected here: being told so (409) means the caller was let through. */
-    const NEEDS_CONNECTION = new Set(["GET /workbooks-v2/:id/crm-sources/:provider/:object", "POST /workbooks-v2/:id/crm-imports", "POST /workbooks-v2/:id/apollo-imports", "POST /workbooks-v2/:id/sheets/inspect", "POST /workbooks-v2/:id/sheets-imports", "POST /workbooks-v2/:id/sheet-sources/:sourceId/pull"]);
+    const NEEDS_CONNECTION = new Set([
+      // The export here is already finished, so a permitted cancel is told that (409) too.
+      "POST /workbooks-v2/:id/exports/:exportId/cancel",
+      "GET /workbooks-v2/:id/crm-sources/:provider/:object", "POST /workbooks-v2/:id/crm-imports", "POST /workbooks-v2/:id/apollo-imports", "POST /workbooks-v2/:id/sheets/inspect", "POST /workbooks-v2/:id/sheets-imports", "POST /workbooks-v2/:id/sheet-sources/:sourceId/pull"]);
     const simplify = (results: Record<string, number>) =>
       Object.fromEntries(Object.entries(results).map(([route, status]) => [route, status < 300 || (status === 409 && NEEDS_CONNECTION.has(route)) ? "ok" : status]));
 

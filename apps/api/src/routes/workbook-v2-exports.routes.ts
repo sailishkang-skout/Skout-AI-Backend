@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { EXPORT_PERMISSION, MAX_EXPORT_ROW_IDS, createExport, getExport, listExports, openExport, type ExportRequest } from "../services/workbook-exports.service.js";
+import { EXPORT_PERMISSION, MAX_EXPORT_ROW_IDS, cancelExport, createExport, getExport, listExports, openExport, type ExportRequest } from "../services/workbook-exports.service.js";
 import { importStorage } from "../services/workbook-import-storage.js";
 import { workbookExportQueue } from "../workers/workbook-export.queue.js";
 import { rowFilter, rowSort } from "./workbook-v2-rows.routes.js";
@@ -64,6 +64,15 @@ export async function workbookV2ExportRoutes(app: FastifyInstance) {
       const { db, actor } = await authorize(request, EXPORT_PERMISSION);
       const { id, exportId } = exportParams.parse(request.params);
       return { status: 200, body: { data: await getExport(db, actor, id, exportId) } };
+    })
+  );
+
+  app.post(
+    "/workbooks-v2/:id/exports/:exportId/cancel",
+    handle(async (request) => {
+      const { db, actor } = await authorize(request, EXPORT_PERMISSION);
+      const { id, exportId } = exportParams.parse(request.params);
+      return { status: 200, body: { data: await cancelExport(db, actor, id, exportId) } };
     })
   );
 
