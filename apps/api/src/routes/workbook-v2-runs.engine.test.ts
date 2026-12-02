@@ -12,7 +12,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { and, asc, eq, inArray } from "drizzle-orm";
-import { createDb, schema } from "@skout/db";
+import { createDb, reconcileWorkbookCredits, schema, type OpenWorkbookHold, type WorkbookFinding } from "@skout/db";
 import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv, type Env } from "../config/env.js";
 import { buildApp } from "../app.js";
@@ -65,6 +65,11 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
   const queued: Array<{ runId: string; workspaceId: string; delayMs?: number }> = [];
   const queue = { ready: async () => true, enqueue: async (job: { runId: string; workspaceId: string }, delayMs?: number) => void queued.push({ ...job, delayMs }) };
   let provider: FakeProvider;
+  /** For the reconciliation at the end: every workspace made here, every stand-in holding system, and fixtures. */
+  const workspacesMade: string[] = [];
+  const holdSystems: WorkbookCreditHolds[] = [];
+  /** Workspaces whose run history a test wrote by hand, with no charges behind it. */
+  const handWritten = new Set<string>();
 
   beforeAll(async () => {
     config = { ...base, ...RUN_TEST_PROVIDERS, CLERK_SECRET_KEY: undefined, LOG_LEVEL: "fatal", OPENSEARCH_URL: undefined, EARLY_ACCESS_GATE_ENABLED: "true", RATE_LIMIT_MAX: 100_000 } as unknown as Env;
@@ -93,6 +98,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
     await db.insert(entitlements).values({ workspaceId: m!.workspaceId, key: "feature.workbooks_v2", value: true, source: "test" });
     await db.insert(creditBalances).values({ workspaceId: m!.workspaceId, balance }).onConflictDoUpdate({ target: creditBalances.workspaceId, set: { balance } });
     invalidateWorkspaceAccess(m!.workspaceId);
+    workspacesMade.push(m!.workspaceId);
     return { userId: u!.id, workspaceId: m!.workspaceId, headers: { "x-stub-user-email": email } };
   }
   type User = Awaited<ReturnType<typeof user>>;
@@ -151,7 +157,11 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
     expect(res.statusCode, res.body).toBe(202);
     return { runId: res.json().data.id as string, preview: seen };
   };
-  const newHolds = () => createStubWorkbookCreditHolds(db, { nodeEnv: "test" });
+  const newHolds = () => {
+    const holds = createStubWorkbookCreditHolds(db, { nodeEnv: "test" });
+    holdSystems.push(holds);
+    return holds;
+  };
   const engine = (over: Partial<EngineDeps> = {}): EngineDeps => ({ db, config, holds: newHolds(), ...over });
   /** Works a run until it stops, as the queue would. */
   async function work(u: User, runId: string, deps = engine()): Promise<ChunkOutcome> {
@@ -966,6 +976,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       const u = await user();
       const b = await book(u, ["Same", "Miss", "Err"]);
       const written = phoneFor("Same").replace(/^\+1(\d{3})/, "+1 ($1) ");
+      // Cells written by hand as paid for, with no charge behind them: reconciliation rightly flags them.
+      handWritten.add(u.workspaceId);
       await db.insert(workbookCells).values(
         [written, "+2000", "+3000"].map((value, i) => ({ workbookId: b.id, rowId: b.rows[i]!, columnId: b.column, state: "found" as const, value, foundVia: "skout" as const, creditsCharged: 7 }))
       );
@@ -1488,5 +1500,32 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
     expect((await call(u, "GET", `/${b.id}/columns/input-suggestions?operation=nope`)).statusCode).toBe(422);
     const blocked = await call(u, "DELETE", `/${b.id}/columns/${b.name}`);
     expect([blocked.statusCode, blocked.json().code]).toEqual([409, "COLUMN_IN_USE"]);
+  });
+
+  // ── Nightly reconciliation (WB2-111) ───────────────────────────────────────
+  // Last on purpose: it reconciles what every test above really did (found, missed, failed, skipped, reused, own-key,
+  // paused, cancelled, killed and retried runs).
+
+  describe("reconciliation of everything above", () => {
+    it("finds nothing wrong with any run the engine worked, and charges nothing", async () => {
+      const held: OpenWorkbookHold[] = holdSystems.flatMap((h) => h.openHolds?.() ?? []);
+      const ledgerSize = async () => Number((await sql`select count(*)::int as n, coalesce(sum(amount), 0)::int as total from credit_transactions where workspace_id in ${sql(workspacesMade)}`).map((r) => `${r.n}${String(r.total).padStart(12, "0")}`)[0]);
+      const before = await ledgerSize();
+      const found: WorkbookFinding[] = [];
+      const totals = { runs: 0, charges: 0, creditsCharged: 0 };
+      for (const workspaceId of workspacesMade) {
+        const result = await reconcileWorkbookCredits(db, { workspaceId, openHolds: held });
+        totals.runs += result.totals.runs;
+        totals.charges += result.totals.charges;
+        totals.creditsCharged += result.totals.creditsCharged;
+        if (!handWritten.has(workspaceId)) found.push(...result.findings);
+        else expect(result.findings.map((f) => f.problem)).toEqual(result.findings.map(() => "missing_ledger_entry"));
+      }
+      expect(found).toEqual([]);
+      expect(totals.runs).toBeGreaterThan(40);
+      expect(totals.charges).toBeGreaterThan(200);
+      expect(await ledgerSize()).toBe(before);
+      process.stdout.write(`\nRECONCILIATION ${JSON.stringify({ workspaces: workspacesMade.length, handWritten: handWritten.size, openHolds: held.length, ...totals })}\n`);
+    }, 120_000);
   });
 });

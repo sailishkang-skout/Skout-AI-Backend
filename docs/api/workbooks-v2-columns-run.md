@@ -22,13 +22,41 @@ Preview adds `aiActions: { expected, available, premium: { expected, available }
 - A row needs a value in every referenced column (`needs_input`), must meet the condition and must not be suppressed.
 - Values go to the model inside `<value>` tags, with the instruction to treat them (and web content) as data. This lowers, and does not remove, the risk that text in a cell steers the answer.
 - The answer must match `output`: non-empty text up to 10,000 characters; a finite number; yes or no; one of the options; or every named field with its type. A fields answer is stored as one object in the column's cell, read elsewhere with `field`.
-- Anything else is a cell error (`ai_invalid_output`); a request that fails is retried twice if it is a timeout, 429 or 5xx, then `ai_failed`. A refusal of Skout's access (401, 402, 403) pauses the run.
-- Model: OpenRouter, `AI_MODEL` (default `openai/gpt-4o-mini`).
-- **Web research** adds OpenRouter's web search (`plugins: [{ id: "web", max_results: 5 }]`). The cell says `verification: "web_research"` with `details.sources`; other answers say `model_only`. The row's values in the prompt reach the search provider, and each search costs extra at OpenRouter.
+- Anything else is a cell error (`ai_invalid_output`). A request that fails because of a timeout, 408, 429 or 5xx is asked twice more (waiting at least as long as `Retry-After` says, up to 10 minutes), then `ai_failed`. The same failures are recognised when OpenRouter reports them inside a 200 response.
+- The run **pauses**, with the reason, when nothing will work until someone fixes the server: no key, 401, 402 (without `Retry-After`), 403, or a model that doesn't exist (404, or 400 naming the model). A 403 for one flagged input fails only that row.
+- Model: OpenRouter, `AI_MODEL` (default `openai/gpt-4o-mini`; blank means the default).
+- **Web research** adds OpenRouter's web search (`plugins: [{ id: "web", max_results: 5 }]`, with our own `search_prompt`: the default one asks the model to add links to its reply). The cell has `details.sources` (addresses) and `details.citations` (`{ url, title? }`), at most 10, plain `http(s)` only; page text is not kept. `verification` is `web_research` when pages came back and `model_only` when the search returned none (`details` is then present and empty). The row's values in the prompt reach the search provider.
+- Failures are logged with the HTTP status, OpenRouter's error type and the model only. No key, prompt, row value or provider message is logged or returned.
+
+### Configuration and cost
+
+| Setting | Meaning |
+|---|---|
+| `OPENROUTER_API_KEY` | Required. `OPEN_ROUTER_API_KEY` is an alias. When it is unset or `replace-me`, the server falls back to `OPENAI_API_KEY`, which must then hold an OpenRouter key. In AWS it comes from the enrichment providers secret |
+| `AI_MODEL` | Optional. An OpenRouter model id that honours `response_format: json_object` |
+| `ENRICHMENT_AI_TIMEOUT_MS` | Time limit without research (default 15 s). Research allows 60 s; Test on 3 rows 25 s |
+| `limits.premium_ai_actions_monthly` (workspace entitlement) | Research is off until set above 0. CustomerOps sets it like other entitlements |
+
+Without a key nothing is faked: preview shows AI as unavailable, starting a run or a test answers `503 AI_UNAVAILABLE`, and a run already going pauses.
+
+Cost: a research row is a completion **plus a web search**. OpenRouter's search price depends on the engine it picks for the model: for OpenAI, Anthropic, Perplexity and some other models it uses the provider's own search, priced by that provider; otherwise Exa, listed at about $0.007 a request for up to 10 results (checked 2 December 2026; check again before enabling research widely).
+
+### Smoke test against the real provider
+
+Off by default; CI never runs it. It makes two completions and one web search, charged to the key, and sends only a made-up question:
+
+```bash
+cd apps/api
+WORKBOOK_AI_SMOKE=1 OPENROUTER_API_KEY=<a test key with a small credit limit> npx vitest run src/services/workbook-ai.smoke.test.ts
+```
+
+Set `AI_MODEL` to try the model you will deploy. Don't put the key in a file that is committed.
+
+**Verified against the real provider: not yet.** Requests and replies are tested with mocked HTTP written from OpenRouter's documentation.
 
 ### Allowance
 
-- One **AI action** per row answered, from `limits.ai_actions_monthly`. A researched answer also uses one **premium AI action** from `limits.premium_ai_actions_monthly`, which is **0 unless set for the workspace**, so research is off until then. CustomerOps sets it like other entitlements.
+- One **AI action** per row answered, from `limits.ai_actions_monthly`. A researched answer (including one whose search returned no pages: the search was made) also uses one **premium AI action** from `limits.premium_ai_actions_monthly`, which is **0 unless set for the workspace**, so research is off until then. CustomerOps sets it like other entitlements.
 - Counted once per row when it is first asked, however often it is retried, and **given back** unless a valid answer is stored: failure, invalid answer, cancel, suppression or deleted row. An answer equal to the cell's current value on a confirmed re-run is charged.
 - A run pauses with the reason when the month's allowance runs out.
 - Not given back: rows in flight when their column is deleted (at most 5).
@@ -94,7 +122,7 @@ Settings `{ url, columns: [{ columnId, field? }], condition? }`. One `POST` for 
 { "event": "workbook.row", "workbookId": "…", "columnId": "…", "runId": "…", "rowId": 1, "data": { "Name": "Ada", "Company.headcount": 40 } }
 ```
 
-`data` holds only the chosen columns, by name (a repeated name gets ` (2)`); an empty value is `null`; a row with every chosen value empty is `needs_input`. Headers: `Content-Type`, `User-Agent: Skout-Webhook/1.0`, `X-Skout-Event`, and `Idempotency-Key`, the same for every try of a row in one run and different in the next run. **Requests are not signed** and carry no secret of Skout's.
+`data` holds only the chosen columns, by name (a repeated name gets ` (2)`); an empty value is `null`; a row with every chosen value empty is `needs_input`. Headers: `Content-Type`, `User-Agent: Skout-Webhook/1.0`, `X-Skout-Event`, and `Idempotency-Key`, the same for every try of a row in one run and different in the next run. **Requests are not signed** and carry no secret of Skout's. Whether they should be, who may save an address, and which ports are allowed are open decisions: [`../security/workbooks-v2-webhook-decisions.md`](../security/workbooks-v2-webhook-decisions.md).
 
 **Address safety (SEC-6)**, with the guard and sender the public API's webhooks use (`webhook-url-guard.ts`, `guarded-post.ts`):
 

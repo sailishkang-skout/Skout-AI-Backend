@@ -1,0 +1,86 @@
+[
+  {
+    "scenario": "empty workbook, dedupe by email",
+    "fileMB": 20,
+    "counts": {
+      "total": 100000,
+      "processed": 100000,
+      "imported": 98000,
+      "duplicates": 2000,
+      "skipped": 0,
+      "failed": 0
+    },
+    "uploadAndPreviewMs": 724,
+    "confirmMs": 62,
+    "totalMs": 42315,
+    "rowsPerSecond": 2404,
+    "workbookRows": 98046,
+    "handRows": 46,
+    "handWriteMs": {
+      "p50": 288,
+      "max": 1478
+    },
+    "windowReadMs": {
+      "p50": 36,
+      "max": 114
+    },
+    "progressSeen": 46,
+    "peakRssGrowthMB": 48
+  },
+  {
+    "scenario": "close to 50 MB, no deduplication",
+    "fileMB": 47.7,
+    "counts": {
+      "total": 100000,
+      "processed": 100000,
+      "imported": 100000,
+      "duplicates": 0,
+      "skipped": 0,
+      "failed": 0
+    },
+    "uploadAndPreviewMs": 1308,
+    "confirmMs": 47,
+    "totalMs": 21317,
+    "rowsPerSecond": 4998,
+    "workbookRows": 100028,
+    "handRows": 28,
+    "handWriteMs": {
+      "p50": 150,
+      "max": 242
+    },
+    "windowReadMs": {
+      "p50": 36,
+      "max": 85
+    },
+    "progressSeen": 28,
+    "peakRssGrowthMB": 237
+  },
+  {
+    "scenario": "100,000 existing rows, dedupe by LinkedIn URL",
+    "fileMB": 20.3,
+    "counts": {
+      "total": 100000,
+      "processed": 100000,
+      "imported": 50000,
+      "duplicates": 50000,
+      "skipped": 0,
+      "failed": 0
+    },
+    "uploadAndPreviewMs": 839,
+    "confirmMs": 32,
+    "totalMs": 12395,
+    "rowsPerSecond": 8653,
+    "workbookRows": 150045,
+    "handRows": 17,
+    "handWriteMs": {
+      "p50": 87,
+      "max": 314
+    },
+    "windowReadMs": {
+      "p50": 40,
+      "max": 78
+    },
+    "progressSeen": 17,
+    "peakRssGrowthMB": 219
+  }
+]

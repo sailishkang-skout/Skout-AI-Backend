@@ -19,6 +19,7 @@ import { resolveCompanyCountry } from "./company-country.js";
 import { cleanCompanyName, normalizedCompanyName, prospectIdForCanonicalKey, publicIdFromProfileUrl } from "./capture-identity.js";
 import { deleteCaptureEvidence } from "./capture-evidence.js";
 import { auditErasure, erasureSubject, eraseFromImportFiles, eraseFromWorkbooks, eraseFromExportsAfter } from "../workbook-erasure.service.js";
+import { eraseFromApiRecords } from "../api-datum-cache.service.js";
 import type { ImportStorage } from "../workbook-import-storage.js";
 import { CaptureError, type CaptureActor } from "./capture-ingest.service.js";
 
@@ -1052,7 +1053,9 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
     // Before anything is deleted: what the person is known by is read from these records, and workbooks are locked
     // before the rows of anything else.
     const eraser = { workspaceId, userId: actor.userId };
-    const erased = await eraseFromWorkbooks(tx as unknown as Db, eraser, await erasureSubject(tx as unknown as Db, workspaceId, { prospectId }), changed);
+    const known = await erasureSubject(tx as unknown as Db, workspaceId, { prospectId });
+    const erased = await eraseFromWorkbooks(tx as unknown as Db, eraser, known, changed);
+    await eraseFromApiRecords(tx as unknown as Db, workspaceId, known);
     let evidenceRemoved = await deleteCaptureEvidence(tx, workspaceId, "prospect", [prospectId]);
     let contactRemoved = false;
     if (contact) {

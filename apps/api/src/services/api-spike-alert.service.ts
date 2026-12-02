@@ -3,6 +3,7 @@ import { schema, type Db } from "@skout/db";
 import { createLogger } from "@skout/observability";
 import { getCopsNotificationRecipients } from "./cops-notification-routing.js";
 import { internalWorkspaceId } from "./ops-access.service.js";
+import { alertFields } from "./public-api-metrics.service.js";
 import {
   detectApiSpikes,
   SPIKE_MULTIPLIER,
@@ -57,6 +58,15 @@ export async function runApiSpikeAlerts(
 ): Promise<{ spikes: number; notified: number }> {
   const spikes = await detectApiSpikes(db, cfg.spikeMinRequests, now);
   if (!spikes.length) return { spikes: 0, notified: 0 };
+  for (const s of spikes)
+    log.warn(
+      "public API key spike",
+      alertFields("spike", {
+        key_id: s.key_id,
+        last_24h: s.last_24h,
+        ratio: s.ratio,
+      }),
+    );
   const workspaceId =
     cfg.opsWorkspaceId ?? (await internalWorkspaceId(db, cfg));
   if (!workspaceId) {

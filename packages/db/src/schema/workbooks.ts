@@ -538,6 +538,8 @@ export const workbookRunRows = pgTable(
   (t) => [
     primaryKey({ name: "workbook_run_rows_pkey", columns: [t.runId, t.rowId] }),
     index("workbook_run_rows_next_idx").on(t.runId, t.seq).where(sql`${t.status} <> 'done'`),
+    // The few rows being worked on, counted for every browser following a run (WB2-110).
+    index("workbook_run_rows_working_idx").on(t.runId).where(sql`${t.status} IN ('calling', 'answered')`),
   ]
 );
 

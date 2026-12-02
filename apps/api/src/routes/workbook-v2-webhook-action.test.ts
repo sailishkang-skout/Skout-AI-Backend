@@ -6,7 +6,7 @@
  *   - Reason: WB2-066 preview counts must match the contact gate.
  *   - Review date: 2026-12-01
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:https";
@@ -35,6 +35,21 @@ import { useWorkbookV2RunQueue } from "../workers/workbook-run.queue.js";
  * HTTPS server on this machine, with its own certificate; the address checks are the real ones, told only that this
  * one local address is allowed.
  */
+/** Every line the webhook sender logs, to show it names no address. */
+const senderLog = vi.hoisted(() => [] as string[]);
+vi.mock("@skout/observability", async (original) => {
+  const real = await original<typeof import("@skout/observability")>();
+  return {
+    ...real,
+    createLogger: (name: string) => {
+      const logger = real.createLogger(name);
+      if (name !== "workbook-webhook-action") return logger;
+      const keep = (message: string, fields?: unknown) => void senderLog.push(JSON.stringify([message, fields]));
+      return { ...logger, info: keep, warn: keep, error: keep, debug: keep };
+    },
+  };
+});
+
 const base = loadEnv();
 const hasDatabase = Boolean(base.DATABASE_URL);
 const {
@@ -86,7 +101,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 webhook action and large-run confirm
     url = `https://${HOST}:${(server.address() as AddressInfo).port}/in/${SECRET}?key=${SECRET}`;
     config = {
       ...base, CLERK_SECRET_KEY: undefined, LOG_LEVEL: "fatal", OPENSEARCH_URL: undefined, EARLY_ACCESS_GATE_ENABLED: "true", RATE_LIMIT_MAX: 100_000, REDIS_URL: "redis://127.0.0.1:1",
-      HUBSPOT_CLIENT_ID: "client-id", HUBSPOT_CLIENT_SECRET: "client-secret", CRM_CREDENTIALS_BACKEND: "inline", CRM_CREDENTIALS_LOCAL: false, INTEGRATION_ENCRYPTION_KEY: "test-integration-key-0123456789",
+      OPENROUTER_API_KEY: "test-openrouter-key", HUBSPOT_CLIENT_ID: "client-id", HUBSPOT_CLIENT_SECRET: "client-secret", CRM_CREDENTIALS_BACKEND: "inline", CRM_CREDENTIALS_LOCAL: false, INTEGRATION_ENCRYPTION_KEY: "test-integration-key-0123456789",
     } as unknown as Env;
     useWorkbookV2RunQueue({ ready: async () => true, enqueue: async () => {} });
     app = await buildApp(config);
@@ -201,6 +216,48 @@ describe.skipIf(!hasDatabase)("Workbooks V2 webhook action and large-run confirm
     });
   };
   const charges = (u: User) => db.select().from(creditTransactions).where(and(eq(creditTransactions.workspaceId, u.workspaceId), eq(creditTransactions.kind, "consume")));
+
+  // ── Large runs, only when asked ─────────────────────────────────────────
+
+  /**
+   * ACTION_BENCHMARK=1 [ACTION_BENCHMARK_ROWS=100000] npx vitest run src/routes/workbook-v2-webhook-action.test.ts -t "large webhook run"
+   * Half the rows are linked to prospects. The receiver is the local one; OpenSearch is not part of this.
+   */
+  describe.skipIf(process.env.ACTION_BENCHMARK !== "1")("large webhook run", () => {
+    const size = Number(process.env.ACTION_BENCHMARK_ROWS ?? 100_000);
+    it(`previews and sends ${size.toLocaleString("en-US")} rows, once each`, async () => {
+      const u = await user();
+      await db.insert(entitlements).values({ workspaceId: u.workspaceId, key: "workbooks.row_limit", value: Math.max(200_000, size), source: "test" });
+      invalidateWorkspaceAccess(u.workspaceId);
+      const b = await book(u, ["Name", "Email"], people(size));
+      await sql`insert into prospect_activations (workspace_id, prospect_id, company_id, snapshot)
+        select ${u.workspaceId}, 'bench-' || id, 'c', jsonb_build_object('email', 'linked' || id || '@acme.com') from workbook_rows where workbook_id = ${b.id} and id % 2 = 0`;
+      await sql`update workbook_rows set prospect_id = 'bench-' || id where workbook_id = ${b.id} and id % 2 = 0`;
+      await sql`analyze`;
+      const column = await hook(b);
+      let t = Date.now();
+      const seen = await preview(u, b, column);
+      const previewMs = Date.now() - t;
+      expect(seen.confirmation).toMatchObject({ required: true, rows: size, exact: true });
+      t = Date.now();
+      const started = await startWith(u, b, column, seen);
+      expect(started.statusCode, started.body).toBe(202);
+      const startMs = Date.now() - t;
+      const runId = started.json().data.id as string;
+      t = Date.now();
+      let state = "more";
+      for (let i = 0; i < size && (state === "more" || state === "delayed"); i += 1) {
+        state = (await processRunChunk(engine(), u.workspaceId, runId)).state;
+        if (state === "delayed") await due(runId);
+      }
+      const runMs = Date.now() - t;
+      const [done] = await db.select().from(workbookRuns).where(eq(workbookRuns.id, runId));
+      const distinct = new Set(received.map((r) => r.body.rowId)).size;
+      process.stdout.write(`ACTION_BENCH ${JSON.stringify({ rows: size, previewMs, startMs, runMs, rowsPerSecond: Math.round(size / (runMs / 1000)), status: done!.status, counts: done!.counts, requests: received.length, distinctRows: distinct })}\n`);
+      expect(done!.status).toBe("completed");
+      expect(received.length).toBe(distinct);
+    }, 45 * 60_000);
+  });
 
   // ── Settings (WB2-065) ─────────────────────────────────────────────────────
 
@@ -472,6 +529,27 @@ describe.skipIf(!hasDatabase)("Workbooks V2 webhook action and large-run confirm
       expect(written).toBeLessThan(50 * 1024 * 1024);
     });
 
+    it("names no address, path or secret in what it logs or answers when sending fails", async () => {
+      senderLog.length = 0;
+      const u = await user();
+      const b = await book(u, ["Name", "Email"], people(2));
+      const down = await hook(b, ["Name"], `https://${HOST}:1/in/${SECRET}`);
+      await finish(u, await start(u, b, down));
+      const column = await b.add("Refused", { type: "action", operation: "send_to_webhook", config: { url, columns: [ref(b, "Name")] } });
+      const runId = await start(u, b, column);
+      resolves = ["10.0.0.5"];
+      await finish(u, runId);
+      resolves = ["127.0.0.1"];
+      Object.assign(webhookNetwork, { timeoutMs: 200 });
+      respond = () => undefined;
+      const slow = await b.add("Slow", { type: "action", operation: "send_to_webhook", config: { url, columns: [ref(b, "Name")] } });
+      await finish(u, await start(u, b, slow));
+      expect(senderLog.length).toBeGreaterThanOrEqual(3);
+      const seen = [...senderLog, (await call(u, "GET", `/${b.id}/rows`)).body, (await call(u, "GET", `/${b.id}/runs`)).body].join("\n");
+      expect(seen).not.toContain(SECRET);
+      expect(senderLog.join("\n")).not.toMatch(/acme-example|127\.0\.0\.1|10\.0\.0\.5|https:/);
+    });
+
     it("keeps to its workspace and to people who may run columns", async () => {
       const u = await user();
       const stranger = await user();
@@ -726,6 +804,52 @@ describe.skipIf(!hasDatabase)("Workbooks V2 webhook action and large-run confirm
       }
       expect([...together.values()].sort()).toEqual(["channel_suppressed", "hard_bounce", "no_consent", "suppressed"]);
     });
+
+    it("counts a webhook's skipped rows over 100, and sends exactly the rows it said it would", async () => {
+      const u = await user();
+      await db.insert(suppressions).values([0, 1].map((i) => ({ workspaceId: u.workspaceId, email: `p${i}@acme.com` })));
+      const b = await book(u, ["Name", "Email"], [...people(103), [undefined, undefined], [undefined, undefined]]);
+      const column = await hook(b);
+      const seen = await preview(u, b, column);
+      expect(seen.rows).toMatchObject({ selected: 105, toRun: 101, waiting: 0 });
+      expect(seen.confirmation).toMatchObject({ required: true, rows: 101, exact: true, summary: "Send 101 rows to the configured webhook." });
+      expect(seen.confirmation.skipped.reduce((a: number, s: any) => a + s.rows, 0)).toBe(4);
+      expect(seen.actionTarget).toBe(new URL(url).origin);
+      // The confirmation is the backend's rule, whatever a client leaves out.
+      expect(await code(startWith(u, b, column, seen, { confirmationToken: undefined }))).toEqual([422, "CONFIRMATION_REQUIRED"]);
+      expect(received).toEqual([]);
+      const done = await finish(u, await start(u, b, column));
+      expect(done.counts).toMatchObject({ found: 101, skipped: 4, error: 0 });
+      expect(received).toHaveLength(101);
+    }, 60_000);
+
+    it("says 'up to' while rows wait for another column, then sends them once that column is done", async () => {
+      const u = await user();
+      await db.insert(entitlements).values({ workspaceId: u.workspaceId, key: "limits.ai_actions_monthly", value: 500, source: "test" });
+      const b = await book(u, ["Name", "Email"], people(101));
+      const line = await b.add("Line", { type: "ai", config: { prompt: `Greet {{${b.col.Name}}}`, output: { type: "text" } } });
+      const aiRun = await start(u, b, line);
+      const column = await hook(b, ["Name", "Line"]);
+      const seen = await preview(u, b, column);
+      expect(seen.rows).toMatchObject({ selected: 101, toRun: 0, waiting: 101 });
+      expect(seen.confirmation).toMatchObject({ required: true, rows: 101, exact: false, summary: "Send up to 101 rows to the configured webhook." });
+      const runId = await start(u, b, column);
+      await processRunChunk(engine(), u.workspaceId, runId);
+      expect(received).toEqual([]);
+      // A stand-in for the model only: the webhook sender doesn't use fetch.
+      vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ choices: [{ message: { content: '{"answer":"Hello"}' } }] }), { status: 200 }));
+      try {
+        await finish(u, aiRun);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      await due(runId);
+      const done = await finish(u, runId);
+      expect(done.counts).toMatchObject({ found: 101, skipped: 0, error: 0 });
+      expect(new Set(received.map((r) => r.body.rowId)).size).toBe(101);
+      expect(received).toHaveLength(101);
+      expect(received.every((r) => r.body.data.Line === "Hello")).toBe(true);
+    }, 90_000);
 
     it("asks nothing of enrichment columns, however many rows", async () => {
       const u = await user();
