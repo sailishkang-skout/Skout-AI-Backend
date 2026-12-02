@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, ilike, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, recordEvidence, getLatestEvidenceByAttribute } from "@skout/db";
 import { appendCopsEvent, createCopsEvent, type DealCreateInput, type DealUpdateInput } from "@skout/shared";
@@ -20,7 +20,7 @@ import { emitSkoutEvent } from "./skout-event.service.js";
 import type { Env } from "../config/env.js";
 
 const log = serviceLog("deals");
-const { deals, pipelineStages } = schema;
+const { deals, pipelines, pipelineStages } = schema;
 
 export interface DealDto {
   id: string;
@@ -33,6 +33,8 @@ export interface DealDto {
   amount: number | null;
   currency: string;
   closeDate: string | null;
+  /** When it was won or lost; null while open. */
+  closedAt: string | null;
   probability: number | null;
   status: string;
   leadSource: string | null;
@@ -74,6 +76,7 @@ function toDto(row: typeof deals.$inferSelect): DealDto {
     amount: row.amount === null ? null : Number(row.amount),
     currency: row.currency,
     closeDate: row.closeDate,
+    closedAt: row.closedAt?.toISOString() ?? null,
     probability: row.probability,
     status: row.status,
     leadSource: row.leadSource,
@@ -83,6 +86,38 @@ function toDto(row: typeof deals.$inferSelect): DealDto {
     updatedAt: row.updatedAt.toISOString(),
   };
 }
+
+export interface WinLossOutcome {
+  count: number;
+  valueByCurrency: CurrencyValue[];
+  /** Mean days from creation to close; null when nothing closed. */
+  averageDaysToClose: number | null;
+}
+
+export interface WinLossDto {
+  workspaceId: string;
+  months: number;
+  won: WinLossOutcome;
+  lost: WinLossOutcome;
+  /** Won / (won + lost), 0 to 1; null when nothing closed. */
+  winRate: number | null;
+  /** Oldest first, one entry per calendar month (UTC), including empty ones. */
+  byMonth: { month: string; won: number; lost: number; wonValueByCurrency: CurrencyValue[] }[];
+  byLeadSource: { source: string | null; won: number; lost: number }[];
+  byOwner: { ownerId: string | null; ownerName: string | null; won: number; lost: number }[];
+  recent: {
+    id: string;
+    name: string;
+    companyName: string | null;
+    outcome: "won" | "lost";
+    amount: number | null;
+    currency: string;
+    closedAt: string;
+  }[];
+}
+
+/** Closed deals needed before the market (TAM) gate passes; same number as REGIONAL_TAM_MIN_DEALS in apps/api. */
+const TAM_MIN_CLOSED_DEALS = 4;
 
 function isQualifiedStage(stageName: string | undefined): boolean {
   return stageName?.trim().toLowerCase() === "qualified";
@@ -117,6 +152,87 @@ async function appendOpportunityQualified(
     payload: { opportunity_id: input.opportunityId, account_id: input.companyId },
   });
   await appendCopsEvent(tx as never, event);
+}
+
+interface ClosedDealRow {
+  id: string;
+  name: string;
+  status: string;
+  amount: string | null;
+  currency: string;
+  leadSource: string | null;
+  ownerId: string | null;
+  ownerName: string | null;
+  ownerEmail: string | null;
+  companyName: string | null;
+  createdAt: Date;
+  closedAt: Date | null;
+}
+
+const RECENT_RESULTS = 8;
+
+export function summarizeWinLoss(workspaceId: string, months: number, start: Date, rows: ClosedDealRow[]): WinLossDto {
+  const addValue = (list: CurrencyValue[], row: ClosedDealRow) => {
+    if (row.amount === null) return;
+    const found = list.find((v) => v.currency === row.currency);
+    if (found) found.value += Number(row.amount);
+    else list.push({ currency: row.currency, value: Number(row.amount) });
+  };
+  const outcome = (status: "won" | "lost"): WinLossOutcome => {
+    const own = rows.filter((r) => r.status === status);
+    const valueByCurrency: CurrencyValue[] = [];
+    own.forEach((r) => addValue(valueByCurrency, r));
+    const days = own.map((r) => Math.max(0, (r.closedAt!.getTime() - r.createdAt.getTime()) / 86_400_000));
+    return {
+      count: own.length,
+      valueByCurrency,
+      averageDaysToClose: days.length ? Math.round(days.reduce((a, b) => a + b, 0) / days.length) : null,
+    };
+  };
+  const byMonth = Array.from({ length: months }, (_, i) => ({
+    month: new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + i, 1)).toISOString().slice(0, 7),
+    won: 0,
+    lost: 0,
+    wonValueByCurrency: [] as CurrencyValue[],
+  }));
+  const sources = new Map<string | null, { source: string | null; won: number; lost: number }>();
+  const owners = new Map<string | null, { ownerId: string | null; ownerName: string | null; won: number; lost: number }>();
+  for (const row of rows) {
+    const key = row.status === "won" ? "won" : "lost";
+    const month = byMonth.find((m) => m.month === row.closedAt!.toISOString().slice(0, 7));
+    if (month) {
+      month[key] += 1;
+      if (key === "won") addValue(month.wonValueByCurrency, row);
+    }
+    const source = sources.get(row.leadSource) ?? { source: row.leadSource, won: 0, lost: 0 };
+    source[key] += 1;
+    sources.set(row.leadSource, source);
+    const owner = owners.get(row.ownerId) ?? { ownerId: row.ownerId, ownerName: row.ownerName ?? row.ownerEmail, won: 0, lost: 0 };
+    owner[key] += 1;
+    owners.set(row.ownerId, owner);
+  }
+  const won = outcome("won");
+  const lost = outcome("lost");
+  const bySize = <T extends { won: number; lost: number }>(list: Iterable<T>) => [...list].sort((a, b) => b.won + b.lost - (a.won + a.lost));
+  return {
+    workspaceId,
+    months,
+    won,
+    lost,
+    winRate: rows.length ? won.count / rows.length : null,
+    byMonth,
+    byLeadSource: bySize(sources.values()),
+    byOwner: bySize(owners.values()),
+    recent: rows.slice(0, RECENT_RESULTS).map((r) => ({
+      id: r.id,
+      name: r.name,
+      companyName: r.companyName,
+      outcome: r.status === "won" ? "won" : "lost",
+      amount: r.amount === null ? null : Number(r.amount),
+      currency: r.currency,
+      closedAt: r.closedAt!.toISOString(),
+    })),
+  };
 }
 
 export class DealsService {
@@ -286,6 +402,7 @@ export class DealsService {
           currency: input.currency,
           closeDate: input.closeDate,
           probability: input.probability,
+          status: await this.statusForStage(tx as unknown as Db, workspaceId, stageId),
           leadSource: input.leadSource !== undefined ? input.leadSource : inheritedSource?.leadSource ?? null,
           leadSourceDetail: input.leadSource !== undefined ? input.leadSourceDetail?.trim() || null : inheritedSource?.leadSourceDetail ?? null,
         })
@@ -328,8 +445,25 @@ export class DealsService {
         },
       }).catch((err: unknown) => log.warn("failed to emit opportunity.updated", { err, workspaceId, dealId: dto.id }));
     }
+    if (dto.status === "won" || dto.status === "lost") await this.announceTamGate(workspaceId);
 
     return dto;
+  }
+
+  /**
+   * A deal's status always follows its stage: won or lost in a closed stage, open anywhere else.
+   * Reports, forecasts and the open pipeline read the status, so a stage move alone used to leave a
+   * closed deal counted as open. Same rule as the ops portal's stage route (apps/api account-360).
+   */
+  private async statusForStage(db: Db, workspaceId: string, stageId: string): Promise<"open" | "won" | "lost"> {
+    const [stage] = await db
+      .select({ won: pipelineStages.isClosedWon, lost: pipelineStages.isClosedLost })
+      .from(pipelineStages)
+      .innerJoin(pipelines, eq(pipelines.id, pipelineStages.pipelineId))
+      .where(and(eq(pipelineStages.id, stageId), eq(pipelines.workspaceId, workspaceId)))
+      .limit(1);
+    if (!stage) throw new HttpError("pipeline_stage_not_found", 404);
+    return stage.won ? "won" : stage.lost ? "lost" : "open";
   }
 
   async update(workspaceId: string, id: string, input: DealUpdateInput, actorId: string | undefined): Promise<DealDto | null> {
@@ -353,6 +487,10 @@ export class DealsService {
         : undefined;
 
     const dto = await this.db.transaction(async (tx) => {
+      const status =
+        input.stageId !== undefined && input.stageId !== existing.stageId
+          ? await this.statusForStage(tx as unknown as Db, workspaceId, input.stageId)
+          : input.status;
       const [row] = await tx
         .update(deals)
         .set({
@@ -365,7 +503,7 @@ export class DealsService {
           ...(input.currency !== undefined ? { currency: input.currency } : {}),
           ...(input.closeDate !== undefined ? { closeDate: input.closeDate } : {}),
           ...(input.probability !== undefined ? { probability: input.probability } : {}),
-          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(status !== undefined ? { status } : {}),
           ...(input.leadSource !== undefined ? { leadSource: input.leadSource } : {}),
           ...(input.leadSourceDetail !== undefined ? { leadSourceDetail: input.leadSourceDetail?.trim() || null } : {}),
           ...(nextFieldSources !== undefined ? { fieldSources: nextFieldSources } : {}),
@@ -453,6 +591,7 @@ export class DealsService {
     }
 
     if (dto) log.info("deal updated", { workspaceId, dealId: id });
+    if (dto && existing.status === "open" && dto.status !== "open") await this.announceTamGate(workspaceId);
 
     if (dto && this.config) {
       await emitSkoutEvent(this.db, this.config, {
@@ -546,6 +685,65 @@ export class DealsService {
     const valueByCurrency = Array.from(totalByCurrency, ([currency, value]) => ({ currency, value }));
 
     return { workspaceId, openDeals, valueByCurrency, stages };
+  }
+
+  /**
+   * Closed Won and Closed Lost deals of the last `months` calendar months, this one included.
+   * Amounts are never summed across currencies.
+   */
+  async winLoss(workspaceId: string, months: number): Promise<WinLossDto> {
+    const now = new Date();
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (months - 1), 1));
+    const rows = await this.db
+      .select({
+        id: deals.id,
+        name: deals.name,
+        status: deals.status,
+        amount: deals.amount,
+        currency: deals.currency,
+        leadSource: deals.leadSource,
+        ownerId: deals.ownerId,
+        ownerName: schema.users.fullName,
+        ownerEmail: schema.users.email,
+        companyName: schema.companies.name,
+        createdAt: deals.createdAt,
+        closedAt: deals.closedAt,
+      })
+      .from(deals)
+      .leftJoin(schema.companies, and(eq(schema.companies.id, deals.companyId), isNull(schema.companies.deletedAt)))
+      .leftJoin(schema.users, eq(schema.users.id, deals.ownerId))
+      .where(and(eq(deals.workspaceId, workspaceId), inArray(deals.status, ["won", "lost"]), isNull(deals.deletedAt), gte(deals.closedAt, start)))
+      .orderBy(desc(deals.closedAt), desc(deals.id));
+    return summarizeWinLoss(workspaceId, months, start, rows);
+  }
+
+  /**
+   * The market (TAM) gate passes once enough deals have closed. Announced once per workspace, when a
+   * deal's close is what got it there.
+   */
+  private async announceTamGate(workspaceId: string): Promise<void> {
+    if (!this.config) return;
+    try {
+      const [closed] = await this.db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(deals)
+        .where(and(eq(deals.workspaceId, workspaceId), inArray(deals.status, ["won", "lost"]), isNull(deals.deletedAt)));
+      if (Number(closed?.n ?? 0) !== TAM_MIN_CLOSED_DEALS) return;
+      const [sent] = await this.db
+        .select({ id: schema.skoutEvents.id })
+        .from(schema.skoutEvents)
+        .where(and(eq(schema.skoutEvents.workspaceId, workspaceId), eq(schema.skoutEvents.type, "tam.approved")))
+        .limit(1);
+      if (sent) return;
+      await emitSkoutEvent(this.db, this.config, {
+        type: "tam.approved",
+        tenantId: workspaceId,
+        aggregateId: workspaceId,
+        data: { dealsReviewed: TAM_MIN_CLOSED_DEALS, minDeals: TAM_MIN_CLOSED_DEALS },
+      });
+    } catch (err) {
+      log.warn("failed to announce the TAM gate", { err, workspaceId });
+    }
   }
 
   /**

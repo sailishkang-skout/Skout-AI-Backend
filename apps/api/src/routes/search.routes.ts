@@ -10,6 +10,9 @@ import {
 import { mergeTranslatedFilters, translateNaturalLanguageQuery } from "../services/nl-search.service.js";
 import { HttpError, apiError, requireWorkspaceId } from "../utils/http.js";
 
+/** People shown before the first search. */
+const PREVIEW_SIZE = 20;
+
 export async function searchRoutes(app: FastifyInstance) {
   app.post("/search/prospects", async (request, reply) => {
     const workspaceId = requireWorkspaceId(request);
@@ -96,6 +99,19 @@ export async function searchRoutes(app: FastifyInstance) {
       creditsUsed: creditCost,
       ...(nlMethod ? { nlMethod, nlUnverified } : {}),
     });
+  });
+
+  // What Search & Discover shows on arrival. Free, and says nothing about how many people exist.
+  app.get("/search/prospects/preview", async (request, reply) => {
+    requireWorkspaceId(request);
+    const svc = createSearchService(app.config, app.db || ({} as any));
+    try {
+      return reply.send({ results: await svc.previewProspects(PREVIEW_SIZE) });
+    } catch (err) {
+      // The page still works without examples.
+      request.log.warn({ err }, "prospect preview unavailable");
+      return reply.send({ results: [] });
+    }
   });
 
   app.get("/search/prospects/:id", async (request, reply) => {

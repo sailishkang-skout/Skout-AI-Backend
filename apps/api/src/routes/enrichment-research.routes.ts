@@ -16,6 +16,7 @@ import {
   getAccountEvidence,
   getCompany,
   getOverview,
+  getOverviewInsights,
   getPerson,
   getProspectEvidence,
   listCompanies,
@@ -89,6 +90,11 @@ export async function enrichmentResearchRoutes(app: FastifyInstance) {
   app.get("/enrichment/overview", async (request, reply) => {
     const { db, actor } = await authorize(request, "enrichment:read");
     return reply.send({ workspaceId: actor.workspaceId, ...(await getOverview(db, actor.workspaceId)) });
+  });
+
+  app.get("/enrichment/overview/insights", async (request, reply) => {
+    const { db, actor } = await authorize(request, "enrichment:read");
+    return reply.send({ workspaceId: actor.workspaceId, ...(await getOverviewInsights(db, actor.workspaceId)) });
   });
 
   // ── People ──────────────────────────────────────────────────────────────────

@@ -7,6 +7,7 @@ import {
   type EnrichmentBatch,
   type EnrichmentJob,
   type EnrichmentStore,
+  type ListJobsOptions,
   type ListDetail,
   type ProspectList,
   // eslint-disable-next-line @typescript-eslint/no-unused-vars -- kept on request; not used in this file yet
@@ -451,8 +452,8 @@ export class EnrichmentService {
     return this.store.getJob(workspaceId, jobId);
   }
 
-  async listJobs(workspaceId: string) {
-    return this.store.listJobs(workspaceId);
+  async listJobs(workspaceId: string, opts?: ListJobsOptions) {
+    return this.store.listJobs(workspaceId, opts);
   }
 
   /** Bulk-enrich every activated member of a list under one batch. */

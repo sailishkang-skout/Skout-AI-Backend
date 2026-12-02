@@ -80,6 +80,15 @@ export class InsufficientCreditsError extends Error {
   }
 }
 
+export interface ListJobsOptions {
+  /** Newest jobs only. */
+  limit?: number;
+  /** Only jobs queued at or after this time. */
+  since?: Date;
+  /** Skip loading each job's results and attempts (both come back empty). */
+  withoutDetails?: boolean;
+}
+
 export interface EnrichmentStore {
   getCreditBalance(workspaceId: string): Promise<number>;
   addCredits(workspaceId: string, amount: number, action: string, ref?: string): Promise<number>;
@@ -105,7 +114,7 @@ export interface EnrichmentStore {
   createJob(job: Omit<EnrichmentJob, "id">): Promise<EnrichmentJob>;
   updateJob(id: string, patch: Partial<EnrichmentJob>): Promise<EnrichmentJob | null>;
   getJob(workspaceId: string, id: string): Promise<EnrichmentJob | null>;
-  listJobs(workspaceId: string): Promise<EnrichmentJob[]>;
+  listJobs(workspaceId: string, opts?: ListJobsOptions): Promise<EnrichmentJob[]>;
 
   createBatch(batch: Omit<EnrichmentBatch, "id">): Promise<EnrichmentBatch>;
   updateBatch(id: string, patch: Partial<EnrichmentBatch>): Promise<EnrichmentBatch | null>;

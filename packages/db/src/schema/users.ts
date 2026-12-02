@@ -34,3 +34,13 @@ export const workspaceMembers = pgTable(
   },
   (table) => [primaryKey({ columns: [table.workspaceId, table.userId] })]
 );
+
+/** Profile photo: base64 image bytes, validated and size-capped by the API. One per user. */
+export const userAvatars = pgTable("user_avatars", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  mimeType: text("mime_type").notNull(),
+  image: text("image").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

@@ -114,12 +114,12 @@ Keep volumes gradual and suppress unsubscribes/bounces.`,
 Workspace keys are preferred before platform defaults.
 After saving Unipile, connect accounts under Deliverability → LinkedIn / WhatsApp.
 Email-intel (when configured) powers Verify + send eligibility.
-For HubSpot CRM connect/import/export, use Settings → CRM (/settings/crm) instead.`,
+HubSpot connect, import and export are on the same page: choose the HubSpot card.`,
   },
   {
     slug: "hubspot-crm",
     title: "Connect HubSpot CRM",
-    href: "/settings/crm",
+    href: "/settings/integrations?open=hubspot",
     keywords: [
       "hubspot",
       "hub spot",
@@ -130,7 +130,7 @@ For HubSpot CRM connect/import/export, use Settings → CRM (/settings/crm) inst
       "oauth",
     ],
     body: `How to connect HubSpot:
-1. Open Settings → CRM (/settings/crm).
+1. Open Settings → Connections → Integrations (/settings/integrations) and choose HubSpot.
 2. Click "Connect HubSpot". You are redirected to HubSpot OAuth — approve the app.
 3. After redirect back, status shows Connected (portal id visible).
 4. Import: choose All contacts or a HubSpot list, pick/create a Skout list, then Import (free, up to 500 contacts per run).
@@ -224,7 +224,7 @@ Requires GOOGLE_CLIENT_ID/SECRET on the API.`,
     href: "/crm",
     keywords: ["crm", "deal", "company", "contact", "pipeline", "task", "meeting"],
     body: `CRM Overview, Companies, Contacts, Deals, Tasks, Meetings live under /crm.
-HubSpot import/export is Settings → CRM (/settings/crm).`,
+HubSpot import/export is Settings → Integrations (/settings/integrations), on the HubSpot card.`,
   },
   {
     slug: "tam",

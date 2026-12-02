@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import { dealCreateSchema, dealListQuerySchema, dealUpdateSchema, buildFieldProvenance } from "@skout/shared";
 import { getLatestEvidenceByAttribute } from "@skout/db";
 import { HttpError, enforcePermission } from "@skout/auth";
@@ -9,6 +10,8 @@ import { buildAuditService } from "../services/audit.service.js";
 import { buildCompaniesService } from "../services/companies.service.js";
 import { buildDealsService } from "../services/deals.service.js";
 import { buildPipelinesService } from "../services/pipelines.service.js";
+
+const winLossQuerySchema = z.object({ months: z.coerce.number().int().min(1).max(24).default(6) });
 
 export async function dealsRoutes(app: FastifyInstance) {
   const service = () => {
@@ -28,6 +31,15 @@ export async function dealsRoutes(app: FastifyInstance) {
       return { workspaceId, openDeals: 0, valueByCurrency: [], stages: [] };
     }
     return svc.summary(workspaceId);
+  });
+
+  /** Win/Loss on the CRM overview: Closed Won and Closed Lost deals of the last few months. */
+  app.get("/deals/win-loss", async (request) => {
+    const workspaceId = request.workspaceId ?? "unknown";
+    const { months } = winLossQuerySchema.parse(request.query ?? {});
+    const svc = service();
+    if (!svc) throw new HttpError("database_unavailable", 503);
+    return svc.winLoss(workspaceId, months);
   });
 
   /** GTM revamp — GTM Funnel chart's "opportunities" stage: deals created in the last 30 days. */

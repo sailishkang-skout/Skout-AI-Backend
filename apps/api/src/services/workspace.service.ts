@@ -127,17 +127,31 @@ export function createWorkspaceService(db: Db) {
       return row ?? { balance: 0, updatedAt: null };
     },
 
-    async getCreditTransactions(workspaceId: string, limit = 50, offset = 0) {
+    /** Each kind of transaction the workspace has, most frequent first. */
+    async getCreditActions(workspaceId: string) {
+      return db
+        .select({ action: schema.creditTransactions.action, count: sql<number>`count(*)::int` })
+        .from(schema.creditTransactions)
+        .where(scopedTo(schema.creditTransactions, workspaceId))
+        .groupBy(schema.creditTransactions.action)
+        .orderBy(sql`count(*) desc`, schema.creditTransactions.action);
+    },
+
+    async getCreditTransactions(workspaceId: string, limit = 50, offset = 0, action?: string) {
+      const where = action
+        ? scopedTo(schema.creditTransactions, workspaceId, eq(schema.creditTransactions.action, action))
+        : scopedTo(schema.creditTransactions, workspaceId);
       const [countRow] = await db
         .select({ total: sql<number>`count(*)::int` })
         .from(schema.creditTransactions)
-        .where(scopedTo(schema.creditTransactions, workspaceId));
+        .where(where);
 
       const rows = await db
         .select()
         .from(schema.creditTransactions)
-        .where(scopedTo(schema.creditTransactions, workspaceId))
-        .orderBy(desc(schema.creditTransactions.createdAt))
+        .where(where)
+        // Many rows share a timestamp; the id keeps pages from overlapping.
+        .orderBy(desc(schema.creditTransactions.createdAt), desc(schema.creditTransactions.id))
         .limit(limit)
         .offset(offset);
       return {

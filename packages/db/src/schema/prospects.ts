@@ -97,3 +97,26 @@ export const prospectScores = pgTable(
   },
   (table) => [primaryKey({ columns: [table.workspaceId, table.prospectId] })]
 );
+/**
+ * Companies a workspace added by hand (Add prospect → Add company). People added later can pick
+ * one as their current company, so its details are entered once and shared.
+ */
+export const workspaceCompanies = pgTable(
+  "workspace_companies",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** generateCompanyId(domain): the same id prospects at this company carry. */
+    companyId: text("company_id").notNull(),
+    domain: text("domain").notNull(),
+    name: text("name").notNull(),
+    /** Industry, location, size, stage, revenue, funding, tech stack and CRM used. */
+    details: jsonb("details").notNull().default({}),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [unique("workspace_companies_workspace_company_unique").on(table.workspaceId, table.companyId)]
+);

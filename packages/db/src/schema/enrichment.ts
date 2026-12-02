@@ -346,7 +346,10 @@ export const enrichmentResults = pgTable("enrichment_results", {
   isPrimary: boolean("is_primary").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 },
-  (table) => [index("enrichment_results_workspace_prospect_idx").on(table.workspaceId, table.prospectId)]
+  (table) => [
+    index("enrichment_results_workspace_prospect_idx").on(table.workspaceId, table.prospectId),
+    index("enrichment_results_job_idx").on(table.enrichmentJobId),
+  ]
 );
 
 /**

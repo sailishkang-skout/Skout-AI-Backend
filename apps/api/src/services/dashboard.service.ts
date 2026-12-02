@@ -23,7 +23,7 @@ export function createDashboardService(db: Db | null, config: Env) {
       const lists = await enrichmentSvc.listLists(workspaceId);
       const listCount = lists.length;
       const totalProspectsInLists = lists.reduce((sum, l) => sum + l.prospectCount, 0);
-      const jobs = (await enrichmentSvc.listJobs(workspaceId)).slice(0, 5);
+      const jobs = await enrichmentSvc.listJobs(workspaceId, { limit: 5, withoutDetails: true });
 
       let workspaceName = "Workspace";
       if (workspaceSvc) {

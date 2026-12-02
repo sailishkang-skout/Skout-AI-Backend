@@ -40,7 +40,7 @@ export function createAnalyticsService(db: Db | null, config: Env) {
 
       const balance = await enrichmentSvc.getCredits(workspaceId);
       const lists = await enrichmentSvc.listLists(workspaceId);
-      const jobs = await enrichmentSvc.listJobs(workspaceId);
+      const jobs = await enrichmentSvc.listJobs(workspaceId, { since, withoutDetails: true });
 
       const jobsInPeriod = jobs.filter((j) => new Date(j.queuedAt) >= since);
       const completedJobs = jobsInPeriod.filter((j) => j.status === "completed");

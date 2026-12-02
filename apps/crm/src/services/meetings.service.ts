@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, gt, gte, inArray, isNull, lte } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lte } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema } from "@skout/db";
 import type { MeetingCreateInput, MeetingInvitee, MeetingUpdateInput } from "@skout/shared";
@@ -177,6 +177,8 @@ export class MeetingsService {
       /** Calendar view — inclusive range on scheduledAt. */
       from?: string;
       to?: string;
+      /** Direction on scheduledAt; past meetings read best newest first. */
+      sort?: "asc" | "desc";
     }
   ): Promise<{ data: MeetingDto[]; total: number }> {
     const conditions = [eq(meetings.workspaceId, workspaceId), isNull(meetings.deletedAt)];
@@ -190,6 +192,8 @@ export class MeetingsService {
       .select()
       .from(meetings)
       .where(and(...conditions))
+      // By meeting time. The id breaks ties so pages never repeat or skip a row.
+      .orderBy(options.sort === "desc" ? desc(meetings.scheduledAt) : asc(meetings.scheduledAt), asc(meetings.id))
       .limit(options.limit)
       .offset(options.offset);
 

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, scopedTo, scopedById, postCreditTransaction, CreditLedgerError, type CreditKind } from "@skout/db";
 import type { FieldResult, AttemptLog, AttemptStatus } from "@skout/pal";
@@ -9,6 +9,7 @@ import {
   type EnrichmentJob,
   type EnrichmentStore,
   type JobStatus,
+  type ListJobsOptions,
   type ProspectList,
   type ProspectScore,
 } from "./types.js";
@@ -26,6 +27,9 @@ const {
   enrichmentBatches,
   prospectScores,
 } = schema;
+
+/** Job ids per detail query, well under PostgreSQL's 65,535 bind parameters. */
+const JOB_DETAIL_CHUNK = 1000;
 
 /** Drizzle/PostgreSQL implementation — used when DATABASE_URL is configured. */
 export class DbStore implements EnrichmentStore {
@@ -312,16 +316,52 @@ export class DbStore implements EnrichmentStore {
     return row ? this.toJob(row, await this.loadResults(id), await this.loadAttempts(id)) : null;
   }
 
-  async listJobs(workspaceId: string): Promise<EnrichmentJob[]> {
-    const rows = await this.db
+  async listJobs(workspaceId: string, opts: ListJobsOptions = {}): Promise<EnrichmentJob[]> {
+    const query = this.db
       .select()
       .from(enrichmentJobs)
       // Provider profile jobs (ENR-04) have their own read model in provider-jobs.service.ts.
-      .where(scopedTo(enrichmentJobs, workspaceId, eq(enrichmentJobs.kind, "contact_waterfall")))
+      .where(
+        scopedTo(
+          enrichmentJobs,
+          workspaceId,
+          eq(enrichmentJobs.kind, "contact_waterfall"),
+          ...(opts.since ? [gte(enrichmentJobs.queuedAt, opts.since)] : [])
+        )
+      )
       .orderBy(desc(enrichmentJobs.queuedAt));
-    return Promise.all(
-      rows.map(async (row) => this.toJob(row, await this.loadResults(row.id), await this.loadAttempts(row.id)))
-    );
+    const rows = await (opts.limit !== undefined ? query.limit(opts.limit) : query);
+    if (opts.withoutDetails) return rows.map((row) => this.toJob(row, [], []));
+
+    // One query per chunk of jobs rather than two per job.
+    const ids = rows.map((row) => row.id);
+    const results = new Map<string, FieldResult[]>();
+    const attempts = new Map<string, AttemptLog[]>();
+    for (let i = 0; i < ids.length; i += JOB_DETAIL_CHUNK) {
+      const chunk = ids.slice(i, i + JOB_DETAIL_CHUNK);
+      const [resultRows, attemptRows] = await Promise.all([
+        this.db
+          .select()
+          .from(enrichmentResults)
+          .where(scopedTo(enrichmentResults, workspaceId, inArray(enrichmentResults.enrichmentJobId, chunk))),
+        this.db
+          .select()
+          .from(enrichmentAttempts)
+          .where(scopedTo(enrichmentAttempts, workspaceId, inArray(enrichmentAttempts.enrichmentJobId, chunk)))
+          .orderBy(enrichmentAttempts.attemptOrder),
+      ]);
+      for (const r of resultRows) {
+        const list = results.get(r.enrichmentJobId);
+        if (list) list.push(this.toFieldResult(r));
+        else results.set(r.enrichmentJobId, [this.toFieldResult(r)]);
+      }
+      for (const r of attemptRows) {
+        const list = attempts.get(r.enrichmentJobId);
+        if (list) list.push(this.toAttempt(r));
+        else attempts.set(r.enrichmentJobId, [this.toAttempt(r)]);
+      }
+    }
+    return rows.map((row) => this.toJob(row, results.get(row.id) ?? [], attempts.get(row.id) ?? []));
   }
 
   async createBatch(batch: Omit<EnrichmentBatch, "id">): Promise<EnrichmentBatch> {
@@ -450,14 +490,18 @@ export class DbStore implements EnrichmentStore {
       .from(enrichmentAttempts)
       .where(eq(enrichmentAttempts.enrichmentJobId, jobId))
       .orderBy(enrichmentAttempts.attemptOrder);
-    return rows.map((r) => ({
+    return rows.map((r) => this.toAttempt(r));
+  }
+
+  private toAttempt(r: typeof enrichmentAttempts.$inferSelect): AttemptLog {
+    return {
       order: r.attemptOrder,
       provider: r.provider,
       operation: r.operation,
       status: r.status as AttemptStatus,
       latencyMs: r.latencyMs ?? 0,
       detail: r.errorMessage ?? undefined,
-    }));
+    };
   }
 
   private async loadResults(jobId: string): Promise<FieldResult[]> {
@@ -465,7 +509,11 @@ export class DbStore implements EnrichmentStore {
       .select()
       .from(enrichmentResults)
       .where(eq(enrichmentResults.enrichmentJobId, jobId));
-    return rows.map((r) => ({
+    return rows.map((r) => this.toFieldResult(r));
+  }
+
+  private toFieldResult(r: typeof enrichmentResults.$inferSelect): FieldResult {
+    return {
       field: r.fieldName,
       value: r.fieldValue ?? undefined,
       valueJson: r.fieldValueJson ?? undefined,
@@ -473,7 +521,7 @@ export class DbStore implements EnrichmentStore {
       confidence: r.confidence ? Number(r.confidence) : undefined,
       validationStatus: r.validationStatus ?? undefined,
       isPrimary: r.isPrimary,
-    }));
+    };
   }
 
   private toResultRow(
