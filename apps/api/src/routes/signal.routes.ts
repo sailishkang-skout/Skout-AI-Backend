@@ -26,7 +26,6 @@ const createSignalBodySchema = z.object({
   score: z.number().optional(),
   confidence: z.number().min(0).max(1).optional(),
   strength: z.number().min(0).max(1).optional(),
-  source: z.string().max(100).optional(),
   observedAt: z.string().datetime().optional(),
   expiresAt: z.string().datetime().optional(),
   activationPaths: z.array(z.enum(["activate", "add_to_list", "enroll_sequence"])).optional(),
@@ -36,7 +35,7 @@ const listAccountSignalsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional(),
 });
 
-/** Unified signal timeline (R11.2) — corpus-scoped, not workspace-scoped. */
+/** Unified signal timeline (R11.2). Workspace-scoped (R1): a workspace sees and writes only its own signals. */
 export async function signalRoutes(app: FastifyInstance) {
   /** 8.5 — Signal Center: every one of the workspace's activated accounts that has a live
    * signal, ranked by stacking score. Must be registered before /signals/:something-shaped
@@ -64,6 +63,7 @@ export async function signalRoutes(app: FastifyInstance) {
   });
 
   app.get("/signals", async (request, reply) => {
+    const workspaceId = requireWorkspaceId(request);
     const parsed = listSignalsQuerySchema.safeParse(request.query ?? {});
     if (!parsed.success) {
       return reply.status(400).send(errorResponse("entityId is required", 400, parsed.error.flatten()));
@@ -82,7 +82,7 @@ export async function signalRoutes(app: FastifyInstance) {
       });
     }
 
-    const data = await listSignalsForEntity(app.db, entityId, { entityType, signalType, limit });
+    const data = await listSignalsForEntity(app.db, entityId, { workspaceId, entityType, signalType, limit });
     return reply.send({
       entityId,
       entityType: entityType ?? "company",
@@ -100,10 +100,12 @@ export async function signalRoutes(app: FastifyInstance) {
     }
     if (!app.db) return reply.status(503).send({ error: "database_unavailable" });
 
-    const workspaceId = request.workspaceId ?? "unknown";
+    const workspaceId = requireWorkspaceId(request);
     const signal = await recordSignal(app.db, {
       ...parsed.data,
-      source: parsed.data.source ?? "manual",
+      workspaceId,
+      // A person tagging a signal is always "manual"; a client cannot pose as a system source.
+      source: "manual",
       observedAt: parsed.data.observedAt ? new Date(parsed.data.observedAt) : undefined,
       expiresAt: parsed.data.expiresAt ? new Date(parsed.data.expiresAt) : undefined,
     });

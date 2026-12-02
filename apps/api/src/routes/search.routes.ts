@@ -141,7 +141,7 @@ export async function searchRoutes(app: FastifyInstance) {
         }
       : {};
     if (activation && activation.snapshot && Object.keys(activation.snapshot).length > 0) {
-      const osDoc = await svc.findExistingProspect(id);
+      const osDoc = await svc.findExistingProspect(id, workspaceId);
       const fromSnapshot = buildDetailFromSnapshot(
         id,
         activation.companyId ?? id,
@@ -152,7 +152,7 @@ export async function searchRoutes(app: FastifyInstance) {
       return reply.send({ ...(osDoc ?? {}), ...stripEmpty(fromSnapshot), ...scoreFields });
     }
 
-    const result = await svc.getProspectById(id);
+    const result = await svc.getProspectById(id, workspaceId);
     if (!result) {
       return reply.status(404).send({ error: "prospect_not_found" });
     }

@@ -162,7 +162,7 @@ async function gatherContext(
       lines.push(`Activated prospect, not yet scored.`);
     }
 
-    const signalRecords = await listSignalsForEntity(db, sourceProspectId, { entityType: "prospect" });
+    const signalRecords = await listSignalsForEntity(db, sourceProspectId, { workspaceId, entityType: "prospect" });
     if (signalRecords.length > 0) {
       const types = [...new Set(signalRecords.map((s) => s.signalType))];
       lines.push(`Active signals: ${types.join(", ")}`);

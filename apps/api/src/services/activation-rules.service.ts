@@ -322,6 +322,7 @@ async function executeRuleAction(
       if (rule.signalType) {
         try {
           const signalRecords = await listSignalsForEntity(db, prospectId, {
+            workspaceId,
             entityType: "prospect",
             signalType: rule.signalType,
             limit: 1,

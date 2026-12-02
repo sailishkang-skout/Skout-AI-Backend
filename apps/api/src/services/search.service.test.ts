@@ -61,7 +61,7 @@ describe("SearchService — fit/timing score traceability", () => {
     const searchResult = await service.searchProspects({ page: 1, pageSize: 1 } as never);
     const knownDoc = searchResult.results[0]!;
 
-    const detail = await service.getProspectById(knownDoc.prospectId);
+    const detail = await service.getProspectById(knownDoc.prospectId, "ws-1");
 
     expect(detail).not.toBeNull();
     expect(detail!.fitScore).toBe(knownDoc.fitScore); // same underlying ICP field, not a guess
@@ -77,7 +77,7 @@ describe("SearchService — fit/timing score traceability", () => {
     const dbWithSignal = { select: vi.fn().mockReturnValue(selectChain([dbRow])) };
     const serviceWithSignal = new SearchService(ENV, dbWithSignal as never);
 
-    const detail = await serviceWithSignal.getProspectById(knownDoc.prospectId);
+    const detail = await serviceWithSignal.getProspectById(knownDoc.prospectId, "ws-1");
 
     const expectedSignal = {
       id: dbRow.id,
@@ -114,7 +114,7 @@ describe("SearchService — fit/timing score traceability", () => {
     const searchResult = await service.searchProspects({ page: 1, pageSize: 1 } as never);
     const knownDoc = searchResult.results[0]!;
 
-    const found = await service.findExistingProspect(knownDoc.prospectId);
+    const found = await service.findExistingProspect(knownDoc.prospectId, "ws-1");
 
     expect(found).not.toBeNull();
     expect(typeof found!.timingScore).toBe("number");

@@ -1,5 +1,5 @@
 import { Worker, Queue } from "bullmq";
-import { asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import { createDb, schema, scopedTo } from "@skout/db";
 import { createLogger, withSpan } from "@skout/observability";
 import type { Env } from "../config/env.js";
@@ -40,15 +40,19 @@ export async function matchAndNotifySignal(db: Db, config: Env, signal: SignalRo
   const ownerColumn =
     signal.entityType === "prospect" ? prospectActivations.prospectId : prospectActivations.companyId;
 
+  // R1 — a signal belongs to one workspace; only that workspace's owners are notified.
+  // Legacy rows with no workspace are never fanned out.
+  if (!signal.workspaceId) return 0;
   const owners = await db
     .select({ workspaceId: prospectActivations.workspaceId, ownerId: prospectActivations.ownerId })
     .from(prospectActivations)
-    .where(eq(ownerColumn, signal.entityId));
+    .where(and(eq(prospectActivations.workspaceId, signal.workspaceId), eq(ownerColumn, signal.entityId)));
 
   const seen = new Set<string>();
   let notified = 0;
 
   for (const owner of owners) {
+    if (owner.workspaceId !== signal.workspaceId) continue; // R1 defence in depth
     const key = `${owner.workspaceId}:${owner.ownerId ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);

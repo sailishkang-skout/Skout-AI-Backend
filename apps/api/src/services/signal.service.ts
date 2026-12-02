@@ -64,6 +64,8 @@ export function isSignalExpired(signal: Pick<SignalRecord, "expiresAt">, now: Da
 }
 
 export interface ListSignalsOptions {
+  /** R1 — signals are workspace-private; every read is scoped to the caller's workspace. */
+  workspaceId: string;
   entityType?: string;
   signalType?: string;
   limit?: number;
@@ -73,9 +75,9 @@ export interface ListSignalsOptions {
 export async function listSignalsForEntity(
   db: Db,
   entityId: string,
-  opts: ListSignalsOptions = {}
+  opts: ListSignalsOptions
 ): Promise<SignalRecord[]> {
-  const conditions = [eq(signals.entityId, entityId)];
+  const conditions = [eq(signals.workspaceId, opts.workspaceId), eq(signals.entityId, entityId)];
   if (opts.entityType) conditions.push(eq(signals.entityType, opts.entityType));
   if (opts.signalType) conditions.push(eq(signals.signalType, opts.signalType));
 
@@ -99,14 +101,18 @@ export interface OverlaySignal {
 const OVERLAY_PER_ENTITY = 8;
 
 /** Batch-load signal timelines for many entity ids (prospect + company) in one query. */
-export async function listSignalsForEntities(db: Db, entityIds: string[]): Promise<Map<string, SignalRecord[]>> {
+export async function listSignalsForEntities(
+  db: Db,
+  workspaceId: string,
+  entityIds: string[]
+): Promise<Map<string, SignalRecord[]>> {
   const ids = [...new Set(entityIds.filter((id) => id.length > 0))];
   if (ids.length === 0) return new Map();
 
   const rows = await db
     .select()
     .from(signals)
-    .where(inArray(signals.entityId, ids))
+    .where(and(eq(signals.workspaceId, workspaceId), inArray(signals.entityId, ids)))
     .orderBy(desc(signals.detectedAt));
 
   const map = new Map<string, SignalRecord[]>();
@@ -313,6 +319,8 @@ export function signalStrengthByType(score: Pick<SignalStackScore, "contributing
 }
 
 export interface RecordSignalInput {
+  /** R1 — the workspace that owns this signal. Required: no signal is shared across workspaces. */
+  workspaceId: string;
   entityType?: string;
   entityId: string;
   signalType: string;
@@ -393,7 +401,7 @@ export async function listWorkspaceAccountSignals(
   }
 
   const companyIds = [...new Set(activations.map((a) => a.companyId).filter((id): id is string => id !== null))];
-  const byEntity = await listSignalsForEntities(db, companyIds);
+  const byEntity = await listSignalsForEntities(db, workspaceId, companyIds);
   const weights = signalStackWeightsFromEnv(config);
 
   const summaries: AccountSignalSummary[] = companyIds
@@ -456,7 +464,13 @@ export async function getSignalDensity(db: Db, workspaceId: string, days = 7): P
       count: sql<string>`count(*)`,
     })
     .from(signals)
-    .where(and(inArray(signals.entityId, companyIds), sql`${signals.detectedAt} >= ${previousWindowStart}`))
+    .where(
+      and(
+        eq(signals.workspaceId, workspaceId),
+        inArray(signals.entityId, companyIds),
+        sql`${signals.detectedAt} >= ${previousWindowStart}`
+      )
+    )
     .groupBy(signals.signalType, sql`${signals.detectedAt} >= ${currentWindow}`);
 
   const byType = new Map<string, number>();
@@ -487,6 +501,7 @@ export async function recordSignal(db: Db, input: RecordSignalInput): Promise<Si
   const [row] = await db
     .insert(signals)
     .values({
+      workspaceId: input.workspaceId,
       entityType: input.entityType ?? "prospect",
       entityId: input.entityId,
       signalType: input.signalType,

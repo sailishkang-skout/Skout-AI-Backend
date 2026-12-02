@@ -945,7 +945,7 @@ export function createWorkspaceToolRunner(
     get_prospect: async (args) => {
       const prospectId = String(args.prospectId ?? "").trim();
       if (!prospectId) throw new Error("prospectId is required");
-      const detail = await search.getProspectById(prospectId);
+      const detail = await search.getProspectById(prospectId, workspaceId);
       if (!detail) return null;
       return {
         prospectId: detail.prospectId,
@@ -1125,7 +1125,7 @@ export function createWorkspaceToolRunner(
       const prospectId = String(args.prospectId ?? "").trim();
       if (!prospectId) return { error: "prospectId is required" };
 
-      const prospect = await search.getProspectById(prospectId);
+      const prospect = await search.getProspectById(prospectId, workspaceId);
       if (!prospect) return { error: "prospect_not_found" };
 
       const icp = await getWorkspaceIcp(db, workspaceId);
@@ -1146,7 +1146,7 @@ export function createWorkspaceToolRunner(
       // for a read-only "explain" tool that shouldn't itself cost credits or call an external model.
       const icpBreakdown = scoreIcpFitLocally(scoreInput, icp);
 
-      const signalRows = await listSignalsForEntity(db, prospectId, { entityType: "prospect" });
+      const signalRows = await listSignalsForEntity(db, prospectId, { workspaceId, entityType: "prospect" });
       const weights = signalStackWeightsFromEnv(config);
       const signalStack = computeSignalStackScore(signalRows, { weights });
 

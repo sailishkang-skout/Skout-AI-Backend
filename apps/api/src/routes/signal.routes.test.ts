@@ -156,3 +156,25 @@ describe("GET /signals/density", () => {
     });
   });
 });
+
+describe("R1 — signals are workspace-private", () => {
+  it("GET /signals reads only the caller's workspace", async () => {
+    const svc = await import("../services/signal.service.js");
+    const handlers = await registerRoutes({});
+    const reply = makeReply();
+    await handlers.get("GET /signals")!({ workspaceId: "ws-a", query: { entityId: "p-1" } }, reply);
+    expect(svc.listSignalsForEntity).toHaveBeenCalledWith({}, "p-1", expect.objectContaining({ workspaceId: "ws-a" }));
+  });
+
+  it("POST /signals writes into the caller's workspace and cannot pose as a system source", async () => {
+    recordSignal.mockResolvedValue({ id: "s-1", entityType: "prospect", entityId: "p-1", signalType: "manual" });
+    const handlers = await registerRoutes({});
+    const reply = makeReply();
+    await handlers.get("POST /signals")!(
+      { workspaceId: "ws-a", body: { entityId: "p-1", signalType: "budget_freeze", source: "reply-tagger" }, log: { warn: vi.fn() } },
+      reply
+    );
+    expect(reply.statusCode).toBe(201);
+    expect(recordSignal).toHaveBeenCalledWith({}, expect.objectContaining({ workspaceId: "ws-a", source: "manual" }));
+  });
+});

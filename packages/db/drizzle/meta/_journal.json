@@ -1492,6 +1492,13 @@
       "when": 1800593005000,
       "tag": "0204_workspace_companies",
       "breakpoints": true
+    },
+    {
+      "idx": 219,
+      "version": "7",
+      "when": 1800593006000,
+      "tag": "0205_signals_workspace_scope",
+      "breakpoints": true
     }
   ]
 }
