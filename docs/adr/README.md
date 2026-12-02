@@ -20,3 +20,4 @@
 | [0018](./0018-ai-recommends-humans-approve.md) | AI recommendations require permissioned human approval |
 | [0019](./0019-enrichment-security-boundary-and-integration.md) | Enrichment integration, tenancy, and security boundary (ENR-01; addenda for ENR-02, ENR-03, ENR-04) |
 | [0020](./0020-workbook-v2-ai-answers-and-evidence-ledger.md) | Workbooks V2 AI answers and the evidence ledger (**proposed, no sign-off**) |
+| [0021](./0021-workbook-v2-views-deleted-paste-architecture-gate.md) | Saved views, deleted workbooks and paste ids use existing state (**review requested, not given**) |
