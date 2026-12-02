@@ -81,7 +81,7 @@ describe("R9 — gate behaviour", () => {
     });
     registerRoutePermissionGate(app);
     app.put("/api/v1/automation-policy", async () => ({ ok: true }));
-    app.setErrorHandler((err, _req, reply) => reply.code((err as { statusCode?: number }).statusCode ?? 500).send({ error: err.message }));
+    app.setErrorHandler((err, _req, reply) => reply.code((err as { statusCode?: number }).statusCode ?? 500).send({ error: (err as Error).message }));
     const res = await app.inject({ method: "PUT", url: "/api/v1/automation-policy" });
     return res.statusCode;
   }
