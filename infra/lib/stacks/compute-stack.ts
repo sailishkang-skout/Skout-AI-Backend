@@ -20,6 +20,7 @@ import type { SkoutRedis } from "../constructs/skout-redis.js";
 import { SkoutAuthWaf } from "../constructs/skout-auth-waf.js";
 import { SkoutClickHouse } from "../constructs/skout-clickhouse.js";
 import { applyBusinessHoursSchedule, SPOT_STRATEGY } from "../constructs/skout-dev-schedule.js";
+import { workbooksV2GaDate } from "../config/workbooks-v2.js";
 
 export interface ComputeStackProps extends StackProps {
   readonly config: EnvironmentConfig;
@@ -343,6 +344,9 @@ export class ComputeStack extends Stack {
           : {}),
         LOG_LEVEL: "info",
         TRUST_PROXY: "true",
+        // WB2-102: set only at Workbooks V2 general availability (`-c workbooksV2GaDate=YYYY-MM-DD`). Unset, the old
+        // workbooks can't be retired.
+        ...workbooksV2GaDate(this.node.tryGetContext("workbooksV2GaDate")),
         DD_SERVICE: "skout-api",
         DD_ENV: config.name,
         DD_SITE: "us5.datadoghq.com",

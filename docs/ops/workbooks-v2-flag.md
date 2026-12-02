@@ -19,6 +19,8 @@ PUT /api/v1/cops/workspaces/:workspaceId/features
 { "features": { "workbooks_v2": true } }      # false to turn it off again
 ```
 
+Switching on is refused with 409 in production for a workspace that has old workbooks, until new runs can start there (`workbooks-v2-legacy.md`).
+
 The change is audited (`access.features_changed`) and applies to the process that handled it at once and to the others within 30 seconds (`WORKSPACE_ACCESS_TTL_MS`).
 
 Customers cannot grant it to themselves: `feature.*` entitlements are platform-managed (`PUT /entitlements/feature.workbooks_v2` → 403). Approving an early-access request never turns it on; the plan presets leave it off, and the approve call may omit it.

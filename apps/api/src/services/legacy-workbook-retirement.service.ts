@@ -11,7 +11,7 @@ import { internalWorkspaceId } from "./ops-access.service.js";
  * been converted or six months have passed, and then only with a recorded approval. Whatever removes them must call
  * `assertRetirementApproved` first.
  */
-const { enrichmentWorkbooks, workbookLegacyConversions, workbooks, auditLogs } = schema;
+const { enrichmentWorkbooks, workbookLegacyConversions, workbooks, auditLogs, entitlements } = schema;
 
 export const RETIREMENT_MONTHS = 6;
 export const RETIREMENT_ENTITY = "legacy_workbook_retirement";
@@ -63,7 +63,8 @@ export interface RetirementStatus {
 export async function retirementStatus(db: Db, config: Pick<Env, "WORKBOOKS_V2_GA_DATE">, now = new Date()): Promise<RetirementStatus> {
   const gaDate = config.WORKBOOKS_V2_GA_DATE || null;
   const [total] = await db.select({ n: count() }).from(enrichmentWorkbooks);
-  // Converted means the new workbook is there now: one that was deleted again does not count.
+  // Converted means the new workbook is there now and holds what the old one does: not one deleted again, not one of
+  // a workspace whose old workbooks are in use again, and not one the old workbook has been run or changed since.
   const [unconverted] = await db
     .select({ n: count() })
     .from(enrichmentWorkbooks)
@@ -77,7 +78,10 @@ export async function retirementStatus(db: Db, config: Pick<Env, "WORKBOOKS_V2_G
             eq(workbookLegacyConversions.legacyWorkbookId, enrichmentWorkbooks.id),
             eq(workbookLegacyConversions.workspaceId, enrichmentWorkbooks.workspaceId),
             eq(workbookLegacyConversions.status, "completed"),
-            isNull(workbooks.deletedAt)
+            isNull(workbooks.deletedAt),
+            sql`${enrichmentWorkbooks.updatedAt} <= ${workbookLegacyConversions.finishedAt}`,
+            sql`NOT EXISTS (SELECT 1 FROM enrichment_workbook_runs r WHERE r.workbook_id = ${enrichmentWorkbooks.id} AND r.queued_at > ${workbookLegacyConversions.finishedAt})`,
+            sql`EXISTS (SELECT 1 FROM ${entitlements} e WHERE e.workspace_id = ${enrichmentWorkbooks.workspaceId} AND e.key = 'feature.workbooks_v2' AND e.value = 'true'::jsonb)`
           )
         )})`
     );
@@ -126,11 +130,15 @@ export async function approveRetirement(db: Db, config: Env, approver: string, n
   return status;
 }
 
-/** For whatever removes the old routes or tables: throws unless the gate is passed now and an approval is on record. */
+/** For whatever removes the old routes or tables: throws, and records why, unless the gate is passed now and an approval is on record. */
 export async function assertRetirementApproved(db: Db, config: Env, now = new Date()): Promise<void> {
   const home = await auditHome(db, config);
   const status = await retirementStatus(db, config, now);
-  if (!status.eligible) throw new RetirementRefused(`The old workbooks can't be removed yet: ${status.reason}.`);
+  const blocked = async (reason: string, message: string): Promise<never> => {
+    await record(db, home, "legacy_workbooks.removal_blocked", { reason, status });
+    throw new RetirementRefused(message);
+  };
+  if (!status.eligible) await blocked(status.reason, `The old workbooks can't be removed yet: ${status.reason}.`);
   const [approval] = await db
     .select({ after: auditLogs.afterState })
     .from(auditLogs)
@@ -138,5 +146,5 @@ export async function assertRetirementApproved(db: Db, config: Env, now = new Da
     .orderBy(desc(auditLogs.createdAt))
     .limit(1);
   // An approval given for another GA date was given for another gate.
-  if ((approval?.after as { status?: RetirementStatus } | undefined)?.status?.gaDate !== status.gaDate) throw new RetirementRefused("No approval is on record.");
+  if ((approval?.after as { status?: RetirementStatus } | undefined)?.status?.gaDate !== status.gaDate) await blocked("no_approval", "No approval is on record.");
 }

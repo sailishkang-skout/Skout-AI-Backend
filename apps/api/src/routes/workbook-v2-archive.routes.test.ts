@@ -534,7 +534,10 @@ describe.skipIf(!hasDatabase)("Legacy workbook archive, conversion and retiremen
             await tx.execute(dsql`
               WITH made AS (
                 INSERT INTO workbooks (workspace_id, name, archived_source_id) SELECT workspace_id, 'converted', id FROM enrichment_workbooks RETURNING id, workspace_id, archived_source_id)
-              INSERT INTO workbook_legacy_conversions (workspace_id, legacy_workbook_id, workbook_id, status) SELECT workspace_id, archived_source_id, id, 'completed' FROM made`);
+              INSERT INTO workbook_legacy_conversions (workspace_id, legacy_workbook_id, workbook_id, status, finished_at) SELECT workspace_id, archived_source_id, id, 'completed', now() + interval '1 day' FROM made`);
+            await tx.execute(dsql`
+              INSERT INTO entitlements (workspace_id, key, value, source) SELECT DISTINCT workspace_id, 'feature.workbooks_v2', 'true'::jsonb, 'test' FROM enrichment_workbooks
+              ON CONFLICT (workspace_id, key) DO UPDATE SET value = 'true'::jsonb`);
             const ga = { WORKBOOKS_V2_GA_DATE: "2027-03-01" };
             expect(await retirementStatus(tx, ga, on("2027-03-02"))).toMatchObject({ eligible: true, reason: "all_converted", unconverted: 0 });
             await tx.execute(dsql`UPDATE workbooks SET deleted_at = now() WHERE archived_source_id = ${f.id}::uuid`);
@@ -565,6 +568,178 @@ describe.skipIf(!hasDatabase)("Legacy workbook archive, conversion and retiremen
     it("removes nothing itself", async () => {
       const [tables] = await sql`select count(*)::int as n from information_schema.tables where table_schema = 'public' and table_name in ('enrichment_workbooks', 'enrichment_workbook_runs', 'workbook_column_definitions', 'workbook_column_values')`;
       expect(tables!.n).toBe(4);
+    });
+  });
+
+  // ── Closure of WB2-100 to WB2-102 ───────────────────────────────────────────
+
+  /** An old workbook whose run targeted `count` people, each with an activation. */
+  async function sized(u: User, count: number, snapshot: (i: number) => Record<string, unknown> = (i) => ({ fullName: `Person ${i}` })) {
+    const [list] = await db.insert(lists).values({ workspaceId: u.workspaceId, name: "Sized" }).returning();
+    const tag = randomUUID().slice(0, 8);
+    const targets = Array.from({ length: count }, (_, i) => `s-${tag}-${i}`);
+    await db.insert(prospectActivations).values(targets.map((prospectId, i) => ({ workspaceId: u.workspaceId, prospectId, companyId: `c-${prospectId}`, snapshot: snapshot(i) })));
+    const [book] = await db.insert(enrichmentWorkbooks).values({ workspaceId: u.workspaceId, name: "Sized", fields: ["email"] }).returning();
+    const [batch] = await db.insert(enrichmentBatches).values({ workspaceId: u.workspaceId, listId: list!.id, total: count, status: "completed" }).returning();
+    const [run] = await db.insert(enrichmentWorkbookRuns).values({ workbookId: book!.id, workspaceId: u.workspaceId, listId: list!.id, mode: "scheduled", targetProspectIds: targets, batchId: batch!.id, status: "completed", totalRows: count }).returning();
+    return { id: book!.id, listId: list!.id, runId: run!.id, batchId: batch!.id, targets };
+  }
+
+  async function erase(u: User, subjectEmail: string) {
+    const made = await call(u, "POST", "/dsar", { requestType: "erasure", subjectEmail });
+    expect(made.statusCode, made.body).toBeLessThan(300);
+    const done = await call(u, "PATCH", `/dsar/${made.json().data?.id ?? made.json().id}`, { status: "completed" });
+    expect(done.statusCode, done.body).toBe(200);
+  }
+
+  describe("erasure and old workbooks (SEC-8)", () => {
+    it("erases someone known only by an address an old run found, and keeps them out of a later conversion", async () => {
+      const u = await user();
+      const f = await sized(u, 3);
+      const [ada, , cy] = f.targets as [string, string, string];
+      const email = `only-found-${suffix}-${n}@found.example`;
+      for (const prospectId of [ada, cy]) await db.insert(listMembers).values({ listId: f.listId, prospectId });
+      const [job] = await db.insert(enrichmentJobs).values({ workspaceId: u.workspaceId, prospectId: ada, batchId: f.batchId, status: "completed" }).returning();
+      await db.insert(enrichmentResults).values({ ...result("email", { fieldValue: email, isPrimary: true }), enrichmentJobId: job!.id, workspaceId: u.workspaceId, prospectId: ada });
+
+      await erase(u, email);
+
+      expect(await db.select().from(enrichmentResults).where(eq(enrichmentResults.workspaceId, u.workspaceId))).toEqual([]);
+      const csv = (await call(u, "GET", `/workbooks-v2/archive/${f.id}/export`)).body;
+      expect(csv).not.toContain("Person 0");
+      const done = await converted(u, f.id);
+      expect((await grid(done.workbookId)).rows.map((r) => r.prospectId).sort()).toEqual(f.targets.slice(1).sort());
+    });
+
+    for (const [how, remove] of [
+      ["a data subject erasure", async (u: User, prospectId: string) => erase(u, `${prospectId}@person.example`)],
+      ["deleting the person", async (u: User, prospectId: string) => expect((await call(u, "DELETE", `/enrichment/people/${prospectId}`)).statusCode).toBe(200)],
+    ] as const) {
+      it(`keeps someone removed by ${how} out of a conversion already under way`, async () => {
+        const u = await user();
+        const ids: string[] = [];
+        const f = await sized(u, CONVERSION_CHUNK + 3, (i) => ({ fullName: `Person ${i}` }));
+        ids.push(...f.targets);
+        const late = ids.at(-1)!;
+        await db.update(prospectActivations).set({ snapshot: { fullName: "Late Leaver", email: `${late}@person.example` } }).where(and(eq(prospectActivations.workspaceId, u.workspaceId), eq(prospectActivations.prospectId, late)));
+        await convert(u, f.id);
+        let removed = false;
+        await runConversionJob(db, queued.at(-1)!, true, async () => {
+          if (removed) return;
+          removed = true;
+          await remove(u, late);
+        });
+        const state = await archived(u, f.id);
+        expect(state.conversion, JSON.stringify(state.conversion)).toMatchObject({ status: "completed", excluded: 1 });
+        const rows = await db.select().from(workbookRows).where(eq(workbookRows.workbookId, state.conversion.workbookId));
+        expect(rows.map((r) => r.prospectId)).not.toContain(late);
+        expect(rows).toHaveLength(CONVERSION_CHUNK + 2);
+        const [record] = await sql`select plan::text as plan from workbook_legacy_conversions where legacy_workbook_id = ${f.id}`;
+        expect(record!.plan ?? "").not.toContain(late);
+      });
+    }
+
+    it("removes what old AI columns recorded as evidence about the person", async () => {
+      const u = await user();
+      const f = await sized(u, 2, (i) => ({ fullName: `Person ${i}`, email: `ai-${i}-${suffix}-${n}@person.example` }));
+      const about = (prospectId: string) => ({ workspaceId: u.workspaceId, entityType: "prospect", entityId: prospectId, attribute: "pitch", value: "About them", source: "workbook_ai_research", observedAt: new Date(), confidence: "0.700", method: "workbook_column_compute" });
+      await db.insert(schema.evidenceLedger).values(f.targets.map(about) as never);
+      await erase(u, `ai-0-${suffix}-${n}@person.example`);
+      const left = await db.select({ id: schema.evidenceLedger.entityId }).from(schema.evidenceLedger).where(and(eq(schema.evidenceLedger.workspaceId, u.workspaceId), eq(schema.evidenceLedger.source, "workbook_ai_research")));
+      expect(left.map((r) => r.id)).toEqual([f.targets[1]]);
+    });
+
+    it("leaves a part-finished run able to carry on with everyone else", async () => {
+      const u = await user(false);
+      const f = await sized(u, 3, (i) => ({ fullName: `Person ${i}`, email: `run-${i}-${suffix}-${n}@person.example` }));
+      await db.update(enrichmentWorkbookRuns).set({ status: "paused", processedRows: 1 }).where(eq(enrichmentWorkbookRuns.id, f.runId));
+      await erase(u, `run-0-${suffix}-${n}@person.example`);
+      const [run] = await db.select().from(enrichmentWorkbookRuns).where(eq(enrichmentWorkbookRuns.id, f.runId));
+      const left = (run!.targetProspectIds as string[]).slice(run!.processedRows);
+      expect(left).toEqual(f.targets.slice(1));
+      expect(JSON.stringify(run!.targetProspectIds)).not.toContain(f.targets[0]);
+    });
+  });
+
+  describe("a large archive", () => {
+    it("opens the old grid of a run with more people than one query can name", async () => {
+      const u = await user();
+      const f = await sized(u, 2);
+      const many = [...f.targets, ...Array.from({ length: 70_000 }, (_, i) => `absent-${i}`)];
+      await db.update(enrichmentWorkbookRuns).set({ targetProspectIds: many, totalRows: many.length }).where(eq(enrichmentWorkbookRuns.id, f.runId));
+      const res = await call(u, "GET", `/workbooks/${f.id}/runs/${f.runId}/rows`);
+      expect(res.statusCode, res.body.slice(0, 200)).toBe(200);
+      expect(res.json().data).toHaveLength(many.length);
+      expect(res.json().data[1].fullName).toBe("Person 1");
+    }, 60_000);
+  });
+
+  describe("who may see an archive", () => {
+    it("lets a viewer open it and nothing else", async () => {
+      const u = await user();
+      const f = await fixture(u);
+      const [role] = await db.insert(schema.roles).values({ workspaceId: u.workspaceId, key: `viewer-${randomUUID().slice(0, 8)}`, name: "Reads only", isSystem: false }).returning();
+      await db.insert(schema.rolePermissions).values({ roleId: role!.id, permissionKey: "enrichment:read" });
+      await db.delete(workspaceMemberRoles).where(eq(workspaceMemberRoles.userId, u.userId));
+      await db.insert(workspaceMemberRoles).values({ workspaceId: u.workspaceId, userId: u.userId, roleId: role!.id });
+      await db.update(workspaceMembers).set({ role: "member" }).where(eq(workspaceMembers.userId, u.userId));
+      invalidateWorkspaceAccess(u.workspaceId);
+      for (const url of ["/workbooks-v2/archive", `/workbooks-v2/archive/${f.id}`, `/workbooks/${f.id}`, `/workbooks/${f.id}/runs`]) expect((await call(u, "GET", url)).statusCode, url).toBe(200);
+      expect((await call(u, "GET", `/workbooks-v2/archive/${f.id}/export`)).statusCode).toBe(403);
+      expect((await convert(u, f.id)).statusCode).toBe(403);
+      expect((await call(u, "PATCH", `/workbooks/${f.id}`, { name: "x" })).statusCode).toBe(403);
+      expect(queued).toEqual([]);
+    });
+  });
+
+  describe("the retirement gate", () => {
+    const ga = { WORKBOOKS_V2_GA_DATE: "2027-03-01" };
+    const when = new Date("2027-03-02T12:00:00Z");
+    /** How many of this workspace's old workbooks the gate still counts. */
+    async function waiting(workspaceId: string) {
+      const undo = new Error("undo");
+      let count = -1;
+      await db
+        .transaction(
+          async (rawTx) => {
+            const tx = rawTx as unknown as Db;
+            await tx.execute(dsql`DELETE FROM enrichment_workbooks WHERE workspace_id <> ${workspaceId}::uuid`);
+            count = (await retirementStatus(tx, ga, when)).unconverted;
+            throw undo;
+          },
+          { isolationLevel: "repeatable read" }
+        )
+        .catch((error) => {
+          if (error !== undo) throw error;
+        });
+      return count;
+    }
+
+    it("does not count a conversion where the old workbooks are in use again", async () => {
+      const u = await user();
+      const f = await fixture(u);
+      await converted(u, f.id);
+      expect(await waiting(u.workspaceId)).toBe(0);
+      await switchV2(u.workspaceId, false);
+      expect(await waiting(u.workspaceId)).toBe(1);
+    });
+
+    it("does not count a conversion the old workbook has moved on from", async () => {
+      const u = await user();
+      const f = await fixture(u);
+      await converted(u, f.id);
+      await db.insert(enrichmentWorkbookRuns).values({ workbookId: f.id, workspaceId: u.workspaceId, listId: f.listId, mode: "scheduled", targetProspectIds: [], status: "completed", queuedAt: new Date(Date.now() + 1_000) });
+      expect(await waiting(u.workspaceId)).toBe(1);
+    });
+
+    it("records why removal was refused", async () => {
+      const u = await user();
+      await fixture(u);
+      const closed = { ...config, INTERNAL_WORKSPACE_ID: u.workspaceId };
+      await expect(assertRetirementApproved(db, closed, when)).rejects.toThrow("ga_date_not_set");
+      await expect(assertRetirementApproved(db, { ...closed, WORKBOOKS_V2_GA_DATE: "2020-01-01" }, when)).rejects.toThrow("No approval");
+      const records = await db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, u.workspaceId), eq(auditLogs.action, "legacy_workbooks.removal_blocked"))).orderBy(asc(auditLogs.createdAt));
+      expect(records.map((r) => (r.afterState as { reason: string }).reason)).toEqual(["ga_date_not_set", "no_approval"]);
     });
   });
 });

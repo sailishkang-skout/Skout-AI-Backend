@@ -14,6 +14,8 @@ import { writeCopsAudit } from "./cops-platform.service.js";
 import { recordWorkbookActivity, type ActivityActor } from "./workbook-activity-log.js";
 import { csvLine, csvRecords, type CsvDelimiter } from "./workbook-import-csv.js";
 import { saveStream, withTempFile, type ImportStorage } from "./workbook-import-storage.js";
+import { lockAgainstErasure } from "./legacy-workbook-access.js";
+import { ERASED_TARGET } from "./legacy-workbook-erased.js";
 import { stopExportsBeingWritten } from "./workbook-exports.service.js";
 import { cancelImport } from "./workbook-imports.service.js";
 import { linkedinKey } from "./workbook-suppression.service.js";
@@ -64,7 +66,15 @@ export async function erasureSubject(db: Db, workspaceId: string, known: { email
         .from(prospectActivations)
         .where(and(eq(prospectActivations.workspaceId, workspaceId), or(...activationMatch)))
     : [];
-  const prospects = unique([known.prospectId, ...activations.map((a) => a.prospectId)]);
+  // Someone an old workbook's run found by this address may be known by it nowhere else.
+  const found = email
+    ? ((await db.execute(sql`
+        SELECT DISTINCT r.prospect_id FROM enrichment_results r
+        JOIN enrichment_jobs j ON j.id = r.enrichment_job_id AND j.workspace_id = r.workspace_id
+        WHERE r.workspace_id = ${workspaceId}::uuid AND r.field_name = 'email' AND lower(btrim(r.field_value)) = ${email}
+          AND j.batch_id IN (SELECT batch_id FROM enrichment_workbook_runs WHERE workspace_id = ${workspaceId}::uuid AND batch_id IS NOT NULL)`)) as unknown as Array<{ prospect_id: string }>)
+    : [];
+  const prospects = unique([known.prospectId, ...activations.map((a) => a.prospectId), ...found.map((f) => f.prospect_id)]);
 
   const contactMatch: SQL[] = [];
   if (email) contactMatch.push(sql`lower(btrim(${contacts.email})) = ${email}`);
@@ -203,7 +213,16 @@ async function scrubRunRows(tx: Db, workbookId: string, rowIds: number[], subjec
     WHERE r.id = x.run_id AND r.workbook_id = ${workbookId}::uuid AND x.result IS NOT NULL AND (${sql.join(mentions, sql` OR `)})`);
 }
 
-/** The person's results in old workbooks: their place in each run's targets, what each run found, and the extra columns. */
+/** A JSON list of prospect ids with the erased ones blanked in place. */
+const blanked = (column: SQL, ids: string[]) =>
+  sql`(SELECT coalesce(jsonb_agg(CASE WHEN t.id IN ${list(ids)} THEN ${ERASED_TARGET}::text ELSE t.id END ORDER BY t.at), '[]'::jsonb) FROM jsonb_array_elements_text(${column}) WITH ORDINALITY AS t (id, at))`;
+const mentionsAny = (column: SQL, ids: string[]) => sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(${column}) AS t (id) WHERE t.id IN ${list(ids)})`;
+
+/**
+ * The person's data in old workbooks: their place in each run's targets, what each run found, the extra columns, the
+ * evidence AI columns recorded, their membership of the lists old runs used (a conversion takes its rows from those),
+ * and their place in conversion plans.
+ */
 async function eraseFromLegacyWorkbooks(tx: Db, workspaceId: string, subject: ErasureSubject): Promise<number> {
   let removed = 0;
   const ids = subject.prospectIds;
@@ -220,10 +239,17 @@ async function eraseFromLegacyWorkbooks(tx: Db, workspaceId: string, subject: Er
     WHERE j.workspace_id = ${workspaceId}::uuid AND j.prospect_id IN ${list(ids)}
       AND j.batch_id IN (SELECT batch_id FROM enrichment_workbook_runs WHERE workspace_id = ${workspaceId}::uuid AND batch_id IS NOT NULL)
     RETURNING j.id`);
+  await tx.execute(sql`DELETE FROM evidence_ledger e WHERE e.workspace_id = ${workspaceId}::uuid AND e.source = 'workbook_ai_research' AND e.entity_type = 'prospect' AND e.entity_id IN ${list(ids)}`);
   await tx.execute(sql`
-    UPDATE enrichment_workbook_runs r
-    SET target_prospect_ids = coalesce((SELECT jsonb_agg(t) FROM jsonb_array_elements_text(r.target_prospect_ids) t WHERE t NOT IN ${list(ids)}), '[]'::jsonb)
-    WHERE r.workspace_id = ${workspaceId}::uuid AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(r.target_prospect_ids) t WHERE t IN ${list(ids)})`);
+    DELETE FROM list_members m USING lists l
+    WHERE l.id = m.list_id AND l.workspace_id = ${workspaceId}::uuid AND m.prospect_id IN ${list(ids)}
+      AND l.id IN (SELECT list_id FROM enrichment_workbook_runs WHERE workspace_id = ${workspaceId}::uuid)`);
+  const targets = sql`r.target_prospect_ids`;
+  await tx.execute(sql`UPDATE enrichment_workbook_runs r SET target_prospect_ids = ${blanked(targets, ids)} WHERE r.workspace_id = ${workspaceId}::uuid AND ${mentionsAny(targets, ids)}`);
+  const planned = sql`c.plan -> 'prospectIds'`;
+  await tx.execute(sql`
+    UPDATE workbook_legacy_conversions c SET plan = jsonb_set(c.plan, '{prospectIds}', ${blanked(planned, ids)})
+    WHERE c.workspace_id = ${workspaceId}::uuid AND c.plan IS NOT NULL AND ${mentionsAny(planned, ids)}`);
   return removed;
 }
 
@@ -235,6 +261,7 @@ async function eraseFromLegacyWorkbooks(tx: Db, workspaceId: string, subject: Er
 export async function eraseFromWorkbooks(tx: Db, actor: ActivityActor, subject: ErasureSubject): Promise<ErasureCounts> {
   const totals: ErasureCounts = { rowsRemoved: 0, cellsCleared: 0, workbooks: 0, legacyResultsRemoved: 0 };
   if (isEmpty(subject)) return totals;
+  await lockAgainstErasure(tx, actor.workspaceId, "eraser");
   // In id order, so two erasures cannot each hold what the other wants.
   const books = await tx.select({ id: workbooks.id }).from(workbooks).where(eq(workbooks.workspaceId, actor.workspaceId)).orderBy(asc(workbooks.id)).for("no key update");
   for (const { id } of books) {
