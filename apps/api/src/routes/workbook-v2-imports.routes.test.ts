@@ -999,4 +999,69 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CSV import", () => {
       }
     });
   });
+
+  describe("a person erased while an import is under way (SEC-8)", () => {
+    const target = `erased-${suffix}@x.com`;
+    async function erase(u: User, subjectEmail: string) {
+      const send = (method: "POST" | "PATCH", url: string, payload: object) => app.inject({ method, url, remoteAddress: u.ip, headers: u.headers, payload });
+      const made = await send("POST", "/api/v1/dsar", { requestType: "erasure", subjectEmail });
+      expect(made.statusCode, made.body).toBeLessThan(300);
+      const done = await send("PATCH", `/api/v1/dsar/${made.json().data?.id ?? made.json().id}`, { status: "completed" });
+      expect(done.statusCode, done.body).toBe(200);
+    }
+    const mentions = async (b: Book, importId: string, u: User) => {
+      const rows = JSON.stringify((await stored(b)).map((r) => r.values));
+      const skipped = (await status(u, b.id, importId)).report.available ? (await report(u, b.id, importId)).join("\n") : "";
+      return `${rows}\n${skipped}\n${JSON.stringify(await issuesOf(importId))}`.toLowerCase();
+    };
+
+    it("leaves their lines out of an import still waiting for its worker, and says so without naming them", async () => {
+      const u = await user();
+      const b = await book(u);
+      const id = await queuedImport(u, b, [...people(1_100), `Gone,${target.toUpperCase()}`, "Last,last@x.com"]);
+      await erase(u, target);
+      await work(id);
+      expect(await status(u, b.id, id)).toMatchObject({ status: "completed", counts: { processed: 1_102, imported: 1_101, skipped: 1 } });
+      expect(await mentions(b, id, u)).not.toContain("erased-");
+      expect((await report(u, b.id, id)).join("\n")).toContain("data was erased");
+    });
+
+    it("does so when the import failed part-way, the person was erased, and a retry carries on", async () => {
+      const u = await user();
+      const b = await book(u);
+      const rows = withBoomAt([`Early,${target}`, ...people(4_000, "r"), `Late,${target}`], 2_499);
+      const id = await queuedImport(u, b, rows);
+      await failingAtBoom(() => expect(work(id)).rejects.toThrow());
+      expect((await stored(b))[0]!.values.name).toBe("Early");
+      await erase(u, target);
+      // A worker that starts afresh, knowing nothing but what is stored.
+      await work(id);
+      expect(await status(u, b.id, id)).toMatchObject({ status: "completed", counts: { processed: 4_002 } });
+      expect(await stored(b)).toHaveLength(4_000);
+      expect(await mentions(b, id, u)).not.toContain("erased-");
+    });
+
+    it("keeps someone else's line, without the mention of the erased person", async () => {
+      const u = await user();
+      const b = await book(u);
+      const imp = await uploaded(u, b.id, csv("Name,Email,Notes", [...Array.from({ length: 1_001 }, (_, i) => `n${i},n${i}-${suffix}@x.com,none`), `Boss,boss@x.com,${target}`, `Dup,boss@x.com,${target}`]));
+      const res = await confirm(u, b.id, imp.id, [{ header: 0, columnId: b.col.name }, { header: 1, columnId: b.col.email }, { header: 2, columnId: b.col.notes }], { key: "email" });
+      expect(res.statusCode, res.body).toBe(202);
+      await erase(u, target);
+      await work(imp.id);
+      const boss = (await stored(b)).find((r) => r.values.name === "Boss")!;
+      expect(boss.values).toEqual({ name: "Boss", email: "boss@x.com" });
+      expect(await mentions(b, imp.id, u)).not.toContain("erased-");
+    });
+
+    it("imports a file confirmed after the erasure as before, marked suppressed", async () => {
+      const u = await user();
+      const b = await book(u);
+      await erase(u, target);
+      const id = await queuedImport(u, b, [...people(1_001, "s"), `Again,${target}`]);
+      await work(id);
+      expect(await status(u, b.id, id)).toMatchObject({ status: "completed", counts: { imported: 1_002, skipped: 0 } });
+      expect((await stored(b)).filter((r) => r.suppressed).map((r) => r.values.name)).toEqual(["Again"]);
+    });
+  });
 });

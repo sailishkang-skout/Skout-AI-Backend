@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { and, eq, inArray, like } from "drizzle-orm";
+import { and, eq, inArray, like, isNull } from "drizzle-orm";
 import { createDb, schema } from "@skout/db";
 import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv, type Env } from "../config/env.js";
@@ -83,6 +83,34 @@ describe.skipIf(!hasDatabase)("Workbooks security review findings", () => {
       [u.userId, "/api/v1/workbooks/:id"],
       [u.userId, "/api/v1/workbooks/:id/runs"],
     ]);
+  });
+
+  /** M5: old runs spend credits, so they need `enrichment.run`, as runs do in Workbooks V2 (WB-2). */
+  it("lets a member without the run permission read and edit old workbooks, but spend nothing through them", async () => {
+    const u = await user();
+    const f = await oldWorkbook(u);
+    const [run] = await db.insert(schema.enrichmentWorkbookRuns).values({ workbookId: f.id, workspaceId: u.workspaceId, listId: f.listId, mode: "sample", targetProspectIds: ["p"], status: "paused", failedRows: 1 }).returning();
+    const [member] = await db.select().from(schema.roles).where(and(eq(schema.roles.key, "member"), isNull(schema.roles.workspaceId)));
+    await db.update(schema.workspaceMembers).set({ role: "member" }).where(eq(schema.workspaceMembers.userId, u.userId));
+    await db.delete(schema.workspaceMemberRoles).where(eq(schema.workspaceMemberRoles.userId, u.userId));
+    await db.insert(schema.workspaceMemberRoles).values({ workspaceId: u.workspaceId, userId: u.userId, roleId: member!.id });
+    invalidateWorkspaceAccess(u.workspaceId);
+    const runs = () => db.select().from(schema.enrichmentWorkbookRuns).where(eq(schema.enrichmentWorkbookRuns.workbookId, f.id));
+    const before = await runs();
+    for (const url of [`/workbooks/${f.id}`, `/workbooks/${f.id}/runs`, `/workbooks/${f.id}/runs/${run!.id}/rows`]) expect((await call(u, "GET", url)).statusCode, url).toBe(200);
+    expect((await call(u, "PATCH", `/workbooks/${f.id}`, { name: "Edited" })).statusCode).toBe(200);
+    for (const [url, body] of [
+      [`/workbooks/${f.id}/runs`, { listId: f.listId, mode: "sample" }],
+      [`/workbooks/${f.id}/runs/${run!.id}/resume`, {}],
+      [`/workbooks/${f.id}/runs/${run!.id}/rerun-failed`, {}],
+    ] as const) expect((await call(u, "POST", url, body)).statusCode, url).toBe(403);
+    const tools = createWorkspaceToolRunner(db, config, u.workspaceId, false, "skout", u.userId, true);
+    expect(JSON.parse(await tools.run("start_enrichment_run", { workbookId: f.id, listId: f.listId, mode: "sample" }))).toMatchObject({ error: "permission_denied" });
+    expect(await runs()).toEqual(before);
+    expect(await db.select().from(schema.creditTransactions).where(and(eq(schema.creditTransactions.workspaceId, u.workspaceId), eq(schema.creditTransactions.kind, "consume")))).toEqual([]);
+    // Stopping a run spends nothing, so it needs no more than before.
+    await db.update(schema.enrichmentWorkbookRuns).set({ status: "running" }).where(eq(schema.enrichmentWorkbookRuns.id, run!.id));
+    expect((await call(u, "POST", `/workbooks/${f.id}/runs/${run!.id}/pause`, {})).statusCode).toBe(200);
   });
 
   it("gives the assistant no more permission than the person using it", async () => {
