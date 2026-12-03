@@ -1,0 +1,77 @@
+Workbooks V2 final audit: browser checks, 3 December 2026.
+Local stack: backend develop 3af67f48, frontend develop e59afe3 (production builds), PostgreSQL 16, Redis, stand-in data
+providers, a stand-in AI reply, a local mail catcher. Made-up people only. Nothing deployed was used.
+Each line: area | check | what was observed. Checks that failed first through mistakes in the test script are shown by their passing rerun.
+
+flag-off | V2 page refuses with the switch off | This isn't on your plan
+flag-off | old workbooks page still works with the switch off | old page shown
+flag-off | API refuses V2 with the switch off | 403
+list-and-start | list page with create button | Archived workbooks
+list-and-start | create a workbook from the list | created
+list-and-start | first-use tour appears and can be dismissed | Add rows
+list-and-start | empty workbook offers three starting points | Upload CSV / Add from a Skout list / Paste rows / This workbook has no columns yet. Click here and paste, or add a column.
+csv-import | upload, mapping suggested, preview | Add rows from a CSV file / Up to 100,000 rows and 50 MB. UTF-8, with the column names on the first line. / people.csv has 132 rows. Nothing is added until you confirm. / Skip duplicates by
+csv-import | stored import counts and skipped-rows report | status awaiting_confirmation counts {"total":132,"processed":0,"imported":0,"duplicates":0,"skipped":0,"failed":0} report 404 0 lines
+csv-import | import with domain dedupe | Completed / Imported / Duplicates skipped / Empty rows skipped / 110 rows were added to the workbook. / Download skipped rows (22)
+csv-import | stored counts and skipped-rows report | counts {"total":132,"processed":132,"imported":110,"duplicates":21,"skipped":1,"failed":0} | report 200: "Line in file","Result","Reason","Full name","Company","Company domain"
+csv-import | rows and counts visible in the grid | 110 rows
+enrichment | cost preview for first 10 rows | Run “Find work email” | Which rows | All rows | Rows where this column is empty | Rows that failed | First 10 rows | Rows that will run | 10 | Skipped: condition not met | 0 | Skipped: missing inputs | 0 | Skipped: suppressed or opted out | 0 | Most Data Credits this could cost | 10 | Typical, from recent results | Not enough history yet | Your Data Credit balance | 1,000 | Data Credits are charged only when a value
+enrichment | start the run and watch cells fill without reload | status completed; counts {"queued":0,"running":0,"found":7,"notFound":2,"skipped":0,"error":1,"cancelled":0}; credits used 7 of max 10; 6 s
+enrichment | retry failed rows from the preview | Run “Find work email” | Which rows | All rows | Rows where this column is empty | Rows that failed | First 10 rows | Rows that will run | 1 | Skipped: condition not met | 0 | Skipped: missing inputs |
+enrichment | ledger matches the runs | credits used by runs 7; balance {"balance":993,"updatedAt":"2026-12-03T14:25:54.083Z"}
+enrichment | activity feed lists the runs | run.finished, run.started, column.added, rows.added
+enrichment | insufficient balance offers a partial run | offered; run completed; charged 0; balance 3 -> 3
+run-control | partial run on a balance of 3 credits | run paused; charged 3; balance 3 -> 0; screen: Paused / 3 of at most 30 Data Credits used / Paused: Not enough Data Credits for the next rows of this run. Buy credits in Settings → Workspace, then choose Resume.
+run-control | LinkedIn profile and Company domain columns: what a run says | LinkedIn profile: No data source is available for this column. Check its sources in column settings. ; start disabled=true || Domain from name: No data source is available for this column. Check its sources in column settings. ; start disabled=true
+run-control | pause, resume and cancel from the runs panel | paused at 32 rows (unchanged 5 s later); resumed to 110; cancelled; counts {"queued":0,"running":0,"found":0,"notFound":110,"skipped":0,"error":0,"cancelled":790}; charged 0
+columns | add column menu groups every type | Add a column | Input | Text | Number | Email | Web address | LinkedIn URL | Domain | Phone | Date | Checkbox | Enrichment | Find work email | Verify email | Find mobile or direct phone | Company data | LinkedIn profile | Company domain from name | AI | AI column | Formula | Extract domain | Split a name | Join columns | Change case | Trim and clean | Find and replace | If, then, else | Format a number | Part of a date | First value that isn't empty | Extract with a pattern | Actions | Add to sequence | Add to list | Push to CRM | Send to webhook
+columns | formula column from the menu computes without a run | 7 values, e.g. northwindfreight.example
+columns | send to webhook: private addresses refused when saving | 127.0.0.1:9443: Must be a public address, not a private IP Fix this, then try again. || 169.254.169.254: Must be a public address, not a private IP Fix this, then try again. || 10.0.0.5: Must be a public address, not a private IP Fix this, then try again.
+columns | push to CRM without a connection | Add column: Push to CRM | Column name | HubSpot only. Salesforce and Pipedrive aren’t available yet. | Records | Contacts | Companies | HubSpot’s fields could not be loaded. Connect HubSpot in Settings before pushing to it. Check the connection in Settings → CRM sync, then try again. | Try again | C
+columns | AI column: test on 3 rows writes no cells (stand-in model) | templates: A blank prompt, Personalised first line, ICP fit, Summarise company, Classify industry, Extract tech stack from website | test: Test row 1: Hello from the stand-in model | AI answer from this row’s values only; not checked against any source. | Tes | preview: Run “AI column” | Which rows | All rows | Rows where this column is empty | Rows that failed | First 10 rows | Rows that will run | 10 | Skipped: cond | run completed, 10 cells, AI actions 10, Data Credits 0
+columns | Only run if built from lists limits the preview | operators is empty, has a value, is, is not, contains, does not contain, is more than, is at least, is less than, is at most, is any of, is none of; preview skips 109 of 110 rows
+actions-and-sources | add to list over 100 rows: exact summary, blocked until ticked, then runs free | "Add 120 prospects to "Audit static list"." | blocked until ticked | run completed {"queued":0,"running":0,"found":120,"notFound":0,"skipped":0,"error":0,"cancelled":0} | list has 120 | credits 0
+actions-and-sources | activity feed after an action run | column.added, run.finished, run.started, rows.added
+actions-and-sources | add to sequence over 100 rows: summary names the sequence | Enrol 0 people in "Audit sequence ready".
+actions-and-sources | paste a block into new rows | 3 rows; column LinkedIn URL:linkedin_url
+actions-and-sources | inbound webhook: add rows with the token, refusals, no run | row added (200); wrong token 401; 1001 rows 413; 429 after 58 more requests; no run started; 121 rows
+actions-and-sources | source filter shows only rows from one source | 1 of 121 rows
+grid | search across the workbook | 1 of 110 rows
+grid | rename, freeze, move and hide a column | order Full name, Company domain, Employer, Find work email; Full name frozen; hidden=true; button "Columns (1 hidden)"
+grid | filter by a column, count shows filtered of total | 1 of 110 rows
+grid | edit a cell and undo it | edited then undone to https://www.linkedin.com/in/audit-one
+grid | type into the empty bottom row to add a row | 3 -> 4 rows
+grid | select several cells and copy as tab-separated text | "Priya Raman\tnorthwindfreight.example\nMarcus Whitfield\tbluepeaklabs.example\nElena Novak\tharboranalytics.example"
+grid | save the filter as a view and reload it | reload shows 110 rows; choosing the view shows 1 of 110 rows
+grid | sort on the server | Aisha Okoye, Daniel Mercer, Elena Novak | request undefined
+export | export all rows from the screen as a download | 118 lines; 6/6 hostile values prefixed with an apostrophe; header "Full name","Company domain","Find work email","Extract domain","Add to list","Add to sequence","AI column"
+export | export only the filtered rows | 1 row: "Elena Novak","harboranalytics.example","elena.novak@harboranalytics.example","harboranalytics.examp
+export | over 10,000 rows: emailed link that downloads the whole file | email "Your export is ready: Audit big" to <test account>; link opens the download; 10500 rows
+export | cancel a large export | status cancelled; no email sent
+export | exports are in the activity feed | 4 export entries
+small-screen | below 1280 px: notice and view only | "On screens narrower than 1280px, workbooks are view-only. You can look, search, filter, sort and export. To edit or run "; add rows, add column and run hidden; export still offered
+help | help page and video open; skip link first | video 149s 1280px, plays=true, caption tracks 1; 10 sections; first Tab: "Skip to content"
+archive-and-convert | old workbook is listed as archived | These workbooks were made before Workbooks V2. They are read only: you can look at them, export their results, or convert one to a new workbook. Converting copies rows, columns and past results, uses no credits and leaves the old workbook as it is. / Legacy recipe / Export results / Convert to new workbook
+archive-and-convert | old run and activate routes answer 409 pointing to Convert | 409/409: This workbook is archived and read-only. Use “Convert to new workbook” (Workbooks → Archived workbooks) to keep working
+archive-and-convert | convert from the screen: rows, columns and results, no charge | 25 rows; columns Full name(input), Title(input), Company(input), Company domain(input), LinkedIn URL(input), Company data(enrichment), Work email(enrichment), Email status(input); balance 500 -> 500
+lists-and-reuse | add rows from a Skout list from the screen | 120 rows linked to Skout people; columns Full name
+lists-and-reuse | a run on those rows reuses the stored email for free | preview: from your Skout data 0, to run 3, missing input 117, max credits 3
+permissions | a member sees and edits but cannot run | no Run button; "You don't have access to run columns or push to a CRM. Workspace owners and admins do; ask one of them."; run API 403; edit 200
+isolation | live changes route: same answer for own and foreign workbook with a bad query | bad query 422 for both; valid query by the other workspace 404
+archive-and-convert | converted cells carry the old results | Work email cell states {"empty":25}; example undefined; names ,
+archive-and-convert | converted workbook carries the people | 12 rows, 12 named (e.g. Veteran Person 0), 0 work emails carried; conversion notes on screen: false
+list-and-settings | list shows the columns WB-1 asks for | Name | Rows | Columns | Last run | Created by | Last edited | Actions | Audit main | Audit from list 2 | Audit from list | Audit big | Audit paste | Audit actions | Audit paste | Audit control 3 | Audit control 2 | Audit control | Audit partial
+list-and-settings | own provider key: a bad key is refused clearly and never comes back | fields 11; message: "Hunter.io rejected this key. Check it, and that it has API access: https://hunter.io/api-keys"
+list-and-settings | Apollo without a key says what to do | Add rows to “Audit paste” | Lists | Smart lists | Apollo | Google Sheets | Apollo isn’t connected. Add your workspace’s Apollo API key to import. | Open Settings → Integrations
+list-and-settings | Google Sheets without a connection says what to do | Add rows to “Audit paste” | Lists | Smart lists | Apollo | Google Sheets | Google Sheets isn’t set up on this server.
+list-and-settings | run notification in the bell | workbook.run.finished: Run finished: Audit actions · Add to list — Found 120, not found 0, skipped 0, errors 0. Credits used: 0.
+list-and-settings | a template makes a workbook with columns already added | First name(input), Last name(input), Company domain(input), LinkedIn URL(input), Work email(enrichment)
+list-and-settings | duplicate with rows, delete, listed as deleted, restore | copy made with its 4 rows, deleted (listed with a restore-until date), restored
+
+Confirmed by inspecting the screen or API after a script step failed:
+enrichment | adding Find work email from the menu saved the suggested name and domain mapping
+run-control | the cell details panel showed value, verification, confidence, credits charged, time found, source "Skout data"; no provider name
+
+Provider names in downloaded files (B2): while Workbooks V2 pages were open, the browser downloaded
+/app/_next/static/chunks/app/(dashboard)/enrichment/page-*.js, which names managed providers (MillionVerifier, ZeroBounce,
+NeverBounce, Hunter, Datagma and others). No Workbooks V2 API response or screen named a managed provider.
