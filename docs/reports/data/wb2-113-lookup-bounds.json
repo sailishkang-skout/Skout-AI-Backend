@@ -1,0 +1,92 @@
+{
+ "note": "Upper bound for ONE run over 1,000 rows eligible for every field, with every provider configured. Computed without any lookup, with placeholder keys.",
+ "providers": {
+  "old_company_data": [
+   "peopledatalabs",
+   "revenuebase",
+   "explorium",
+   "coresignal"
+  ],
+  "new_company_data": [
+   "pdl",
+   "revenuebase",
+   "explorium",
+   "coresignal"
+  ],
+  "old_find_email": [
+   "email-intel",
+   "hunter",
+   "wiza"
+  ],
+  "new_find_email": [
+   "email-intel",
+   "hunter",
+   "wiza"
+  ],
+  "old_verify_email": [
+   "email-intel",
+   "millionverifier",
+   "zerobounce",
+   "neverbounce"
+  ],
+  "new_verify_email": [
+   "email-intel",
+   "millionverifier",
+   "zerobounce",
+   "neverbounce",
+   "hunter"
+  ],
+  "old_find_phone": [
+   "datagma",
+   "wiza",
+   "kaspr",
+   "lusha",
+   "contactout",
+   "cognism"
+  ],
+  "new_find_phone": [
+   "datagma",
+   "wiza",
+   "kaspr",
+   "lusha",
+   "contactout",
+   "cognism"
+  ]
+ },
+ "differencesBetweenEngines": [
+  "email verifier: old email-intel \u2192 millionverifier \u2192 zerobounce \u2192 neverbounce; new email-intel \u2192 millionverifier \u2192 zerobounce \u2192 neverbounce \u2192 hunter"
+ ],
+ "callsForOneRun": {
+  "fewest": {
+   "company": 2000,
+   "email": 4000,
+   "phone": 2000
+  },
+  "most": {
+   "company": 8000,
+   "email": 25000,
+   "phone": 12000
+  },
+  "mostPerRow": 45,
+  "mostByProvider": {
+   "pdl company": 2000,
+   "revenuebase company": 2000,
+   "explorium company": 2000,
+   "coresignal company": 2000,
+   "email-intel findEmail": 2000,
+   "hunter findEmail": 2000,
+   "wiza findEmail": 2000,
+   "email-intel verify": 4000,
+   "millionverifier verify": 4000,
+   "zerobounce verify": 4000,
+   "neverbounce verify": 4000,
+   "hunter verify": 3000,
+   "datagma phone": 2000,
+   "wiza phone": 2000,
+   "kaspr phone": 2000,
+   "lusha phone": 2000,
+   "contactout phone": 2000,
+   "cognism phone": 2000
+  }
+ }
+}
