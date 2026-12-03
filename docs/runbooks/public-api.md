@@ -121,6 +121,10 @@ Workspaces with their own override keep it. Prices that only Workbooks use can't
 **Undo:** repeat step 4 with the old value, or `null` for the built-in default.
 **Tell:** Product, Customer Success, and customers before a price rises. Update the pricing page in the docs.
 
+## Before a release
+
+- The API docs use the released spec. CI compares the website's `src/content/api/openapi-v1.json` with `openapi/v1.json`: a warning on PRs and develop, a failure on main. If they differ, run `pnpm openapi:sync` in the website, merge that PR, and deploy the website with the API.
+
 ## What was tried
 
 | Runbook | Tried on a local test database |
