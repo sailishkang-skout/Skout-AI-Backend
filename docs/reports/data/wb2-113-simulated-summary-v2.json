@@ -1,0 +1,911 @@
+{
+ "mode": "simulated",
+ "environment": {
+  "node": "v24.12.0",
+  "platform": "darwin",
+  "executedAt": "2026-12-03T06:27:44.935Z"
+ },
+ "approvedBy": null,
+ "maxCalls": null,
+ "lookupsMade": 43251,
+ "rows": 1000,
+ "fields": [
+  "company",
+  "email",
+  "phone"
+ ],
+ "repeats": 3,
+ "complete": true,
+ "sample": {
+  "rows": 1000,
+  "eligible": {
+   "company": 1000,
+   "email": 1000,
+   "phone": 1000
+  },
+  "withLinkedin": 1000,
+  "withCompanyName": 1000,
+  "distinctDomains": 1000,
+  "problems": [
+   "1000 rows with a reserved or placeholder domain, which no real person has (row-0001, row-0002, row-0003, row-0004, row-0005, \u2026)"
+  ]
+ },
+ "sampleSha256": "c06fea096b2bd777bdda487e5638b34eaa268aa08cb7972851bafc5314409985",
+ "providers": {
+  "all": [
+   "simulated providers (deterministic, no network)"
+  ]
+ },
+ "differencesBetweenEngines": [],
+ "unitCostsGiven": false,
+ "runs": [
+  {
+   "run": 1,
+   "startedAt": "2026-12-03T06:27:43.816Z",
+   "finishedAt": "2026-12-03T06:27:44.183Z",
+   "rowsMeasured": 1000,
+   "complete": true,
+   "comparison": [
+    {
+     "field": "company",
+     "old": {
+      "eligible": 1000,
+      "found": 582,
+      "misses": 418,
+      "invalid": 0,
+      "errors": 0,
+      "findRatePct": 58.2
+     },
+     "new": {
+      "eligible": 1000,
+      "found": 582,
+      "misses": 418,
+      "invalid": 0,
+      "errors": 0,
+      "findRatePct": 58.2
+     },
+     "diffPoints": 0
+    },
+    {
+     "field": "email",
+     "old": {
+      "eligible": 1000,
+      "found": 505,
+      "misses": 275,
+      "invalid": 220,
+      "errors": 0,
+      "findRatePct": 50.5
+     },
+     "new": {
+      "eligible": 1000,
+      "found": 485,
+      "misses": 386,
+      "invalid": 129,
+      "errors": 0,
+      "findRatePct": 48.5
+     },
+     "diffPoints": -2
+    },
+    {
+     "field": "phone",
+     "old": {
+      "eligible": 1000,
+      "found": 384,
+      "misses": 616,
+      "invalid": 0,
+      "errors": 0,
+      "findRatePct": 38.4
+     },
+     "new": {
+      "eligible": 1000,
+      "found": 384,
+      "misses": 616,
+      "invalid": 0,
+      "errors": 0,
+      "findRatePct": 38.4
+     },
+     "diffPoints": 0
+    }
+   ],
+   "emailDiagnosis": {
+    "onlyOld": {
+     "total": 111,
+     "patternGuess": 111,
+     "byProvider": {},
+     "newOutcome": {
+      "miss": 111
+     }
+    },
+    "onlyNew": {
+     "total": 91,
+     "afterTurnedDown": 31,
+     "other": 60
+    }
+   },
+   "lookups": [
+    {
+     "engine": "new",
+     "operation": "company",
+     "provider": "sim-c1",
+     "calls": 1000,
+     "answered": 381,
+     "empty": 619,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "company",
+     "provider": "sim-c1",
+     "calls": 1000,
+     "answered": 381,
+     "empty": 619,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "company",
+     "provider": "sim-c2",
+     "calls": 619,
+     "answered": 201,
+     "empty": 418,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "company",
+     "provider": "sim-c2",
+     "calls": 619,
+     "answered": 201,
+     "empty": 418,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "findEmail",
+     "provider": "sim-a",
+     "calls": 1000,
+     "answered": 330,
+     "empty": 670,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "findEmail",
+     "provider": "sim-a",
+     "calls": 1000,
+     "answered": 330,
+     "empty": 670,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "findEmail",
+     "provider": "sim-b",
+     "calls": 736,
+     "answered": 219,
+     "empty": 517,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "findEmail",
+     "provider": "sim-b",
+     "calls": 670,
+     "answered": 199,
+     "empty": 471,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "findEmail",
+     "provider": "sim-c",
+     "calls": 577,
+     "answered": 105,
+     "empty": 472,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "findEmail",
+     "provider": "sim-c",
+     "calls": 471,
+     "answered": 85,
+     "empty": 386,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "phone",
+     "provider": "sim-p1",
+     "calls": 1000,
+     "answered": 196,
+     "empty": 804,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "phone",
+     "provider": "sim-p1",
+     "calls": 1000,
+     "answered": 196,
+     "empty": 804,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "phone",
+     "provider": "sim-p2",
+     "calls": 804,
+     "answered": 117,
+     "empty": 687,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "phone",
+     "provider": "sim-p2",
+     "calls": 804,
+     "answered": 117,
+     "empty": 687,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "phone",
+     "provider": "sim-p3",
+     "calls": 687,
+     "answered": 71,
+     "empty": 616,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "phone",
+     "provider": "sim-p3",
+     "calls": 687,
+     "answered": 71,
+     "empty": 616,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "verify",
+     "provider": "sim-v1",
+     "calls": 645,
+     "answered": 645,
+     "empty": 0,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "verify",
+     "provider": "sim-v1",
+     "calls": 1000,
+     "answered": 1000,
+     "empty": 0,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "verify",
+     "provider": "sim-v2",
+     "calls": 91,
+     "answered": 91,
+     "empty": 0,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "verify",
+     "provider": "sim-v3",
+     "calls": 7,
+     "answered": 7,
+     "empty": 0,
+     "errors": 0,
+     "estimatedCost": null
+    }
+   ],
+   "regressions": [
+    "email"
+   ]
+  },
+  {
+   "run": 2,
+   "startedAt": "2026-12-03T06:27:44.196Z",
+   "finishedAt": "2026-12-03T06:27:44.553Z",
+   "rowsMeasured": 1000,
+   "complete": true,
+   "comparison": [
+    {
+     "field": "company",
+     "old": {
+      "eligible": 1000,
+      "found": 582,
+      "misses": 418,
+      "invalid": 0,
+      "errors": 0,
+      "findRatePct": 58.2
+     },
+     "new": {
+      "eligible": 1000,
+      "found": 582,
+      "misses": 418,
+      "invalid": 0,
+      "errors": 0,
+      "findRatePct": 58.2
+     },
+     "diffPoints": 0
+    },
+    {
+     "field": "email",
+     "old": {
+      "eligible": 1000,
+      "found": 505,
+      "misses": 275,
+      "invalid": 220,
+      "errors": 0,
+      "findRatePct": 50.5
+     },
+     "new": {
+      "eligible": 1000,
+      "found": 485,
+      "misses": 386,
+      "invalid": 129,
+      "errors": 0,
+      "findRatePct": 48.5
+     },
+     "diffPoints": -2
+    },
+    {
+     "field": "phone",
+     "old": {
+      "eligible": 1000,
+      "found": 384,
+      "misses": 616,
+      "invalid": 0,
+      "errors": 0,
+      "findRatePct": 38.4
+     },
+     "new": {
+      "eligible": 1000,
+      "found": 384,
+      "misses": 616,
+      "invalid": 0,
+      "errors": 0,
+      "findRatePct": 38.4
+     },
+     "diffPoints": 0
+    }
+   ],
+   "emailDiagnosis": {
+    "onlyOld": {
+     "total": 111,
+     "patternGuess": 111,
+     "byProvider": {},
+     "newOutcome": {
+      "miss": 111
+     }
+    },
+    "onlyNew": {
+     "total": 91,
+     "afterTurnedDown": 31,
+     "other": 60
+    }
+   },
+   "lookups": [
+    {
+     "engine": "new",
+     "operation": "company",
+     "provider": "sim-c1",
+     "calls": 1000,
+     "answered": 381,
+     "empty": 619,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "company",
+     "provider": "sim-c1",
+     "calls": 1000,
+     "answered": 381,
+     "empty": 619,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "company",
+     "provider": "sim-c2",
+     "calls": 619,
+     "answered": 201,
+     "empty": 418,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "company",
+     "provider": "sim-c2",
+     "calls": 619,
+     "answered": 201,
+     "empty": 418,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "findEmail",
+     "provider": "sim-a",
+     "calls": 1000,
+     "answered": 330,
+     "empty": 670,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "findEmail",
+     "provider": "sim-a",
+     "calls": 1000,
+     "answered": 330,
+     "empty": 670,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "findEmail",
+     "provider": "sim-b",
+     "calls": 736,
+     "answered": 219,
+     "empty": 517,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "findEmail",
+     "provider": "sim-b",
+     "calls": 670,
+     "answered": 199,
+     "empty": 471,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "findEmail",
+     "provider": "sim-c",
+     "calls": 577,
+     "answered": 105,
+     "empty": 472,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "findEmail",
+     "provider": "sim-c",
+     "calls": 471,
+     "answered": 85,
+     "empty": 386,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "phone",
+     "provider": "sim-p1",
+     "calls": 1000,
+     "answered": 196,
+     "empty": 804,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "phone",
+     "provider": "sim-p1",
+     "calls": 1000,
+     "answered": 196,
+     "empty": 804,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "phone",
+     "provider": "sim-p2",
+     "calls": 804,
+     "answered": 117,
+     "empty": 687,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "phone",
+     "provider": "sim-p2",
+     "calls": 804,
+     "answered": 117,
+     "empty": 687,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "phone",
+     "provider": "sim-p3",
+     "calls": 687,
+     "answered": 71,
+     "empty": 616,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "phone",
+     "provider": "sim-p3",
+     "calls": 687,
+     "answered": 71,
+     "empty": 616,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "verify",
+     "provider": "sim-v1",
+     "calls": 645,
+     "answered": 645,
+     "empty": 0,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "verify",
+     "provider": "sim-v1",
+     "calls": 1000,
+     "answered": 1000,
+     "empty": 0,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "verify",
+     "provider": "sim-v2",
+     "calls": 91,
+     "answered": 91,
+     "empty": 0,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "verify",
+     "provider": "sim-v3",
+     "calls": 7,
+     "answered": 7,
+     "empty": 0,
+     "errors": 0,
+     "estimatedCost": null
+    }
+   ],
+   "regressions": [
+    "email"
+   ]
+  },
+  {
+   "run": 3,
+   "startedAt": "2026-12-03T06:27:44.560Z",
+   "finishedAt": "2026-12-03T06:27:44.928Z",
+   "rowsMeasured": 1000,
+   "complete": true,
+   "comparison": [
+    {
+     "field": "company",
+     "old": {
+      "eligible": 1000,
+      "found": 582,
+      "misses": 418,
+      "invalid": 0,
+      "errors": 0,
+      "findRatePct": 58.2
+     },
+     "new": {
+      "eligible": 1000,
+      "found": 582,
+      "misses": 418,
+      "invalid": 0,
+      "errors": 0,
+      "findRatePct": 58.2
+     },
+     "diffPoints": 0
+    },
+    {
+     "field": "email",
+     "old": {
+      "eligible": 1000,
+      "found": 505,
+      "misses": 275,
+      "invalid": 220,
+      "errors": 0,
+      "findRatePct": 50.5
+     },
+     "new": {
+      "eligible": 1000,
+      "found": 485,
+      "misses": 386,
+      "invalid": 129,
+      "errors": 0,
+      "findRatePct": 48.5
+     },
+     "diffPoints": -2
+    },
+    {
+     "field": "phone",
+     "old": {
+      "eligible": 1000,
+      "found": 384,
+      "misses": 616,
+      "invalid": 0,
+      "errors": 0,
+      "findRatePct": 38.4
+     },
+     "new": {
+      "eligible": 1000,
+      "found": 384,
+      "misses": 616,
+      "invalid": 0,
+      "errors": 0,
+      "findRatePct": 38.4
+     },
+     "diffPoints": 0
+    }
+   ],
+   "emailDiagnosis": {
+    "onlyOld": {
+     "total": 111,
+     "patternGuess": 111,
+     "byProvider": {},
+     "newOutcome": {
+      "miss": 111
+     }
+    },
+    "onlyNew": {
+     "total": 91,
+     "afterTurnedDown": 31,
+     "other": 60
+    }
+   },
+   "lookups": [
+    {
+     "engine": "new",
+     "operation": "company",
+     "provider": "sim-c1",
+     "calls": 1000,
+     "answered": 381,
+     "empty": 619,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "company",
+     "provider": "sim-c1",
+     "calls": 1000,
+     "answered": 381,
+     "empty": 619,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "company",
+     "provider": "sim-c2",
+     "calls": 619,
+     "answered": 201,
+     "empty": 418,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "company",
+     "provider": "sim-c2",
+     "calls": 619,
+     "answered": 201,
+     "empty": 418,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "findEmail",
+     "provider": "sim-a",
+     "calls": 1000,
+     "answered": 330,
+     "empty": 670,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "findEmail",
+     "provider": "sim-a",
+     "calls": 1000,
+     "answered": 330,
+     "empty": 670,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "findEmail",
+     "provider": "sim-b",
+     "calls": 736,
+     "answered": 219,
+     "empty": 517,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "findEmail",
+     "provider": "sim-b",
+     "calls": 670,
+     "answered": 199,
+     "empty": 471,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "findEmail",
+     "provider": "sim-c",
+     "calls": 577,
+     "answered": 105,
+     "empty": 472,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "findEmail",
+     "provider": "sim-c",
+     "calls": 471,
+     "answered": 85,
+     "empty": 386,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "phone",
+     "provider": "sim-p1",
+     "calls": 1000,
+     "answered": 196,
+     "empty": 804,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "phone",
+     "provider": "sim-p1",
+     "calls": 1000,
+     "answered": 196,
+     "empty": 804,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "phone",
+     "provider": "sim-p2",
+     "calls": 804,
+     "answered": 117,
+     "empty": 687,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "phone",
+     "provider": "sim-p2",
+     "calls": 804,
+     "answered": 117,
+     "empty": 687,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "phone",
+     "provider": "sim-p3",
+     "calls": 687,
+     "answered": 71,
+     "empty": 616,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "phone",
+     "provider": "sim-p3",
+     "calls": 687,
+     "answered": 71,
+     "empty": 616,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "verify",
+     "provider": "sim-v1",
+     "calls": 645,
+     "answered": 645,
+     "empty": 0,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "old",
+     "operation": "verify",
+     "provider": "sim-v1",
+     "calls": 1000,
+     "answered": 1000,
+     "empty": 0,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "verify",
+     "provider": "sim-v2",
+     "calls": 91,
+     "answered": 91,
+     "empty": 0,
+     "errors": 0,
+     "estimatedCost": null
+    },
+    {
+     "engine": "new",
+     "operation": "verify",
+     "provider": "sim-v3",
+     "calls": 7,
+     "answered": 7,
+     "empty": 0,
+     "errors": 0,
+     "estimatedCost": null
+    }
+   ],
+   "regressions": [
+    "email"
+   ]
+  }
+ ],
+ "meetsGoalEveryRun": false
+}
