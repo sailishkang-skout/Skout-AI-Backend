@@ -42,6 +42,22 @@ So, if the schedule is applied as written, no nightly reconciliation runs there 
 
 On unchanged `develop` 88e412ed, fresh Postgres and Redis: 25 API files, **1,440 passed**, 2 benchmarks skipped (tenant isolation 904, run engine 76, imports 77, suppression 43, CSV 38, archive 37, exports 32, billing 24, reconciliation 24, permissions 18, waterfall 16, switch 13, security scan and findings 13, and others); database workbook tests 83; formula 120; frontend provider-name test 1. The full suite was run again on the final code (pull request).
 
+## Further attacks on the gates marked met (B1, B2, B4, B7)
+
+Live, against the final code, the same local stack (`data/wb2-116-gate-probes.json`).
+
+| Gate | Tried | Result |
+|---|---|---|
+| B1 | workspace B using A's identifiers on every route that names a workbook, row, column, run, import, export, view, webhook or old workbook; A's identifiers inside B's own requests (15 ways); A's webhook token on B's webhook | **held**: nothing returned or changed. The AI test route answered 404 for B's own workbook too, so that one probe proves little |
+| B2 | 117 Workbooks V2 API responses and downloads after real runs with misses and provider errors; other customer API pages; a real browser through list, workbook, cells, preview, settings, runs, add column, export, archive, guide (215 responses) | **broken**: no name on screen or from the API, but the workbook list and archive tab download `enrichment/page-….js` (the old Enrichment overview, fetched ahead because the page links to it), whose provider label table (`src/lib/enrichment-display.ts` in the frontend) names MillionVerifier, ZeroBounce, NeverBounce, Hunter, Datagma, Kaspr and others. SEC-3 includes network payloads. `provider-names.test.ts` reads only Workbooks V2 sources, so it cannot see this. **Not fixed** |
+| B4 | misses, errors, missing inputs, "Only run if", per-row maximum, re-running unchanged values, small balance, partial run, workbook deleted mid-run | **held**: none charged; a partial run on 3 credits used exactly 3. Two points below |
+| B7 | formula chains that multiply text 500 times or join it 20 times, six deep; five hostile regular expressions; unknown function; 16 hostile values and a hostile heading imported and exported; skipped-rows report; formula results; old-workbook export; file names | **held**: oversized results are stored as "value too large"; every risky cell is prefixed |
+
+Points found under B4, for the product owner:
+
+- **The same people added again by file or typing are charged again** (7 credits for the same 10 people in a second workbook). Reuse applies only to rows linked to a Skout person (`workbooks-v2-runs.md`). WF-9 reads more widely ("a fresh value for this person and field within the workspace").
+- The API accepts a run the balance cannot cover; it pauses at once, charging nothing, and must be cancelled before "as many rows as the balance covers" can start. The screen does not offer such a start.
+
 ## Billing
 
 | | |
@@ -183,6 +199,7 @@ Earlier: 100,000 synthetic rows in 70 s (`workbooks-v2-101-verification.md`).
 
 | # | Blocker | Blocks | Owner |
 |---|---|---|---|
+| 0 | Managed provider names reach the browser in another page's script | B2 | frontend (not named) |
 | 1 | Workbook credit holds in shared billing; the request has not been sent | B3, B5, B8, every stage | SahilPreet; sending it: release owner (not named) |
 | 2 | No environment where runs can start; the public app address is the staging server | every stage | infrastructure (not named) |
 | 3 | Server schedule drops the nightly reconciliation and stops weekends | G1 | infrastructure and billing (not named) |

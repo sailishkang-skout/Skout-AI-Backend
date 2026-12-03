@@ -11,7 +11,7 @@ Written for: the release owner, the engineers who enable workspaces, and whoever
 | Stage | Decision | Why |
 |---|---|---|
 | Internal | **Blocked** | Runs that use Data Credits cannot start on the only deployed environment (B8); the 100k exit gate is not met (B6) |
-| Beta | **Blocked** | B3, B5, B6, B8 not met; PRD exit gates (G1 to G3) not met |
+| Beta | **Blocked** | B2, B3, B5, B6, B8 not met; PRD exit gates (G1 to G3) not met |
 | GA | **Blocked** | G1 to G5 not met |
 
 **Do not enable a customer workspace while production runs are unavailable (B8).** `www.skoutai.io/app` is served by the staging server, so a workspace there is a customer-reachable one.
@@ -53,7 +53,7 @@ Do not change a status without the evidence, and never because a related pull re
 | # | Gate | Status | Evidence (date) | Owner | Signed off |
 |---|---|---|---|---|---|
 | B1 | Tenant isolation suite green (WB2-015) | **Met** in tests and locally | 904 isolation tests; live: another workspace gets 404 (3 Dec) | | |
-| B2 | No Skout-managed provider names reach the browser (WB2-045) | **Met** in tests | route scan, findings, waterfall tests; frontend `provider-names.test.ts` (3 Dec) | | |
+| B2 | No Skout-managed provider names reach the browser (WB2-045) | **Not met** | no name on screen or in any API response or download; but a browser on the workbook list and archive tab downloads the old Enrichment page's script, which names six managed providers (3 Dec) | | |
 | B3 | No double charges, including after worker crashes | **Not met on real billing** (met on the stand-in) | engine tests; load runs: one charge per cell; live duplicates and retries (3 Dec) | SahilPreet (shared billing) | |
 | B4 | Misses, errors, skips and reuse cost zero | **Met** in tests and locally | engine tests; live: 0 charged for 60 misses, 30 errors, a run finding nothing (3 Dec) | | |
 | B5 | Preview maximum equals the amount reserved | **Not met on real billing** | stand-in only | SahilPreet; interface review Sahil Sawal (pending) | |
