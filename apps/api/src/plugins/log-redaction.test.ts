@@ -25,7 +25,14 @@ describe("log redaction of API keys (PAPI-026)", () => {
     });
     await app.ready();
 
-    const { key } = generatePublicApiKey("live", "pepper-for-test-only-0123456789abcdefghijk");
+    // A secret is base64url, so it may itself hold "_". Always test one that does: the harder case.
+    let key = "";
+    let secret = "";
+    while (!secret.includes("_")) {
+      key = generatePublicApiKey("live", "pepper-for-test-only-0123456789abcdefghijk").key;
+      secret = key.split("_").slice(3).join("_"); // sk_<type>_<prefix>_<secret>
+    }
+    expect(secret.length).toBeGreaterThanOrEqual(32);
     const res = await app.inject({
       method: "GET",
       url: `/api/public/v1/echo?api_key=${key}`,
@@ -37,7 +44,10 @@ describe("log redaction of API keys (PAPI-026)", () => {
     const output = lines.join("");
     expect(lines.length).toBeGreaterThanOrEqual(3);
     expect(output).not.toContain(key);
-    expect(output).not.toContain(key.split("_").pop()!); // not even the secret part
+    expect(output).not.toContain(secret); // not even the secret part
+    // Nor the part after its last "_", where a pattern that stopped early would leave it. Too short a part could be there by chance.
+    const tail = secret.slice(secret.lastIndexOf("_") + 1);
+    if (tail.length >= 8) expect(output).not.toContain(tail);
     expect(output).toContain("sk_live_[REDACTED]");
   });
 });
