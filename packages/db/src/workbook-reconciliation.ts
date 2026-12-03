@@ -346,6 +346,9 @@ export function summariseWorkbooks(result: WorkbookReconciliation, previous: Wor
 /** PRD release gate: "Reconciliation is clean for 7 consecutive days in beta" (WB2-111). */
 export const CLEAN_DAYS_REQUIRED = 7;
 
+/** What starts a nightly run: the scheduler, or the worker making up a run the scheduler missed while it was down. */
+export const NIGHTLY_TRIGGERS = ["schedule", "catch_up"];
+
 export interface RecordedReconciliation {
   startedAt: Date;
   triggeredBy: string;
@@ -363,14 +366,15 @@ export interface WorkbookCleanDays {
 }
 
 /**
- * Counts clean days from the nightly runs on record. A day counts only if its latest scheduled run found nothing open
- * and checked the reservation system's holds: a day when holds could not be checked, or only the stand-in's were, is not
- * clean however few findings it has. Runs by hand don't count. It reads only what it is given.
+ * Counts clean days from the nightly runs on record. A day counts only if its latest nightly run (scheduled, or made up
+ * the same day) found nothing open and checked the reservation system's holds: a day when holds could not be checked, or
+ * only the stand-in's were, is not clean however few findings it has. Runs by hand don't count. It reads only what it is
+ * given.
  */
 export function workbookCleanDays(runs: RecordedReconciliation[], now = new Date()): WorkbookCleanDays {
   const day = (date: Date) => date.toISOString().slice(0, 10);
   const nightly = new Map<string, RecordedReconciliation>();
-  for (const run of [...runs].sort((a, z) => a.startedAt.getTime() - z.startedAt.getTime())) if (run.triggeredBy === "schedule" && run.summary) nightly.set(day(run.startedAt), run);
+  for (const run of [...runs].sort((a, z) => a.startedAt.getTime() - z.startedAt.getTime())) if (NIGHTLY_TRIGGERS.includes(run.triggeredBy) && run.summary) nightly.set(day(run.startedAt), run);
   const back = (date: Date, days: number) => new Date(date.getTime() - days * 86_400_000);
   // Today's run may not have happened yet.
   let at = nightly.has(day(now)) ? now : back(now, 1);
