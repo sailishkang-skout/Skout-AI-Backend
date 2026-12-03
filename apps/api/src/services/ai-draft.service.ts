@@ -2,6 +2,7 @@ import { count, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, scopedTo, scopedById } from "@skout/db";
 import { HttpError } from "../utils/http.js";
+import { getActionMode } from "./policy-gateway.service.js";
 import {
   getDraftAutoApproveSettings,
   getIcpScore,
@@ -231,6 +232,8 @@ export class AiDraftService {
     try {
       const settings = await getDraftAutoApproveSettings(this.db, workspaceId);
       if (!settings?.enabled) return fallback;
+      // R3 — the Policy Gateway key is the switch of record: Agent governance can turn it off.
+      if ((await getActionMode(this.db, workspaceId, "ai.draft_auto_approve")) !== "auto") return fallback;
 
       const confidenceScore =
         input.confidenceScore === undefined || input.confidenceScore === null

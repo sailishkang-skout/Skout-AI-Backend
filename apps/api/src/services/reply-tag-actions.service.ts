@@ -202,6 +202,7 @@ export async function applyReplyTagActions(
     const snippet = bodyText?.trim().slice(0, 240);
     try {
       const signal = await recordSignal(db, {
+        workspaceId,
         entityType: "prospect",
         entityId: thread.prospectId,
         signalType: "negative_sentiment",
@@ -229,6 +230,7 @@ export async function applyReplyTagActions(
       const budgetFreeze = await detectBudgetFreeze(bodyText, openRouterApiKey);
       if (budgetFreeze?.detected) {
         const signal = await recordSignal(db, {
+          workspaceId,
           entityType: "prospect",
           entityId: thread.prospectId,
           signalType: "budget_freeze",

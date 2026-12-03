@@ -57,10 +57,13 @@ export async function matchAndActivateSignal(
 
   const ownerColumn = signal.entityType === "prospect" ? prospectActivations.prospectId : prospectActivations.companyId;
 
+  // R1 — a signal belongs to one workspace; it can only drive that workspace's rules and Dexter.
+  // Legacy rows with no workspace are never fanned out.
+  if (!signal.workspaceId) return { matched: 0, executed: 0, failed: 0 };
   const owners = await db
     .select({ workspaceId: prospectActivations.workspaceId, prospectId: prospectActivations.prospectId })
     .from(prospectActivations)
-    .where(eq(ownerColumn, signal.entityId));
+    .where(and(eq(prospectActivations.workspaceId, signal.workspaceId), eq(ownerColumn, signal.entityId)));
 
   // SS-08 — the signal's own stack-weight in isolation (not folded into any one prospect's
   // other signals), so "is this signal itself strong enough to interest Dexter" doesn't depend
@@ -77,6 +80,7 @@ export async function matchAndActivateSignal(
   let failed = 0;
 
   for (const owner of owners) {
+    if (owner.workspaceId !== signal.workspaceId) continue; // R1 defence in depth
     // Dexter's plan-proposal trigger is workspace-level, not gated on this prospect's own score —
     // emit once per distinct workspace the signal touches, ahead of (and independent of) the
     // per-prospect activation-rule pass below.
@@ -115,7 +119,7 @@ export async function matchAndActivateSignal(
 
     // Union the triggering signal's own type (company-level signals aren't visible to a
     // prospect-scoped lookup below) with whatever's already active for this prospect directly.
-    const prospectSignals = await listSignalsForEntity(db, owner.prospectId, { entityType: "prospect" });
+    const prospectSignals = await listSignalsForEntity(db, owner.prospectId, { workspaceId: owner.workspaceId, entityType: "prospect" });
     const activeSignalTypes = [...new Set([signal.signalType, ...prospectSignals.map((s) => s.signalType)])];
 
     // SS-08 — fold the triggering row itself in (it won't appear in `prospectSignals` when it's

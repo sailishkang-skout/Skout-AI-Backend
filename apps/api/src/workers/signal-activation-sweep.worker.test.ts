@@ -46,6 +46,7 @@ function mockDb(results: unknown[][]) {
 function signalRow(overrides: Record<string, unknown> = {}) {
   return {
     id: "sig-1",
+    workspaceId: "ws-1",
     entityType: "company",
     entityId: "company-1",
     signalType: "leadership_change",
@@ -216,7 +217,7 @@ describe("matchAndActivateSignal — signal.high_strength Dexter event (SS-08)",
     expect(enqueueDexterEvent).not.toHaveBeenCalled();
   });
 
-  it("emits once per distinct workspace, not once per activated prospect", async () => {
+  it("emits once per workspace, not once per activated prospect", async () => {
     const config = { DEXTER_SIGNAL_TRIGGER_MIN_STRENGTH: 0.5 } as never;
     const db = mockDb([
       [
@@ -242,7 +243,7 @@ describe("matchAndActivateSignal — signal.high_strength Dexter event (SS-08)",
     expect(executeActivationRules).not.toHaveBeenCalled();
   });
 
-  it("emits once for each distinct workspace even when multiple prospects exist", async () => {
+  it("R1: never acts for another workspace, even if a row from one comes back", async () => {
     const config = { DEXTER_SIGNAL_TRIGGER_MIN_STRENGTH: 0.5 } as never;
     const db = mockDb([
       [
@@ -257,7 +258,10 @@ describe("matchAndActivateSignal — signal.high_strength Dexter event (SS-08)",
 
     await matchAndActivateSignal(db as never, config, strongSignal as never);
 
-    expect(enqueueDexterEvent).toHaveBeenCalledTimes(2); // once per workspace (ws-1 and ws-2)
+    // The signal belongs to ws-1: only ws-1 hears about it, and ws-2's prospect is never touched.
+    expect(enqueueDexterEvent).toHaveBeenCalledTimes(1);
+    expect(enqueueDexterEvent.mock.calls[0]![1]).toMatchObject({ tenantId: "ws-1" });
+    for (const call of executeActivationRules.mock.calls) expect(call[2]).toBe("ws-1");
   });
 
   it("handles enqueueDexterEvent failure gracefully without blocking other work", async () => {
@@ -382,7 +386,7 @@ describe("matchAndActivateSignal — signal.high_strength Dexter event (SS-08)",
   });
 
   // EDGE CASE 5: multiple distinct workspaces, emits event for each exactly once
-  it("emits exactly one Dexter event per distinct workspace, even with many prospects", async () => {
+  it("R1: emits exactly one Dexter event, for the signal's own workspace, even with many prospects", async () => {
     const config = { DEXTER_SIGNAL_TRIGGER_MIN_STRENGTH: 0.5 } as never;
     // 5 different workspaces, 10 prospects each
     const prospectRows = Array.from({ length: 50 }, (_, i) => ({
@@ -394,7 +398,8 @@ describe("matchAndActivateSignal — signal.high_strength Dexter event (SS-08)",
 
     await matchAndActivateSignal(db as never, config, strongSignal as never);
     
-    // Exactly 5 events, one per unique workspace
-    expect(enqueueDexterEvent).toHaveBeenCalledTimes(5);
+    // Only ws-1 (the signal's workspace) hears about it; ws-0, ws-2..4 never do.
+    expect(enqueueDexterEvent).toHaveBeenCalledTimes(1);
+    expect(enqueueDexterEvent.mock.calls[0]![1]).toMatchObject({ tenantId: "ws-1" });
   });
 });

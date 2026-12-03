@@ -84,7 +84,7 @@ export async function resolveProspectFields(
   if (prospectId.startsWith(CONTACT_PROSPECT_PREFIX)) return resolveContactProspect(db, workspaceId, prospectId);
   const search = new SearchService(env, db);
   // OpenSearch lookup — may return null for manually-created prospects
-  const doc = await search.findExistingProspect(prospectId).catch(() => null);
+  const doc = await search.findExistingProspect(prospectId, workspaceId).catch(() => null);
 
   const [activation] = await db
     .select()

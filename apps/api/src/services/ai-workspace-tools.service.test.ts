@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createWorkspaceToolRunner,
   evidenceClaim,
@@ -9,6 +9,39 @@ import type { Env } from "../config/env.js";
 import type { Db } from "@skout/db";
 import { recordEvidence, schema } from "@skout/db";
 import { and, eq } from "drizzle-orm";
+
+vi.mock("@skout/auth", async () => {
+  const actual = await vi.importActual<typeof import("@skout/auth")>("@skout/auth");
+  return { ...actual, getMemberPermissions: vi.fn().mockResolvedValue(["enrichment:capture"]) };
+});
+
+const classifyMock = vi.fn();
+vi.mock("./policy-gateway.service.js", async () => {
+  const actual = await vi.importActual<typeof import("./policy-gateway.service.js")>("./policy-gateway.service.js");
+  return { ...actual, classifyAndRecord: (...a: unknown[]) => classifyMock(...a) };
+});
+function policyResult(outcome: "allowed" | "denied" | "staged" | "proposed", extra: Record<string, unknown> = {}) {
+  return { actionKey: "k", mode: outcome === "allowed" ? "auto" : "ask", outcome, decisionId: "dec-1", ...extra };
+}
+beforeEach(() => {
+  classifyMock.mockReset();
+  classifyMock.mockResolvedValue(policyResult("proposed"));
+});
+
+/** A person confirms what the runner previewed: the only way a mutating tool runs. */
+async function previewThenConfirm(
+  runner: ReturnType<typeof createWorkspaceToolRunner>,
+  name: string,
+  args: Record<string, unknown>
+) {
+  const first = JSON.parse(await runner.run(name, args));
+  expect(first.requiresConfirmation).toBe(true);
+  const previewId = runner.getPendingToolPreview()?.previewId;
+  expect(previewId).toEqual(expect.any(String));
+  const confirmed = await runner.confirmPreview(previewId!);
+  if (!confirmed.ok) throw new Error(`confirm failed: ${confirmed.error}`);
+  return JSON.parse(confirmed.output);
+}
 
 vi.mock("@skout/db", async () => {
   const actual = await vi.importActual<typeof import("@skout/db")>("@skout/db");
@@ -84,8 +117,8 @@ describe("createWorkspaceToolRunner — create_outbound_sequence preview gate", 
     expect(parsed.nextStep.length).toBeGreaterThan(0);
   });
 
-  it("executes when confirmed is true, even with multiple steps", async () => {
-    const runner = createWorkspaceToolRunner(null, CONFIG, "ws-1", false, "skout");
+  it("never executes on the model's own confirmed: true; it only previews again (R2)", async () => {
+    const runner = createWorkspaceToolRunner(null, CONFIG, "ws-1", false, "skout", "u-1");
     const raw = await runner.run("create_outbound_sequence", {
       name: "Test Seq",
       steps: [
@@ -95,8 +128,21 @@ describe("createWorkspaceToolRunner — create_outbound_sequence preview gate", 
       confirmed: true,
     });
     const parsed = JSON.parse(raw as string);
-    // db is null, so the real handler throws "database_unavailable" -- proves execution was
-    // actually attempted (not gated), which is what this test checks for.
+    expect(parsed.requiresConfirmation).toBe(true);
+    expect(parsed.error).toBeUndefined();
+    expect(runner.getPendingToolPreview()?.args).not.toHaveProperty("confirmed");
+  });
+
+  it("executes once a person confirms the server-issued previewId", async () => {
+    const runner = createWorkspaceToolRunner(null, CONFIG, "ws-1", false, "skout", "u-1");
+    const parsed = await previewThenConfirm(runner, "create_outbound_sequence", {
+      name: "Test Seq",
+      steps: [
+        { stepType: "email", delayDays: 0 },
+        { stepType: "email", delayDays: 3 },
+      ],
+    });
+    // db is null, so the real handler throws "database_unavailable" -- proves execution ran.
     expect(parsed.error).toBe("database_unavailable");
   });
 
@@ -225,7 +271,14 @@ describe("createWorkspaceToolRunner — enroll_list actor guard (Finding 5)", ()
     });
     const parsed = JSON.parse(raw as string);
 
-    expect(parsed).toEqual({ error: "actor_unknown" });
+    // Without a user the preview is shown but carries no previewId, so it cannot be confirmed.
+    expect(parsed.requiresConfirmation).toBe(true);
+    expect(runner.getPendingToolPreview()).toBeNull();
+    await expect(runner.confirmPreview("22222222-2222-4222-8222-222222222222")).resolves.toEqual({
+      ok: false,
+      status: 403,
+      error: "actor_unknown",
+    });
     expect(enrollSpy).not.toHaveBeenCalled();
 
     enrollSpy.mockRestore();
@@ -362,16 +415,17 @@ describe("createWorkspaceToolRunner — start_enrichment_run (SP-05)", () => {
       status: "pending",
       totalRows: 5,
     } as never);
-    const db = {} as Db;
-    const runner = createWorkspaceToolRunner(db, CONFIG, "ws-ser-3", false, "skout");
+    const workbookModule = await import("./workbook.service.js");
+    const getWorkbookSpy = vi.spyOn(workbookModule, "getWorkbook").mockResolvedValue({ budgetCreditsPerRun: 50 } as never);
+    const db = makeListCountDb(5);
+    const runner = createWorkspaceToolRunner(db, CONFIG, "ws-ser-3", false, "skout", "u-1");
 
-    const raw = await runner.run("start_enrichment_run", {
+    const parsed = await previewThenConfirm(runner, "start_enrichment_run", {
       workbookId: "wb-1",
       listId: "list-1",
       mode: "scheduled",
-      confirmed: true,
     });
-    const parsed = JSON.parse(raw as string);
+    getWorkbookSpy.mockRestore();
 
     expect(startSpy).toHaveBeenCalledWith(db, CONFIG, "ws-ser-3", "wb-1", {
       listId: "list-1",
@@ -386,16 +440,18 @@ describe("createWorkspaceToolRunner — start_enrichment_run (SP-05)", () => {
   it("surfaces a thrown InsufficientCredits-style error as a serialized error, not a crash", async () => {
     const workbookRunModule = await import("./workbook-run.service.js");
     const startSpy = vi.spyOn(workbookRunModule, "startWorkbookRun").mockRejectedValue(new Error("insufficient_credits"));
-    const db = {} as Db;
-    const runner = createWorkspaceToolRunner(db, CONFIG, "ws-ser-4", false, "skout");
+    const workbookModule = await import("./workbook.service.js");
+    const getWorkbookSpy = vi.spyOn(workbookModule, "getWorkbook").mockResolvedValue({ budgetCreditsPerRun: 50 } as never);
+    const db = makeListCountDb(5);
+    const runner = createWorkspaceToolRunner(db, CONFIG, "ws-ser-4", false, "skout", "u-1");
 
-    const raw = await runner.run("start_enrichment_run", {
+    const parsed = await previewThenConfirm(runner, "start_enrichment_run", {
       workbookId: "wb-1",
       listId: "list-1",
       mode: "scheduled",
-      confirmed: true,
     });
-    expect(JSON.parse(raw as string)).toEqual({ error: "insufficient_credits" });
+    expect(parsed).toEqual({ error: "insufficient_credits" });
+    getWorkbookSpy.mockRestore();
 
     startSpy.mockRestore();
   });
@@ -425,13 +481,11 @@ describe("createWorkspaceToolRunner — draft_content (SP-05)", () => {
     >);
 
     const fakeDb = {} as Db;
-    const runner = createWorkspaceToolRunner(fakeDb, CONFIG, "ws-dc-2", false, "skout");
-    const raw = await runner.run("draft_content", {
+    const runner = createWorkspaceToolRunner(fakeDb, CONFIG, "ws-dc-2", false, "skout", "u-1");
+    const parsed = await previewThenConfirm(runner, "draft_content", {
       prospectId: "p-1",
       prompt: "Follow up on our demo",
-      confirmed: true,
     });
-    const parsed = JSON.parse(raw as string);
 
     expect(generateSpy).toHaveBeenCalledWith("Follow up on our demo", CONFIG.OPENROUTER_API_KEY);
     expect(createDraft).toHaveBeenCalledWith(

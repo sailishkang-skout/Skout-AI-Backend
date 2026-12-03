@@ -111,7 +111,7 @@ export async function account360Routes(app: FastifyInstance) {
         signalRows = await app.db
           .select()
           .from(signals)
-          .where(eq(signals.entityId, companyId))
+          .where(and(eq(signals.workspaceId, request.workspaceId), eq(signals.entityId, companyId)))
           .orderBy(desc(signals.detectedAt))
           .limit(20);
       } catch {
@@ -225,7 +225,7 @@ export async function account360Routes(app: FastifyInstance) {
         signalRows = await app.db
           .select()
           .from(signals)
-          .where(eq(signals.entityId, contactId))
+          .where(and(eq(signals.workspaceId, request.workspaceId), eq(signals.entityId, contactId)))
           .orderBy(desc(signals.detectedAt))
           .limit(20);
       } catch {

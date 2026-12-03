@@ -369,7 +369,7 @@ export async function computeExpansionCandidates(
   if (customersWithCorpusId.length === 0) return [];
 
   const corpusIds = customersWithCorpusId.map((c) => c.sourceProspectCompanyId);
-  const signalsByEntity = await listSignalsForEntities(db, corpusIds);
+  const signalsByEntity = await listSignalsForEntities(db, workspaceId, corpusIds);
 
   const candidates: ExpansionCandidate[] = [];
   for (const customer of customersWithCorpusId) {

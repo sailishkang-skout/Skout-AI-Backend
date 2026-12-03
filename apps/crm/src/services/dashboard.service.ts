@@ -590,6 +590,8 @@ export class DashboardService {
       ))
       .where(
         and(
+          // R1 — signals are workspace-private.
+          eq(signals.workspaceId, workspaceId),
           or(
             eq(evidenceLedger.workspaceId, workspaceId),
             eq(companies.workspaceId, workspaceId)

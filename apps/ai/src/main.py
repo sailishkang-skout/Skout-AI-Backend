@@ -1141,48 +1141,9 @@ class SuggestReplyResponse(BaseModel):
     rationale: Optional[str] = None
 
 
-@app.post("/v1/classify", response_model=ClassifyResponse)
-def classify(request: ClassifyRequest):
-    """
-    Intent classification (R5.2) — LiteLLM when configured, else heuristic.
-    Low-confidence / unclear results set requires_hitl=True for human review.
-    intent_score feeds ICP outreach readiness when callers merge with /v1/score.
-    """
-    if not request.content and not request.signals and not request.job_post_snippets:
-        # Keep backward-compat for empty observability pings — still not a hardcoded "interested"
-        result = ClassifyResponse(
-            intent="other",
-            confidence=0.3,
-            requires_hitl=True,
-            rationale="No content or signals provided",
-            intent_score=0,
-            source="heuristic",
-            outreach_readiness="not_qualified",
-        )
-    else:
-        result = _classify_intent_signal_based(
-            content=request.content,
-            signals=request.signals,
-            job_post_snippets=request.job_post_snippets,
-            title=request.title,
-            industry=request.industry,
-            company_domain=request.company_domain,
-            seniority=request.seniority,
-            employee_count=request.employee_count,
-        )
-
-    analytics_capture(
-        distinct_id=request.thread_id or request.prospect_id or "anonymous",
-        event="prospect_classified",
-        properties={
-            "intent": result.intent,
-            "confidence": result.confidence,
-            "requires_hitl": result.requires_hitl,
-            "intent_score": result.intent_score,
-            "source": result.source,
-        },
-    )
-    return result
+# R10 (F-13): a second @app.post("/v1/classify") (ClassifyRequest) lived here. FastAPI routes to
+# the first registration (classify_intent above, the contract apps/api's ai-client.ts calls), so
+# it never ran. Removed; _classify_intent_signal_based is still used by /v1/score.
 
 
 @app.post("/v1/pain-points", response_model=PainPointResponse)

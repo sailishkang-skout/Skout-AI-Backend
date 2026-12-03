@@ -287,12 +287,13 @@ export class SearchService {
    * results, but for a single doc, so `timingScore` isn't silently undefined on detail/lookup
    * responses just because they take a different code path through this service.
    */
-  private async computeStackScoreForDoc(doc: ProspectDocument): Promise<SignalStackScore | undefined> {
-    if (!this.db || typeof this.db.select !== "function") return undefined;
+  private async computeStackScoreForDoc(doc: ProspectDocument, workspaceId?: string): Promise<SignalStackScore | undefined> {
+    // R1 — signals are workspace-private: without a workspace there is no stack score.
+    if (!workspaceId || !this.db || typeof this.db.select !== "function") return undefined;
 
     const entityIds = [doc.prospectId];
     if (doc.companyId && doc.companyId !== doc.prospectId) entityIds.push(doc.companyId);
-    const byEntity = await listSignalsForEntities(this.db, entityIds);
+    const byEntity = await listSignalsForEntities(this.db, workspaceId, entityIds);
     const mergedSignals = [
       ...(byEntity.get(doc.prospectId) ?? []),
       ...(doc.companyId && doc.companyId !== doc.prospectId ? (byEntity.get(doc.companyId) ?? []) : []),
@@ -319,14 +320,14 @@ export class SearchService {
   }
 
   /** True when this id resolves to a real OpenSearch/demo doc (not the hardcoded fallback). */
-  async findExistingProspect(prospectId: string) {
+  async findExistingProspect(prospectId: string, workspaceId?: string) {
     const cfg = osConfig(this.env);
     if (cfg) {
       const doc = await osGetById(cfg, prospectId).catch(() => null);
-      if (doc) return mapDocToDetail(doc, await this.computeStackScoreForDoc(doc));
+      if (doc) return mapDocToDetail(doc, await this.computeStackScoreForDoc(doc, workspaceId));
     }
     const doc = demoCorpus(this.env).find((row) => row.prospectId === prospectId);
-    return doc ? mapDocToDetail(doc, await this.computeStackScoreForDoc(doc)) : null;
+    return doc ? mapDocToDetail(doc, await this.computeStackScoreForDoc(doc, workspaceId)) : null;
   }
 
   /**
@@ -364,7 +365,7 @@ export class SearchService {
 
         let results;
         // Only load signals and compute stack scores if this.db is a valid database instance
-        if (this.db && typeof this.db.select === "function") {
+        if (ctx.workspaceId && this.db && typeof this.db.select === "function") {
           // Batch load all signals for entities in search results to compute signal stack scores
           const entityIds = new Set<string>();
           res.hits.forEach(hit => {
@@ -383,7 +384,7 @@ export class SearchService {
           });
 
           // Load all signals from database
-          const byEntity = await listSignalsForEntities(this.db, Array.from(entityIds));
+          const byEntity = await listSignalsForEntities(this.db, ctx.workspaceId, Array.from(entityIds));
           const weights = signalStackWeightsFromEnv(this.env);
 
           // Compute signal stack score for each hit
@@ -540,15 +541,15 @@ export class SearchService {
     return { ...res, results, sourceCounts: res.sourceCounts ? { index: results.length - vendor, vendor } : undefined };
   }
 
-  async getProspectById(prospectId: string) {
+  async getProspectById(prospectId: string, workspaceId?: string) {
     const cfg = osConfig(this.env);
     if (cfg) {
       const doc = await osGetById(cfg, prospectId).catch(() => null);
-      if (doc) return mapDocToDetail(doc, await this.computeStackScoreForDoc(doc));
+      if (doc) return mapDocToDetail(doc, await this.computeStackScoreForDoc(doc, workspaceId));
     }
 
     const doc = demoCorpus(this.env).find((row) => row.prospectId === prospectId);
-    if (doc) return mapDocToDetail(doc, await this.computeStackScoreForDoc(doc));
+    if (doc) return mapDocToDetail(doc, await this.computeStackScoreForDoc(doc, workspaceId));
 
     return null;
   }

@@ -19,13 +19,15 @@ import {
 import { computeOutcomeInsights, insightsToPrompt } from "../services/outcome-insights.service.js";
 import { buildChatGrounding } from "../services/ai-chat-context.service.js";
 import { createWorkspaceToolRunner } from "../services/ai-workspace-tools.service.js";
-import { MUTATING_TOOL_NAMES } from "../services/intelligence-layer.service.js";
 import { COPILOT_PERSONAS } from "../services/ai-copilot-personas.service.js";
 import { readAiExport } from "../services/ai-export.service.js";
 import { buildSequenceService, enrollListWithSideEffects } from "../services/sequence.service.js";
 import { HttpError, requireWorkspaceId } from "../utils/http.js";
 import { pinAiClaim } from "../services/ai-evidence.service.js";
 import { gateEnrollConsent } from "../services/consent-enroll.service.js";
+import { upsertActionMode } from "../services/policy-gateway.service.js";
+import { writeCopsAudit } from "../services/cops-platform.service.js";
+import { resolveCorrelationId } from "@skout/shared";
 
 /**
  * Section 7.1 / Section 5 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
@@ -145,6 +147,8 @@ const draftAutoApproveSettingsSchema = z.object({
   minIcpScore: z.number().int().min(0).max(100).nullable().optional(),
   minConfidence: z.number().min(0).max(1).nullable().optional(),
   alwaysReviewListIds: z.array(z.string().uuid()).optional(),
+  /** Why the setting changed; recorded in the audit log. */
+  reason: z.string().trim().max(1000).optional(),
 });
 
 export async function aiRoutes(app: FastifyInstance) {
@@ -177,7 +181,22 @@ export async function aiRoutes(app: FastifyInstance) {
     if (input.enabled && (input.minIcpScore == null || input.minConfidence == null)) {
       return reply.status(422).send({ error: "Set both a minimum ICP score and a minimum confidence before turning auto-approve on" });
     }
+    const before = await getDraftAutoApproveSettings(app.db, workspaceId);
     const settings = await setDraftAutoApproveSettings(app.db, workspaceId, input, request.userId);
+    // R3/R4 — keep the Policy Gateway key truthful and leave an audit record of who changed it.
+    await upsertActionMode(app.db, workspaceId, "ai.draft_auto_approve", input.enabled ? "auto" : "draft", request.userId);
+    await writeCopsAudit(app.db, {
+      tenantId: workspaceId,
+      actor: request.userId ? { type: "user", id: request.userId } : { type: "system", id: null },
+      entityType: "automation_policy",
+      entityId: workspaceId,
+      action: "ai.draft_auto_approve.updated",
+      before: before ? { enabled: before.enabled, minIcpScore: before.minIcpScore, minConfidence: before.minConfidence } : null,
+      after: { enabled: settings.enabled, minIcpScore: settings.minIcpScore, minConfidence: settings.minConfidence },
+      reason: input.reason ?? null,
+      correlationId: resolveCorrelationId(request.headers["x-request-id"] as string | undefined),
+      sourceChannel: "api",
+    });
     return reply.send({ data: settings });
   });
 
@@ -479,32 +498,26 @@ export async function aiRoutes(app: FastifyInstance) {
     }
   });
 
-  /** §8.13 — Confirm and execute a mutating tool after preview. */
+  /**
+   * §8.13 — a person confirms a previewed Copilot action. Only the server-issued previewId is
+   * accepted: the arguments that run are the ones stored with the preview, never ones sent here.
+   */
   app.post("/ai/execute-tool", async (request, reply) => {
     const workspaceId = requireWorkspaceId(request);
-    const body = z
-      .object({
-        toolName: z.string().min(1),
-        args: z.record(z.unknown()).default({}),
-      })
-      .parse(request.body ?? {});
-
-    if (!MUTATING_TOOL_NAMES.has(body.toolName)) {
-      return reply.status(400).send({ error: "tool_not_mutating" });
+    const body = z.object({ previewId: z.string().uuid() }).safeParse(request.body ?? {});
+    if (!body.success) {
+      return reply.status(400).send({ error: "preview_required", message: "Confirm an action from its preview." });
     }
 
     const isAdmin = request.role === "owner" || request.role === "admin";
-    const toolRunner = createWorkspaceToolRunner(
-      app.db ?? null,
-      app.config,
-      workspaceId,
-      isAdmin,
-      "skout",
-      request.userId,
-      true
-    );
+    const toolRunner = createWorkspaceToolRunner(app.db ?? null, app.config, workspaceId, isAdmin, "skout", request.userId);
+    const confirmed = await toolRunner.confirmPreview(body.data.previewId);
+    if (!confirmed.ok) {
+      return reply.status(confirmed.status).send({ error: confirmed.error });
+    }
+    const output = confirmed.output;
+    const toolName = confirmed.toolName;
 
-    const output = await toolRunner.run(body.toolName, { ...body.args, confirmed: true });
     let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(output) as Record<string, unknown>;
@@ -518,14 +531,14 @@ export async function aiRoutes(app: FastifyInstance) {
         workspaceId,
         entityType: "ai_tool_execution",
         entityId: workspaceId,
-        attribute: body.toolName,
-        value: { args: body.args, resultPreview: parsed },
+        attribute: toolName,
+        value: { previewId: body.data.previewId, policyDecisionId: confirmed.decisionId, resultPreview: parsed },
         source: "ai_execute_tool",
         method: "execute_tool",
         versionName: "chat",
       });
       evidenceId = pinned.evidenceId;
-      assertEvidenced({ value: parsed, evidenceId }, `execute-tool:${body.toolName}`);
+      assertEvidenced({ value: parsed, evidenceId }, `execute-tool:${toolName}`);
     }
 
     const sequenceIds = toolRunner.getCreatedSequenceIds();

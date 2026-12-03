@@ -142,7 +142,7 @@ async function gatherContext(
   // `sourceProspectId`, or a deal's company `sourceProspectCompanyId` for a signal-only read).
   let sourceProspectId: string | null = null;
   if (contactId) {
-    const [contact] = await db.select({ sourceProspectId: contacts.sourceProspectId }).from(contacts).where(eq(contacts.id, contactId)).limit(1);
+    const [contact] = await db.select({ sourceProspectId: contacts.sourceProspectId }).from(contacts).where(scopedById(contacts, workspaceId, contactId)).limit(1);
     sourceProspectId = contact?.sourceProspectId ?? null;
   }
   if (sourceProspectId) {
@@ -162,7 +162,7 @@ async function gatherContext(
       lines.push(`Activated prospect, not yet scored.`);
     }
 
-    const signalRecords = await listSignalsForEntity(db, sourceProspectId, { entityType: "prospect" });
+    const signalRecords = await listSignalsForEntity(db, sourceProspectId, { workspaceId, entityType: "prospect" });
     if (signalRecords.length > 0) {
       const types = [...new Set(signalRecords.map((s) => s.signalType))];
       lines.push(`Active signals: ${types.join(", ")}`);

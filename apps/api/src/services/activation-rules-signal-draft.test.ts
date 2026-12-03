@@ -11,6 +11,9 @@ vi.mock("./personalize.service.js", () => ({
   personalizeProspect: personalizeMock,
 }));
 
+// These tests cover unattended execution: the workspace set activation_rule.fire to "auto".
+vi.mock("./policy-gateway.service.js", () => ({ getActionMode: vi.fn().mockResolvedValue("auto") }));
+
 const { executeActivationRules } = await import("./activation-rules.service.js");
 
 const config = {} as unknown as Env;
@@ -73,7 +76,7 @@ describe("executeActivationRules — R10.3 signal-triggered draft", () => {
 
     const outcome = await executeActivationRules(db as never, config, "ws-1", "prospect-1", 90, ["recent_hiring"]);
 
-    expect(outcome).toEqual({ matched: 1, executed: 1, failed: 0 });
+    expect(outcome).toEqual({ matched: 1, executed: 1, failed: 0, held: 0 });
     expect(enrollMock).toHaveBeenCalledWith("seq-1", "ws-1", { prospectIds: ["prospect-1"] });
     expect(personalizeMock).toHaveBeenCalledTimes(1);
     expect(personalizeMock).toHaveBeenCalledWith(
@@ -131,7 +134,7 @@ describe("executeActivationRules — R10.3 signal-triggered draft", () => {
 
     const outcome = await executeActivationRules(db as never, config, "ws-1", "prospect-1", 90, ["recent_hiring"]);
 
-    expect(outcome).toEqual({ matched: 1, executed: 1, failed: 0 });
+    expect(outcome).toEqual({ matched: 1, executed: 1, failed: 0, held: 0 });
     expect(enrollMock).toHaveBeenCalledTimes(1);
   });
 });

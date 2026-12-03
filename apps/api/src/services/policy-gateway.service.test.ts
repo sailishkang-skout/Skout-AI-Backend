@@ -77,3 +77,23 @@ describe("applyOnboardingAutonomyMode (SS-09)", () => {
     expect(await getActionMode(db, workspaceId, "dexter.plan_invoke")).toBe("approve");
   });
 });
+
+describe("R3 — Policy Gateway defaults", () => {
+  it("every governed action key has a default, including the approval node (F-11)", () => {
+    for (const key of [
+      "dexter.chat_write",
+      "dexter.enroll_list",
+      "dexter.plan_invoke",
+      "sequence.activate",
+      "sequence.enroll",
+      "activation_rule.fire",
+      "ai.draft_auto_approve",
+      "linkedin.voice_confirm",
+      "enrichment.start_run",
+      "workflow.step_approval",
+    ]) {
+      expect(DEFAULT_ACTION_MODES[key], key).toBeDefined();
+    }
+    expect(DEFAULT_ACTION_MODES["workflow.step_approval"]).toBe("approve");
+  });
+});

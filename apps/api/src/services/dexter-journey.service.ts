@@ -97,7 +97,18 @@ export async function proposeDexterPlan(
   return { plan: plan!, policy: classify, correlationId: event.correlationId };
 }
 
-export async function approveDexterPlan(db: Db, config: Env, workspaceId: string, planId: string) {
+/**
+ * R5 — a person approves a plan (approverUserId), or the orchestrator approves it because the
+ * workspace's dexter.plan_invoke mode is auto (no approver). A person must be allowed to run the
+ * action by role. The status moves proposed → approved only once, even under concurrent clicks.
+ */
+export async function approveDexterPlan(
+  db: Db,
+  config: Env,
+  workspaceId: string,
+  planId: string,
+  approverUserId?: string
+) {
   const [plan] = await db
     .select()
     .from(dexterPlans)
@@ -106,20 +117,34 @@ export async function approveDexterPlan(db: Db, config: Env, workspaceId: string
   if (!plan) throw new HttpError("Dexter plan not found", 404);
   if (plan.status !== "proposed") throw new HttpError(`Plan status is ${plan.status}`, 422);
 
+  if (approverUserId) {
+    const decision = await classifyAndRecord(db, {
+      workspaceId,
+      actionKey: "dexter.plan_invoke",
+      actorUserId: approverUserId,
+      entityType: "dexter_plan",
+      entityId: planId,
+      priorApproval: true,
+      detail: { phase: "approve" },
+    });
+    if (decision.deniedBy === "role") throw new HttpError("Your role is not allowed to approve this plan", 403);
+  }
+
   const [updated] = await db
     .update(dexterPlans)
-    .set({ status: "approved", approvedAt: new Date() })
-    .where(eq(dexterPlans.id, planId))
+    .set({ status: "approved", approvedAt: new Date(), approvedBy: approverUserId ?? null })
+    .where(and(scopedById(dexterPlans, workspaceId, planId), eq(dexterPlans.status, "proposed")))
     .returning();
+  if (!updated) throw new HttpError("Plan was already decided", 409);
 
   await emitSkoutEvent(db, config, {
     type: "dexter.plan.approved",
     tenantId: workspaceId,
     aggregateId: planId,
-    data: { planId, brief: plan.brief },
+    data: { planId, brief: plan.brief, approvedBy: approverUserId ?? null },
   });
 
-  return updated!;
+  return updated;
 }
 
 /** §7.3 Evaluation Loop — the "overridden" half of accepted-vs-overridden: a human explicitly
@@ -143,8 +168,9 @@ export async function rejectDexterPlan(
   const [updated] = await db
     .update(dexterPlans)
     .set({ status: "rejected", rejectedAt: new Date(), rejectedBy: userId })
-    .where(eq(dexterPlans.id, planId))
+    .where(and(scopedById(dexterPlans, workspaceId, planId), eq(dexterPlans.status, "proposed")))
     .returning();
+  if (!updated) throw new HttpError("Plan was already decided", 409);
 
   await emitSkoutEvent(db, config, {
     type: "dexter.plan.rejected",
@@ -183,15 +209,25 @@ export async function invokeDexterPlan(
     if (!targetSequence) throw new HttpError("sequence_not_found", 404);
   }
 
+  // R5 — approval comes from the record: a person approved this plan (approvedBy). Without one,
+  // only an "auto" mode lets it run.
   const policy = await assertAllowed(db, {
     workspaceId,
     actionKey: "dexter.plan_invoke",
     actorUserId: userId,
     entityType: "dexter_plan",
     entityId: planId,
-    priorApproval: true,
-    detail: { phase: "invoke" },
+    priorApproval: Boolean(plan.approvedBy),
+    detail: { phase: "invoke", approvedBy: plan.approvedBy ?? null },
   });
+
+  // Claim the plan so two invokes cannot both run it.
+  const [claimed] = await db
+    .update(dexterPlans)
+    .set({ status: "invoking" })
+    .where(and(scopedById(dexterPlans, workspaceId, planId), eq(dexterPlans.status, "approved")))
+    .returning({ id: dexterPlans.id });
+  if (!claimed) throw new HttpError("Plan is already being invoked", 409);
 
   const proposal = (plan.proposal ?? {}) as Record<string, unknown> & {
     steps?: Array<{ id: string; status?: string; label?: string }>;
@@ -207,7 +243,7 @@ export async function invokeDexterPlan(
       const [updated] = await db
         .update(dexterPlans)
         .set({ status: "invoked", invokedAt: new Date(), outcome, policyDecisionId: policy.decisionId })
-        .where(eq(dexterPlans.id, planId))
+        .where(scopedById(dexterPlans, workspaceId, planId))
         .returning();
       incrJourneyMetric("dexterPlanInvoke");
 
@@ -233,7 +269,7 @@ export async function invokeDexterPlan(
       const [updated] = await db
         .update(dexterPlans)
         .set({ status: "failed", outcome, policyDecisionId: policy.decisionId })
-        .where(eq(dexterPlans.id, planId))
+        .where(scopedById(dexterPlans, workspaceId, planId))
         .returning();
 
       await emitSkoutEvent(db, config, {
@@ -257,7 +293,7 @@ export async function invokeDexterPlan(
     const [updated] = await db
       .update(dexterPlans)
       .set({ status: "failed", outcome, policyDecisionId: policy.decisionId })
-      .where(eq(dexterPlans.id, planId))
+      .where(scopedById(dexterPlans, workspaceId, planId))
       .returning();
 
     await emitSkoutEvent(db, config, {
@@ -284,12 +320,13 @@ export async function invokeDexterPlan(
     at: new Date().toISOString(),
     workflowRunId: workflow.id,
     learningHint: "threshold_unchanged",
+    actionExecuted: false,
   };
 
   const [updated] = await db
     .update(dexterPlans)
     .set({ status: "invoked", invokedAt: new Date(), outcome, policyDecisionId: policy.decisionId })
-    .where(eq(dexterPlans.id, planId))
+    .where(scopedById(dexterPlans, workspaceId, planId))
     .returning();
 
   if (opts?.sequenceId) {
@@ -304,14 +341,8 @@ export async function invokeDexterPlan(
     data: { planId, workflowRunId: workflow.id, brief: plan.brief },
   });
 
-  await emitSkoutEvent(db, config, {
-    type: "dexter.action.executed",
-    tenantId: workspaceId,
-    aggregateId: planId,
-    correlationId: planId,
-    data: { planId, workflowRunId: workflow.id, brief: plan.brief },
-  });
-
+  // A brief-only plan records a workflow run for tracking; no action ran, so no
+  // dexter.action.executed event (F-09).
   incrJourneyMetric("dexterPlanInvoke");
   return { plan: updated!, policy, workflowRun: workflow };
 }
@@ -346,7 +377,7 @@ export async function recordDexterLearning(
   const [updated] = await db
     .update(dexterPlans)
     .set({ status: "learned", outcome })
-    .where(eq(dexterPlans.id, planId))
+    .where(scopedById(dexterPlans, workspaceId, planId))
     .returning();
 
   await emitSkoutEvent(db, config, {

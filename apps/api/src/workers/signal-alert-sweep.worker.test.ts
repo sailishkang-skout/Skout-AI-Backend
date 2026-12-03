@@ -52,6 +52,7 @@ describe("describeSignal", () => {
 describe("matchAndNotifySignal", () => {
   const signal = {
     id: "sig-1",
+    workspaceId: "ws-1",
     entityType: "prospect",
     entityId: "prospect-1",
     signalType: "engagement_decay",
