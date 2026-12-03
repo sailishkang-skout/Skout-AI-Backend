@@ -1,0 +1,38 @@
+# R17 (AI-native review §11.2) — offline AI quality evals against the live model.
+# Opt-in: runs on demand and weekly; skips cleanly when the OPENROUTER_API_KEY secret is not set.
+# A missed quality gate (e.g. a wrongful opt-out) fails the job.
+name: ai-evals
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Suite to run (blank = all)"
+        required: false
+  schedule:
+    - cron: "0 6 * * 1"
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "./packages/**" build
+      - name: Run AI evals
+        run: pnpm --filter @skout/api eval:ai ${{ github.event.inputs.suite }}
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-eval-reports
+          path: apps/api/eval-reports/
+          if-no-files-found: ignore

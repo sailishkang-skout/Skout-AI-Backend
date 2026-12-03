@@ -18,6 +18,7 @@
     "openapi": "tsx scripts/generate-openapi.ts",
     "openapi:check": "tsx scripts/generate-openapi.ts --check",
     "pretest": "pnpm --filter @skout/db build && pnpm --filter @skout/shared build && pnpm --filter @skout/auth build && pnpm --filter @skout/scraper-orchestrator build && node scripts/ensure-test-postgres.mjs && pnpm --filter @skout/crm-bridge build",
+    "eval:ai": "tsx src/evals/run-evals.ts",
     "security:ai": "vitest run prompt-injection copilot-governance activation-rules-policy policy-gateway-matrix route-permissions",
     "test": "vitest run"
   },
