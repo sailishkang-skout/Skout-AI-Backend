@@ -53,6 +53,14 @@ export const escapeLike = (text: string) => text.replace(/[\\%_]/g, "\\$&");
 
 const emptyValue = (value: SQL) => sql`(${value} IS NULL OR ${value} = 'null'::jsonb OR ${value} = '""'::jsonb)`;
 const asText = (value: SQL) => sql`(${value} #>> '{}')`;
+/**
+ * `ILIKE` over a cell's text. For a pattern of plain ASCII the comparison is made under the "C" collation, which finds the
+ * same rows at about half the processor time: only ASCII letters can match one, so only they need folding. A pattern with
+ * any other character keeps the database's collation, so "é" still finds "É".
+ */
+function ilike(text: SQL, pattern: string): SQL {
+  return /^[ -~]*$/.test(pattern) ? sql`${text} COLLATE "C" ILIKE ${pattern}` : sql`${text} ILIKE ${pattern}`;
+}
 const asNumber = (value: SQL) => sql`(CASE WHEN jsonb_typeof(${value}) = 'number' THEN (${value})::numeric END)`;
 const DIRECTION = { asc: sql.raw("ASC"), desc: sql.raw("DESC") } as const;
 const COMPARISON = { gt: sql.raw(">"), gte: sql.raw(">="), lt: sql.raw("<"), lte: sql.raw("<=") } as const;
@@ -76,11 +84,11 @@ function valuePredicate(value: SQL, filter: Extract<RowFilter, { type: "value" }
     case "not_equals":
       return sql`NOT coalesce(${equalsValue(value, filter.value)}, false)`;
     case "contains":
-      return sql`${asText(value)} ILIKE ${`%${escapeLike(filter.value)}%`}`;
+      return ilike(asText(value), `%${escapeLike(filter.value)}%`);
     case "not_contains":
-      return sql`NOT coalesce(${asText(value)} ILIKE ${`%${escapeLike(filter.value)}%`}, false)`;
+      return sql`NOT coalesce(${ilike(asText(value), `%${escapeLike(filter.value)}%`)}, false)`;
     case "starts_with":
-      return sql`${asText(value)} ILIKE ${`${escapeLike(filter.value)}%`}`;
+      return ilike(asText(value), `${escapeLike(filter.value)}%`);
     case "in":
       return sql`(${sql.join(
         filter.value.map((v) => equalsValue(value, v)),
@@ -110,11 +118,46 @@ function sourcePredicate(sources: WorkbookRowSourceFilter[]): SQL {
   return sql`(${sql.join(any, sql` OR `)})`;
 }
 
+type CellFilter = Extract<RowFilter, { type: "value" }> | (Extract<RowFilter, { type: "state" }> & { columnId: string });
+
+const cellPredicate = (alias: string, filter: CellFilter) => (filter.type === "state" ? sql`${sql.raw(alias)}.state IN (${list(filter.states)})` : valuePredicate(sql.raw(`${alias}.value`), filter));
+
+/** Whether a filter can only be met by a cell that is there: a row without the cell never matches it. */
+const needsCell = (filter: RowFilter): filter is CellFilter =>
+  filter.type === "state" ? filter.columnId !== undefined : filter.type === "value" && !["is_empty", "not_equals", "not_contains"].includes(filter.op);
+
+/**
+ * Filters on two or more columns, none met by a missing cell, answered by one pass over those columns' cells: the rows
+ * that have a matching cell in every one of them. Joining each column to every row costs a lookup per row per filter,
+ * which at 100,000 rows and ten filters was most of the largest request (WB2-110). Not used when only named rows are
+ * asked for, where looking those rows up is cheaper than reading whole columns.
+ */
+function groupedFilters(workbookId: string, query: RowQuery): { grouped: Set<RowFilter>; condition: SQL | null } {
+  const columns = new Map<string, CellFilter[]>();
+  for (const filter of query.rowIds ? [] : query.filters.filter(needsCell)) {
+    const id = filter.columnId.toLowerCase();
+    columns.set(id, [...(columns.get(id) ?? []), filter]);
+  }
+  if (columns.size < 2) return { grouped: new Set(), condition: null };
+  const any = [...columns].map(([columnId, filters]) => sql`(x.column_id = ${columnId}::uuid AND ${sql.join(filters.map((f) => cellPredicate("x", f)), sql` AND `)})`);
+  return {
+    grouped: new Set([...columns.values()].flat()),
+    // A row has at most one cell a column, so as many matching cells as columns means every column matched.
+    condition: sql`r.id IN (
+      SELECT x.row_id FROM workbook_cells x
+      WHERE x.workbook_id = ${workbookId}::uuid AND x.column_id IN (${sql.join([...columns.keys()].map((id) => sql`${id}::uuid`), sql`, `)}) AND (${sql.join(any, sql` OR `)})
+      GROUP BY x.row_id HAVING count(*) = ${sql.raw(String(columns.size))})`,
+  };
+}
+
 function filterParts(workbookId: string, query: RowQuery) {
   const joins: SQL[] = [];
   const where: SQL[] = [sql`r.workbook_id = ${workbookId}::uuid`];
   if (query.rowIds) where.push(sql`r.id IN (${list(query.rowIds)})`);
+  const { grouped, condition } = groupedFilters(workbookId, query);
+  if (condition) where.push(condition);
   query.filters.forEach((filter, i) => {
+    if (grouped.has(filter)) return;
     if (filter.type === "source") {
       where.push(sourcePredicate(filter.sources));
     } else if (filter.type === "state" && !filter.columnId) {
@@ -122,14 +165,14 @@ function filterParts(workbookId: string, query: RowQuery) {
     } else {
       const alias = `f${i}`;
       joins.push(cellJoin(alias, workbookId, filter.columnId!));
-      where.push(filter.type === "state" ? sql`${sql.raw(alias)}.state IN (${list(filter.states)})` : valuePredicate(sql.raw(`${alias}.value`), filter));
+      where.push(cellPredicate(alias, filter as CellFilter));
     }
   });
   if (query.search) {
     // Every text, number and checkbox value of every column; structured (object or list) values are not searched.
     where.push(sql`r.id IN (
       SELECT x.row_id FROM workbook_cells x
-      WHERE x.workbook_id = ${workbookId}::uuid AND jsonb_typeof(x.value) IN ('string', 'number', 'boolean') AND (x.value #>> '{}') ILIKE ${`%${escapeLike(query.search)}%`})`);
+      WHERE x.workbook_id = ${workbookId}::uuid AND jsonb_typeof(x.value) IN ('string', 'number', 'boolean') AND ${ilike(sql`(x.value #>> '{}')`, `%${escapeLike(query.search)}%`)})`);
   }
   return { joins, where };
 }
@@ -188,6 +231,9 @@ export async function queryRowIds(db: Db, workbookId: string, query: RowQuery, d
   if (filtered || query.sort.length) {
     await db.execute(sql`SET LOCAL work_mem = '32MB'`);
     await db.execute(sql`SET LOCAL jit = off`);
+    // One process a query. Parallel workers shorten one query on an idle database but spend two to three times the CPU,
+    // which on production's two CPUs is what everyone else's requests and the runs are waiting for (WB2-110).
+    await db.execute(sql`SET LOCAL max_parallel_workers_per_gather = 0`);
   }
   const page = (await db.execute(pageStatement(workbookId, query, dataTypes))) as unknown as Array<{ id: string | number; matched?: number }>;
   const ids = page.map((r) => Number(r.id));

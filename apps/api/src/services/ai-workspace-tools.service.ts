@@ -1085,8 +1085,11 @@ export function createWorkspaceToolRunner(
         ? (args.selectedProspectIds as unknown[]).map(String)
         : undefined;
       // The same permission as the route that starts a run: the assistant gives nobody more than they have.
-      if (userId && !(await getMemberPermissions(db, workspaceId, userId)).includes("enrichment:capture")) {
-        return { error: "permission_denied", message: "You need permission to manage enrichment to start a run." };
+      if (userId) {
+        const held = await getMemberPermissions(db, workspaceId, userId);
+        if (!held.includes("enrichment:capture") || !held.includes("enrichment.run")) {
+          return { error: "permission_denied", message: "You need permission to run enrichment to start a run." };
+        }
       }
       try {
         const run = await startWorkbookRun(db, config, workspaceId, workbookId, {

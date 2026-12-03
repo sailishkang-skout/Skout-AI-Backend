@@ -73,9 +73,23 @@ After all 75 engine scenarios (found, misses, errors, timeouts, skips, suppressi
 | Column deleted (audited) | explained, counted, not flagged | as expected |
 | Two nightly job runs | same finding, `new` then `still_open`; no new ledger entries; alert per run | as expected |
 
+## Closure work, 2 December 2026
+
+- **Records no longer call the stand-in a hold check.** Outside production the nightly record said `holds: checked` while seeing only holds in the job's own process. It now says `stand_in`.
+- **Seven-clean-day gate:** `pnpm --filter @skout/api workbooks:reconciliation-gate` counts nights from the record. A night counts only if its scheduled run found nothing open and checked real holds. It cannot be met today, and the beta gate has **not** started.
+- **Dependency:** `docs/api/workbooks-v2-billing-holds-request.md`.
+- **The nightly job could not finish on a large ledger.** On 1,000,000 workbook charges (100 workspaces, 1,000 runs, 1.4 GB, PostgreSQL 16 with 2 CPUs) it was still running after 9 minutes: one check compared every charged cell with every ledger entry by pattern, each check worked the ledger out again, and one read every charged row into the API process. Now the ledger is worked out once into temporary tables, cells are matched by equality and only rows that can be findings are read. All checks run on one snapshot; nothing persistent is written.
+
+| Night | Time | Process peak memory | Open | Corrected | New | Still open | Resolved | Ledger, balances, runs changed |
+|---|--:|--:|--:|--:|--:|--:|--:|---|
+| 1 | 111.7 s | 201 MB | 85 | 0 | 85 | 0 | 0 | no |
+| 2, after one planted duplicate was compensated | 111.4 s | 73 MB | 81 | 4 | 0 | 81 | 4 | no |
+
+  Planted: 25 charges for rows that found nothing, 15 cells charged twice. Found: 25 unbillable charges; 15 each of duplicate charge, row mismatch, run total and over-maximum. Raw figures: `data/wb2-111-closure-reconciliation-1m.json`. Holds: `not_available` (this run was not connected to any hold system).
+
 ## Limits
 
 1. **Holds.** In production no workbook holds exist (runs can't start), and the summary says `holds: not_available`. Outside production only holds of the process running the job are visible; the job and the run worker use separate stand-in instances unless they share a database handle, so **nightly hold checking is not effective until the shared system provides `openHolds()` from stored holds**. The stalled-run check covers crashed workers meanwhile.
 2. Own-key pricing is verified for a cell's latest charge, while the cell still records how it was found. Older charges are checked to equal one of the run's two prices.
-3. The job reads all workbook charges every night. Not measured at production ledger size.
+3. The job reads all workbook charges every night; see the million-charge run above. Production's ledger size is not known.
 4. The PRD's "clean for 7 consecutive days in beta" gate has not started.

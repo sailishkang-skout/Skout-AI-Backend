@@ -15,6 +15,7 @@ import { processRunChunk } from "../services/workbook-run-engine.js";
 import { csvChunks, runExportJob } from "../services/workbook-exports.service.js";
 import { importStorage } from "../services/workbook-import-storage.js";
 import { startWorkbookRunWorker } from "../workers/workbook-run.worker.js";
+import { startWorkbookImportWorker } from "../workers/workbook-import.worker.js";
 import { useWorkbookExportQueue } from "../workers/workbook-export.queue.js";
 
 /**
@@ -26,7 +27,8 @@ import { useWorkbookExportQueue } from "../workers/workbook-export.queue.js";
  *   LOAD_BENCHMARK=1 WORKBOOK_LOAD_REDIS_URL=redis://localhost:56379 DATABASE_URL=postgresql://.../wb_load \
  *     npx vitest run src/routes/workbook-v2-load.bench.test.ts
  * LOAD_BENCHMARK_REPORT=<file> writes the results as JSON. LOAD_SECONDS (default 180) is how long the runs are watched.
- * LOAD_ROWS and LOAD_USERS change the size.
+ * LOAD_ROWS and LOAD_USERS change the size. LOAD_IMPORT=1 also imports a 100,000-row CSV into a second workbook while all
+ * of that is going on, and holds it to the import target; the other measurements then include its load.
  */
 const base = loadEnv();
 const redisUrl = process.env.WORKBOOK_LOAD_REDIS_URL;
@@ -37,7 +39,9 @@ const SECONDS = Number(process.env.LOAD_SECONDS ?? 180);
 const PROVIDER_LATENCY_MS = Number(process.env.LOAD_PROVIDER_LATENCY_MS ?? 100);
 /** The provider's limit for the run, calls a minute: respected if no minute holds more. */
 const PROVIDER_PER_MINUTE = Number(process.env.LOAD_PROVIDER_PER_MINUTE ?? 3_000);
-const TARGETS = { windowP95: 300, queryP95: 1_500, liveP95: 2_000, exportStart: 5_000, overheadPerRow: 50 };
+const IMPORT = process.env.LOAD_IMPORT === "1";
+const IMPORT_ROWS = 100_000;
+const TARGETS = { windowP95: 300, queryP95: 1_500, liveP95: 2_000, exportStart: 5_000, overheadPerRow: 50, import: 120_000 };
 
 describe.skipIf(!enabled)("WB2-110 load: three enrichment columns and five users on 100,000 rows", () => {
   const { db, sql } = createDb(base.DATABASE_URL!);
@@ -235,6 +239,35 @@ describe.skipIf(!enabled)("WB2-110 load: three enrichment columns and five users
       }
     };
 
+    // A CSV import into another workbook of the workspace while everything runs: from the first byte of the upload until
+    // the import says it is complete.
+    const importing = (async () => {
+      if (!IMPORT) return null;
+      const stop = await startWorkbookImportWorker(config);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(10_000, (SECONDS * 1_000) / 8)));
+        const workbooksUrl = `${origin}/api/v1/workbooks-v2`;
+        const headers = { "x-stub-user-email": email, "content-type": "application/json" };
+        const target = ((await (await realFetch(workbooksUrl, { method: "POST", headers, body: JSON.stringify({ name: "Imported under load" }) })).json()) as any).data.id as string;
+        const lines = ["First name,Last name,Email,Company,Company domain,Job title"];
+        for (let i = 0; i < IMPORT_ROWS; i++) lines.push(`First${i},Last${i},person${i}@company${i % 9_000}.com,Company ${i % 9_000},company${i % 9_000}.com,Head of Operations`);
+        const started = performance.now();
+        const upload = await realFetch(`${workbooksUrl}/${target}/imports`, { method: "POST", headers: { "x-stub-user-email": email, "content-type": "text/csv", "x-file-name": "load.csv" }, body: `${lines.join("\n")}\n` });
+        const uploaded = ((await upload.json()) as any).data;
+        const mapping = uploaded.preview.suggestions.map((s: any) => ({ header: s.header, ...s.target }));
+        const confirmed = await realFetch(`${workbooksUrl}/${target}/imports/${uploaded.id}/confirm`, { method: "POST", headers, body: JSON.stringify({ columns: mapping, dedupe: { key: "email" } }) });
+        if (!confirmed.ok) throw new Error(`confirm ${confirmed.status} ${(await confirmed.text()).slice(0, 200)}`);
+        for (;;) {
+          const state = ((await (await realFetch(`${workbooksUrl}/${target}/imports/${uploaded.id}`, { headers })).json()) as any).data;
+          if (state.status !== "queued" && state.status !== "processing") return { status: state.status as string, rows: state.counts.imported as number, ms: Math.round(performance.now() - started) };
+          if (performance.now() - started > 600_000) return { status: "unfinished", rows: state.counts.imported as number, ms: Math.round(performance.now() - started) };
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+        }
+      } finally {
+        await stop();
+      }
+    })();
+
     // Export of all rows while everything runs: how soon the first rows are written, and the whole background file.
     const exporting = (async () => {
       await new Promise((resolve) => setTimeout(resolve, Math.min(20_000, (SECONDS * 1_000) / 4)));
@@ -260,7 +293,8 @@ describe.skipIf(!enabled)("WB2-110 load: three enrichment columns and five users
       return { firstRowsMs: Math.round(firstRowsMs), acceptedMs: Math.round(acceptedMs), fileReadyMs: Math.round(fileReadyMs), downloadFirstByteMs: Math.round(downloadFirstByteMs), megabytes: Number((bytes / 1024 / 1024).toFixed(1)) };
     })();
 
-    const [, exported] = await Promise.all([Promise.all([...Array.from({ length: USERS }, (_, n) => user(n)), watch(), restart(), sample()]), exporting]);
+    const [, exported, imported] = await Promise.all([Promise.all([...Array.from({ length: USERS }, (_, n) => user(n)), watch(), restart(), sample()]), exporting, importing]);
+    if (imported) report.import = imported;
     for (const id of runs) await api("POST", `/runs/${id}/cancel`, {});
     // Let the workers finish the rows they hold.
     await new Promise((resolve) => setTimeout(resolve, 5_000));
@@ -321,6 +355,7 @@ describe.skipIf(!enabled)("WB2-110 load: three enrichment columns and five users
       largestRequestP95: { target: TARGETS.queryP95, measured: latency.heavy!.p95, pass: latency.heavy!.p95 < TARGETS.queryP95 },
       liveP95: { target: TARGETS.liveP95, measured: live.p95, pass: live.p95 < TARGETS.liveP95 },
       exportStart: { target: TARGETS.exportStart, measured: exported.firstRowsMs, pass: exported.firstRowsMs < TARGETS.exportStart },
+      ...(imported ? { importMs: { target: TARGETS.import, measured: imported.ms, pass: imported.status === "completed" && imported.ms < TARGETS.import } } : {}),
     };
 
     expect(errors).toEqual([]);

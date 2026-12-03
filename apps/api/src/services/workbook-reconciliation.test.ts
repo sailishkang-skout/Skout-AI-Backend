@@ -202,7 +202,7 @@ describe.skipIf(!hasDatabase)("Workbook credit reconciliation", () => {
     const alert = logged.errors.find((e) => e.msg === "workbook credit mismatch" && e.fields.workspace_id === s.workspaceId)!;
     expect(alert.fields).toMatchObject({ problem: "charge_for_unbillable_outcome", workbook_id: s.workbookId, run_id: run, operation: "find_phone" });
     const [record] = await db.select().from(creditReconciliationRuns).where(eq(creditReconciliationRuns.id, second.runId!));
-    expect(record!.summary).toMatchObject({ day: expect.any(String), open: expect.any(Number), totals: { holds: "checked" } });
+    expect(record!.summary).toMatchObject({ day: expect.any(String), open: expect.any(Number), totals: { holds: "stand_in" } });
     expect(JSON.stringify(record!.mismatches)).toContain(s.workbookId);
     expect(record!.mismatchCount).toBeGreaterThanOrEqual(1);
     const sent = await db.select().from(notifications).where(and(eq(notifications.userId, admin!.id), eq(notifications.type, RECONCILIATION_NOTIFICATION)));
