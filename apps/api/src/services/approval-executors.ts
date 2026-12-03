@@ -3,6 +3,7 @@ import type { Env } from "../config/env.js";
 import { ACTIVATION_RULE_RUN_ACTION, approveHeldRuleRun, reverseRuleRun } from "./activation-rules.service.js";
 import { createReplyTask, REPLY_TASK_ACTION, type ReplyTaskPayload } from "./conversation-pipeline.service.js";
 import type { ApprovalRow } from "./approval-requests.service.js";
+import { applyThresholdProposal, LEARNING_RAISE_THRESHOLD_ACTION } from "./learning-proposals.service.js";
 
 /**
  * Phase C/D — what runs when a person approves an approval request, by action key. The approvals
@@ -29,6 +30,12 @@ export const APPROVAL_EXECUTORS: Record<string, ApprovalExecutor> = {
       const runId = String((approval.payload as { runId?: unknown }).runId ?? "");
       await reverseRuleRun(db, config, workspaceId, runId).catch(() => undefined);
     },
+  },
+  [LEARNING_RAISE_THRESHOLD_ACTION]: {
+    // Changing what runs unattended is an admin decision (Phase E / N8: proposals, never self-applied).
+    adminOnly: true,
+    execute: async ({ db, workspaceId, approval }) =>
+      applyThresholdProposal(db, workspaceId, approval.payload as { ruleId: string; from: number; to: number }),
   },
   [REPLY_TASK_ACTION]: {
     execute: async ({ db, workspaceId, approval }) => {

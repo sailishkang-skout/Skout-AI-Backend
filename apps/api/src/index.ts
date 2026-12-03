@@ -25,6 +25,7 @@ import { startCopsOutboxRelayWorker } from "./workers/cops-outbox-relay.worker.j
 import { startSkoutEventRelayWorker } from "./workers/skout-event-relay.worker.js";
 import { startRiskDecaySweepWorker } from "./workers/risk-decay-sweep.worker.js";
 import { startDealRiskSweepWorker } from "./workers/deal-risk-sweep.worker.js";
+import { startLearningProposalsWorker } from "./workers/learning-proposals.worker.js";
 import { startCreditReconciliationWorker } from "./workers/credit-reconciliation.worker.js";
 import { startPublicApiMaintenanceWorker } from "./workers/public-api-maintenance.worker.js";
 import { startPublicApiKeyExpiryWorker } from "./workers/public-api-key-expiry.worker.js";
@@ -90,6 +91,7 @@ async function main() {
   const stopAlertDigestSweepWorker = await startAlertDigestSweepWorker(config);
   const stopRiskDecaySweepWorker = await startRiskDecaySweepWorker(config);
   const stopDealRiskSweepWorker = await startDealRiskSweepWorker(config);
+  const stopLearningProposalsWorker = await startLearningProposalsWorker(config);
   const stopCreditReconciliationWorker = await startCreditReconciliationWorker(config);
   const stopPublicApiMaintenanceWorker = await startPublicApiMaintenanceWorker(config);
   const stopPublicApiKeyExpiryWorker = await startPublicApiKeyExpiryWorker(config);
@@ -175,6 +177,7 @@ async function main() {
     await stopCaptureAutoWorker();
     await stopRiskDecaySweepWorker();
     await stopDealRiskSweepWorker();
+    await stopLearningProposalsWorker();
     await stopCreditReconciliationWorker();
     await stopPublicApiMaintenanceWorker();
     await stopPublicApiKeyExpiryWorker();
