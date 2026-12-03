@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { HttpError } from "../utils/http.js";
 
@@ -15,6 +15,16 @@ export async function legacyWorkbooksArchived(db: Db, workspaceId: string): Prom
   const { entitlements } = schema;
   const [row] = await db.select({ value: entitlements.value }).from(entitlements).where(and(eq(entitlements.workspaceId, workspaceId), eq(entitlements.key, "feature.workbooks_v2"))).limit(1);
   return row?.value === true;
+}
+
+/**
+ * Orders erasures against conversions (SEC-8). An erasure holds this alone, conversions share it while they read who
+ * to copy and write them, so a conversion sees either all of an erasure or none of it. Held until the transaction ends;
+ * take it before any row lock.
+ */
+export async function lockAgainstErasure(tx: Db, workspaceId: string, as: "eraser" | "copier"): Promise<void> {
+  const key = sql`hashtextextended(${`legacy-erasure:${workspaceId}`}, 0)`;
+  await tx.execute(as === "eraser" ? sql`SELECT pg_advisory_xact_lock(${key})` : sql`SELECT pg_advisory_xact_lock_shared(${key})`);
 }
 
 export class WorkbookArchivedError extends HttpError {

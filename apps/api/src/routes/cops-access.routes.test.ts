@@ -165,6 +165,30 @@ describe.skipIf(!hasDatabase)("COPS early access routes", () => {
     expect((await call(mine, "GET", "/workbooks-v2/status")).statusCode).toBe(403);
   });
 
+  it("refuses to switch WORKBOOKS_V2 on where it would leave a workspace unable to run old or new workbooks", async () => {
+    const email = `ea-cops-strand-${suffix}@test.com`;
+    await call(email, "GET", "/me");
+    const [u] = await db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, email));
+    const [m] = await db.select().from(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, u!.id));
+    await db.insert(schema.enrichmentWorkbooks).values({ workspaceId: m!.workspaceId, name: "Old", fields: ["email"] });
+    // As in production, where there are no credit reservations for runs yet.
+    const nodeEnv = app.config.NODE_ENV;
+    app.config.NODE_ENV = "production";
+    try {
+      const path = `/cops/workspaces/${m!.workspaceId}/features`;
+      const refused = await call(OPS, "PUT", path, { features: { workbooks_v2: true } });
+      expect(refused.statusCode, refused.body).toBe(409);
+      expect(refused.body).toContain("unable to run either");
+      expect((await call(OPS, "GET", `/cops/workspaces/${m!.workspaceId}`)).json().data.features.workbooks_v2).toBe(false);
+      expect((await call(OPS, "PUT", path, { features: { sequences: true } })).statusCode).toBe(200);
+      const accepted = await call(OPS, "PUT", path, { features: { workbooks_v2: true }, accept_old_workbooks_read_only: true });
+      expect(accepted.statusCode, accepted.body).toBe(200);
+      expect((await call(OPS, "PUT", path, { features: { workbooks_v2: false } })).statusCode).toBe(200);
+    } finally {
+      app.config.NODE_ENV = nodeEnv;
+    }
+  });
+
   it("approving with the original twelve keys still works and leaves WORKBOOKS_V2 off", async () => {
     const p = await pending();
     const { workbooks_v2: _omit, ...twelve } = PLAN_PRESETS.full.features;

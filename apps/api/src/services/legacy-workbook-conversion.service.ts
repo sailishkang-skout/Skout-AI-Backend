@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, inArray, lt, sql } from "drizzle-orm";
 import { schema, scopedTo, type Db } from "@skout/db";
 import { createLogger } from "@skout/observability";
-import { legacyWorkbooksArchived } from "./legacy-workbook-access.js";
+import { legacyWorkbooksArchived, lockAgainstErasure } from "./legacy-workbook-access.js";
+import { ERASED_TARGET } from "./legacy-workbook-erased.js";
 import { erasedPeople, findLegacyWorkbook, isErased, legacyColumns, legacyProspectIds, legacyRuns, loadPeople, type Erased, type LegacyRun } from "./legacy-workbook-data.js";
 import { columnConfig, mapPerson, planColumns, type MappedCell, type PlannedColumn } from "./legacy-workbook-mapping.js";
 import { writeCopsAudit } from "./cops-platform.service.js";
@@ -152,7 +153,18 @@ class CannotConvert extends Error {}
 /** Another job has moved this conversion on. */
 class Superseded extends Error {}
 
-const lockConversion = async (tx: Db, id: string) => (await tx.select().from(workbookLegacyConversions).where(eq(workbookLegacyConversions.id, id)).for("update"))[0];
+/** A conversion without the plan's list of people: at 100,000 of them, too much to read again for every chunk. */
+const progressColumns = { ...getTableColumns(workbookLegacyConversions), plan: sql<Record<string, unknown> | null>`${workbookLegacyConversions.plan} - 'prospectIds'` };
+const lockConversion = async (tx: Db, id: string) => (await tx.select(progressColumns).from(workbookLegacyConversions).where(eq(workbookLegacyConversions.id, id)).for("update"))[0];
+
+/** The people the plan has at the places from `from` on, one chunk of them. */
+async function plannedPeople(tx: Db, conversionId: string, from: number): Promise<string[]> {
+  const found = (await tx.execute(sql`
+    SELECT t.id FROM workbook_legacy_conversions c,
+      jsonb_array_elements_text(jsonb_path_query_array(c.plan, '$.prospectIds[$from to $to]', jsonb_build_object('from', ${from}::int, 'to', ${from + CONVERSION_CHUNK - 1}::int))) WITH ORDINALITY AS t (id, at)
+    WHERE c.id = ${conversionId}::uuid ORDER BY t.at`)) as unknown as Array<{ id: string }>;
+  return found.map((r) => r.id);
+}
 
 /** Decides the rows and columns once, and makes the new workbook, out of sight and empty. */
 async function prepare(db: Db, row: Conversion): Promise<void> {
@@ -186,8 +198,12 @@ async function prepare(db: Db, row: Conversion): Promise<void> {
 
   await db.transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
+    await lockAgainstErasure(tx, workspaceId, "copier");
     const current = await lockConversion(tx, row.id);
     if (current?.status !== "processing" || current.plan) throw new Superseded();
+    // An erasure saved while the people were being read has taken them out of the runs and lists.
+    const stillThere = new Set(await legacyProspectIds(tx, workspaceId, await legacyRuns(tx, workspaceId, legacy.id)));
+    const planned_ids = prospectIds.map((id) => (stillThere.has(id) ? id : ERASED_TARGET));
     const actor: WorkbookActor = { workspaceId, userId: current.requestedBy };
     const [book] = await tx.insert(workbooks).values({ workspaceId, name: legacy.name.replaceAll("\u0000", "").slice(0, WORKBOOK_NAME_MAX) || "Converted workbook", createdBy: current.requestedBy, rowLimit: limit, archivedSourceId: legacy.id }).returning();
     const ids: Record<string, string> = {};
@@ -196,7 +212,7 @@ async function prepare(db: Db, row: Conversion): Promise<void> {
       ids[column.key] = made.data.id;
     }
     await tx.update(workbooks).set({ deletedAt: HIDDEN }).where(eq(workbooks.id, book!.id));
-    const plan: Plan = { prospectIds, runIds: runs.map((r) => r.id), columnIds, columns, ids };
+    const plan: Plan = { prospectIds: planned_ids, runIds: runs.map((r) => r.id), columnIds, columns, ids };
     const report: Report = { notes: planned.notes, excluded: everyone.length - prospectIds.length, columns: columns.length, rows: prospectIds.length };
     await tx
       .update(workbookLegacyConversions)
@@ -207,18 +223,21 @@ async function prepare(db: Db, row: Conversion): Promise<void> {
 
 /** Adds one chunk of rows and their cells, together with the progress they make. */
 async function addRows(db: Db, row: Conversion, runs: LegacyRun[], erased: Erased): Promise<void> {
-  const plan = row.plan as unknown as Plan;
   const from = row.doneRows;
-  const ids = plan.prospectIds.slice(from, from + CONVERSION_CHUNK);
-  const people = await loadPeople(db, row.workspaceId, runs, plan.columnIds, ids);
   const source = JSON.stringify({ type: "archive", legacyWorkbookId: row.legacyWorkbookId, addedAt: row.createdAt.toISOString() });
   await db.transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
+    // Before reading anyone: an erasure under way finishes first, and what it left of the plan is what is read.
+    await lockAgainstErasure(tx, row.workspaceId, "copier");
     const current = await lockConversion(tx, row.id);
     if (current?.status !== "processing" || current.doneRows !== from || current.workbookId !== row.workbookId) throw new Superseded();
+    const plan = current.plan as unknown as Omit<Plan, "prospectIds">;
+    const ids = await plannedPeople(tx, row.id, from);
+    const people = await loadPeople(tx, row.workspaceId, runs, plan.columnIds, ids.filter((id) => id !== ERASED_TARGET));
+    const place = new Map(ids.map((id, i) => [id, from + i]));
     const workbookId = current.workbookId!;
-    // Someone erased since the plan was made is left out, their place in it kept.
-    const kept = people.map((person, i) => ({ person, position: from + i, mapped: mapPerson(plan.columns, person) })).filter((p) => !isErased(erased, p.person.prospectId, p.mapped.emails));
+    // Someone erased is left out, their place in the plan kept.
+    const kept = people.map((person) => ({ person, position: place.get(person.prospectId)!, mapped: mapPerson(plan.columns, person) })).filter((p) => !isErased(erased, p.person.prospectId, p.mapped.emails));
     if (kept.length) {
       const inserted = (await tx.execute(sql`
         INSERT INTO workbook_rows (workbook_id, position, source, prospect_id)
@@ -267,7 +286,7 @@ export async function runConversionJob(db: Db, conversionId: string, lastAttempt
     .where(and(eq(workbookLegacyConversions.id, conversionId), inArray(workbookLegacyConversions.status, ["queued", "processing"])))
     .returning();
   if (!claimed) return;
-  const reload = async () => (await db.select().from(workbookLegacyConversions).where(eq(workbookLegacyConversions.id, conversionId)))[0]!;
+  const reload = async () => (await db.select(progressColumns).from(workbookLegacyConversions).where(eq(workbookLegacyConversions.id, conversionId)))[0]!;
   try {
     if (!(await legacyWorkbooksArchived(db, claimed.workspaceId))) throw new CannotConvert("New workbooks are switched off for this workspace.");
     if (!claimed.plan) await prepare(db, claimed);

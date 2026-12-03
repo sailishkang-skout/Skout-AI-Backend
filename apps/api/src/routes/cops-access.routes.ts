@@ -7,6 +7,7 @@ import { PRODUCT_FEATURES, copsErrorBody, isOptInFeature, copsErrorStatus, resol
 import { copsIdempotencyStore, requireAnyCopsPermission, writeCopsAudit } from "../services/cops-platform.service.js";
 import { withCopsIdempotentReply, type CopsCapturingReply } from "../services/cops-idempotent.js";
 import { publicApiOpsGate } from "./cops-public-api-gate.js";
+import { STRANDED_MESSAGE, wouldStrandOldWorkbooks } from "../services/workbooks-v2-switch.js";
 import { productAppUrl } from "../services/cops-onboarding.service.js";
 import { buildEarlyAccessEmail, sendMail } from "../services/mail.service.js";
 import {
@@ -31,7 +32,7 @@ const approveSchema = z
   .object({ plan: PLAN, credits: z.number().int().min(0).max(1_000_000), features: fullFeatures, note: z.string().trim().max(1000).optional() })
   .strict();
 const rejectSchema = z.object({ note: z.string().trim().max(1000).optional() }).strict();
-const featuresSchema = z.object({ features: partialFeatures }).strict();
+const featuresSchema = z.object({ features: partialFeatures, accept_old_workbooks_read_only: z.boolean().optional() }).strict();
 const planSchema = z.object({ plan: PLAN }).strict();
 const creditsSchema = z
   .object({
@@ -343,9 +344,12 @@ export async function copsAccessRoutes(app: FastifyInstance, opts: { db: Db; dep
       const parsed = featuresSchema.safeParse(request.body ?? {});
       if (!parsed.success) return invalid(reply, ctx.requestId, parsed.error);
       const before = (await loadWorkspaceAccess(db, request.params.id)).features;
+      if (parsed.data.features.workbooks_v2 && !before.workbooks_v2 && !parsed.data.accept_old_workbooks_read_only && (await wouldStrandOldWorkbooks(db, request.params.id, app.config.NODE_ENV))) {
+        return reply.status(copsErrorStatus("BUSINESS_STATE_CONFLICT")).send(copsErrorBody({ code: "BUSINESS_STATE_CONFLICT", message: STRANDED_MESSAGE, requestId: ctx.requestId }));
+      }
       await db.transaction(async (tx) => applyPlanAndFeatures(tx as unknown as Db, request.params.id, { features: parsed.data.features }));
       invalidateWorkspaceAccess(request.params.id);
-      await auditChange(ctx, request.params.id, "access.features_changed", { features: before }, { features: parsed.data.features });
+      await auditChange(ctx, request.params.id, "access.features_changed", { features: before }, { features: parsed.data.features, ...(parsed.data.accept_old_workbooks_read_only ? { acceptedOldWorkbooksReadOnly: true } : {}) });
       return { data: await workspaceDetail(request.params.id) };
     })
   );

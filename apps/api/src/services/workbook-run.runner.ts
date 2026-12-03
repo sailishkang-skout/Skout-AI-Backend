@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { createLogger } from "@skout/observability";
 import type { Db } from "@skout/db";
 import { schema } from "@skout/db";
@@ -8,6 +8,7 @@ import { buildEnrichmentService, InsufficientCreditsError } from "./enrichment/i
 import { getWorkbook } from "./workbook.service.js";
 import { emitSkoutEvent } from "./skout-event.service.js";
 import { legacyWorkbooksArchived } from "./legacy-workbook-access.js";
+import { ERASED_TARGET } from "./legacy-workbook-erased.js";
 import { listColumns } from "./workbook-column.service.js";
 import { computeColumnsForRow } from "./workbook-column-compute.service.js";
 
@@ -109,7 +110,8 @@ export async function runWorkbookRunJob(db: Db, config: Env, runId: string, work
 
   for (let i = processedRows; i < targetIds.length; i++) {
     const [current] = await db
-      .select({ status: enrichmentWorkbookRuns.status })
+      // And who is at this place now: someone erased since the run began is no longer there.
+      .select({ status: enrichmentWorkbookRuns.status, target: sql<string | null>`${enrichmentWorkbookRuns.targetProspectIds} ->> ${i}::int` })
       .from(enrichmentWorkbookRuns)
       .where(eq(enrichmentWorkbookRuns.id, runId));
     if (current?.status === "paused") {
@@ -123,6 +125,11 @@ export async function runWorkbookRunJob(db: Db, config: Env, runId: string, work
     }
 
     const prospectId = targetIds[i]!;
+    if (current?.target === ERASED_TARGET) {
+      processedRows += 1;
+      await db.update(enrichmentWorkbookRuns).set({ processedRows }).where(eq(enrichmentWorkbookRuns.id, runId));
+      continue;
+    }
     const activation = await enrichmentService.getActivation(workspaceId, prospectId);
     if (!activation) {
       failedRows += 1;

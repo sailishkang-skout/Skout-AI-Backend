@@ -22,3 +22,4 @@
 | [0020](./0020-workbook-v2-ai-answers-and-evidence-ledger.md) | Workbooks V2 AI answers and the evidence ledger (**proposed, no sign-off**) |
 | [0021](./0021-workbook-v2-views-deleted-paste-architecture-gate.md) | Saved views, deleted workbooks and paste ids use existing state (**review requested, not given**) |
 | [0022](./0022-workbook-exports-architecture-gate.md) | The `workbook_exports` table (**review requested, not given**) |
+| [0023](./0023-legacy-workbook-conversion-architecture-gate.md) | Legacy workbook conversion, erasure and retirement (**review requested, not given**) |

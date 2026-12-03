@@ -6,6 +6,8 @@ WB2-100 to WB2-102; Workbooks PRD MIG-1 to MIG-4.
 
 As soon as Workbooks V2 is switched on for it (entitlement `feature.workbooks_v2`). Other workspaces are unaffected. Switching it off makes the old workbooks writable again.
 
+**New runs must be possible first.** There are no credit reservations for runs when `NODE_ENV` is `production` (`workbooks-v2-billing.md`), so a switched-on workspace there could run neither old nor new enrichment. `PUT /api/v1/cops/workspaces/:id/features` therefore answers `409 BUSINESS_STATE_CONFLICT` when it would switch V2 on there for a workspace that has old workbooks. For a test workspace only, `accept_old_workbooks_read_only: true` overrides it, and is audited. A switch already on is not changed.
+
 While archived:
 
 - every old `/api/v1/workbooks` route that is not a `GET` answers `409 WORKBOOK_ARCHIVED`, naming **Convert to new workbook**; so does the assistant's `start_enrichment_run` tool;
@@ -81,10 +83,24 @@ An old workbook has no list of its own.
 
 - Calls no provider or model, creates no run or hold, charges nothing.
 - Reads the old tables only.
+- An erasure and a conversion are ordered by a per-workspace lock: someone erased while a conversion is waiting, planning or writing is not copied, and their place in the stored plan is blanked.
 - One conversion per old workbook (unique index). Repeating the request returns it; a failed one carries on; deleting the new workbook allows a fresh one.
 - The new workbook is hidden until complete. Rows are added 500 at a time with progress in the same transaction. Jobs try 3 times; a quiet one is queued again after 10 minutes.
 - Fails, making nothing, if it needs more rows than the workspace limit or more than 200 columns.
-- People with a completed erasure request are left out of conversions and exports. The old tables themselves are not cleared by erasure.
+- People with a completed erasure request are left out of conversions and exports.
+
+## Erasure in old workbooks (SEC-8)
+
+A completed erasure request, or enrichment's "Delete person", removes from the old workbooks:
+- the person from every run's targets (their place is blanked, so a part-finished run keeps its position);
+- the field results old runs found, and extra-column values about them or quoting their address;
+- evidence recorded by old AI columns (`evidence_ledger`, source `workbook_ai_research`);
+- their membership of lists that old runs used, so a later conversion does not take them from there;
+- their place in conversion plans, and their rows in converted workbooks.
+
+A request by address also finds someone known by that address only through an old run's results.
+
+**Not reached:** the person's activation record (`prospect_activations`) and other records outside workbooks, which this flow has never deleted; a mention of them by name only in text about someone else; files already downloaded; database backups and snapshots.
 - Opted-out people are marked suppressed.
 - Recorded in the audit log (entity `legacy_workbook`): requested, converted, failed, exported.
 
@@ -93,7 +109,7 @@ An old workbook has no list of its own.
 Nothing is removed by this change.
 
 **Gate** (`retirementStatus`): `WORKBOOKS_V2_GA_DATE` (YYYY-MM-DD, UTC) is set and reached, **and either**
-- every old workbook in every workspace has a completed conversion whose workbook still exists, **or**
+- every old workbook in every workspace has a completed conversion whose workbook still exists, in a workspace that still has V2 on, with no run or change to the old workbook since the conversion finished, **or**
 - six calendar months have passed since that date (the same day six months on; the month's last day if there is none).
 
 Before the GA date neither counts. A workspace that never had Workbooks V2 switched on can't convert, so its old workbooks hold the first condition shut until switched on.
@@ -103,11 +119,11 @@ pnpm --filter @skout/api legacy-workbooks:retirement                      # stat
 pnpm --filter @skout/api legacy-workbooks:retirement -- --approve "Name"  # record approval; refused unless eligible
 ```
 
-Approvals and refusals are audit records in the internal workspace (entity `legacy_workbook_retirement`). Whatever removes anything must call `assertRetirementApproved`, which checks the gate again and requires an approval for the current GA date.
+Approvals, refused approvals and blocked removals (with the reason) are audit records in the internal workspace (entity `legacy_workbook_retirement`). There is no HTTP route for any of this: it needs the command, the database and `INTERNAL_WORKSPACE_ID`. The approver's name is what the operator types; it is not authenticated. Whatever removes anything must call `assertRetirementApproved`, which checks the gate again and requires an approval for the current GA date.
+
+What would be removed, and how, is in `docs/ops/legacy-workbooks-removal-runbook.md`.
 
 **Eligible for removal then**
-- Routes: all 16 under `/api/v1/workbooks` (`RETIREMENT_TARGETS.routes`), with their services, the legacy run worker and queue, and the assistant tool.
+- Routes: all 16 under `/api/v1/workbooks` (`RETIREMENT_TARGETS.routes`) and the assistant tool.
 - Tables, in order: `workbook_column_values`, `workbook_column_definitions`, `enrichment_workbook_runs`, `enrichment_workbooks`.
 - **Not** eligible: `enrichment_jobs`, `enrichment_results`, `enrichment_batches`, `evidence_ledger`, `lists`, `list_members`, `prospect_activations`, and everything `workbook_legacy_conversions` records.
-
-**Before removing:** take a database snapshot (`scripts/rds-snapshot.sh`) and keep it for the existing retention period; export, or convert, what must stay accessible, because the archive and its export end when the tables go. How long that access must be preserved is a retention-policy decision still to be made by the owner.
