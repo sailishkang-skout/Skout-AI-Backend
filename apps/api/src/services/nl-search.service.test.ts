@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { mergeTranslatedFilters, translateNaturalLanguageQuery } from "./nl-search.service.js";
+import { FEW_SHOT, cleanTitle, mergeTranslatedFilters, normalizeFilters, translateNaturalLanguageQuery } from "./nl-search.service.js";
 
 describe("translateNaturalLanguageQuery (heuristic path, no API key)", () => {
   it("returns empty filters for an empty query", async () => {
     const result = await translateNaturalLanguageQuery("   ");
-    expect(result).toEqual({ filters: {}, method: "heuristic", unverified: false });
+    expect(result).toEqual({ filters: {}, method: "heuristic", unverified: false, queryConsumed: false });
   });
 
   it("extracts seniority, department, employee count, country, and industry", async () => {
@@ -117,5 +117,103 @@ describe("mergeTranslatedFilters", () => {
   it("never overrides a filter the caller already set explicitly", () => {
     const merged = mergeTranslatedFilters({ country: "United States" }, { country: "Germany" });
     expect(merged.country).toBe("United States");
+  });
+});
+
+describe("company, title and seniority understanding (heuristic path)", () => {
+  const cases: [string, Record<string, unknown>][] = [
+    ["VP's at Slice", { seniority: "vp", companyName: "Slice" }],
+    ["VPs at Slice in India", { seniority: "vp", companyName: "Slice", country: "India" }],
+    ["CTO at Stripe", { jobTitle: "CTO", seniority: "c_level", companyName: "Stripe" }],
+    ["CTOs @Razorpay", { jobTitle: "CTO", companyName: "Razorpay" }],
+    ["directors working at Zepto, hiring", { seniority: "director", companyName: "Zepto", currentlyHiring: true }],
+    ["people at notion.so", { companyDomain: "notion.so" }],
+    ["ex-Google product managers", { previousCompany: "Google", seniority: "manager", department: "Product" }],
+    ["sales leaders who used to work at Salesforce", { previousCompany: "Salesforce", department: "Sales" }],
+  ];
+  for (const [query, expected] of cases) {
+    it(`"${query}"`, async () => {
+      const { filters } = await translateNaturalLanguageQuery(query);
+      expect(filters).toMatchObject(expected);
+      expect(filters.jobTitle ?? "").not.toMatch(/'s|’s/);
+    });
+  }
+
+  it("never treats an industry or a country after \"at\" as a company", async () => {
+    const a = await translateNaturalLanguageQuery("VP of Engineering at SaaS companies in Germany");
+    expect(a.filters.companyName).toBeUndefined();
+    const b = await translateNaturalLanguageQuery("marketers at fintech startups");
+    expect(b.filters.companyName).toBeUndefined();
+    const c = await translateNaturalLanguageQuery("founders at India");
+    expect(c.filters.companyName).toBeUndefined();
+  });
+
+  it("keeps the raw text in the search on the heuristic path", async () => {
+    expect((await translateNaturalLanguageQuery("VP at Slice")).queryConsumed).toBe(false);
+  });
+});
+
+describe("normalizeFilters (applied to the model's answer too)", () => {
+  it("turns a bare level given as a job title into seniority", () => {
+    expect(normalizeFilters({ jobTitle: "VP's" })).toEqual({ seniority: "vp" });
+    expect(normalizeFilters({ jobTitle: "Directors" })).toEqual({ seniority: "director" });
+    expect(normalizeFilters({ jobTitle: "VP", seniority: "director" })).toEqual({ seniority: "director" });
+  });
+
+  it("cleans plurals and possessives but keeps real titles", () => {
+    expect(cleanTitle("CTOs")).toBe("CTO");
+    expect(cleanTitle("Heads of Sales")).toBe("Head of Sales");
+    expect(normalizeFilters({ jobTitle: "VP Sales" })).toEqual({ jobTitle: "VP Sales" });
+  });
+
+  it("drops generic company phrases and moves websites to the domain", () => {
+    expect(normalizeFilters({ companyName: "SaaS companies" })).toEqual({});
+    expect(normalizeFilters({ companyName: "https://www.Stripe.com/about" })).toEqual({ companyDomain: "stripe.com" });
+    expect(normalizeFilters({ companyName: "Slice's" })).toEqual({ companyName: "Slice" });
+  });
+
+  it("never sets the same company as current and previous", () => {
+    expect(normalizeFilters({ companyName: "Meta", previousCompany: "meta" })).toEqual({ companyName: "Meta" });
+  });
+});
+
+describe("LLM path: company and consumption", () => {
+  it("passes company, person and previous company through, normalised, and marks the query consumed", async () => {
+    const create = vi.fn().mockResolvedValue({
+      choices: [{ message: { content: JSON.stringify({ jobTitle: "VP's", companyName: "Slice", previousCompany: "Paytm", keyword: "credit cards" }) } }],
+    });
+    vi.doMock("openai", () => ({ default: class { chat = { completions: { create } }; } }));
+    vi.resetModules();
+    const { translateNaturalLanguageQuery: translateWithMock } = await import("./nl-search.service.js");
+
+    const result = await translateWithMock("VP's at Slice who used to be at Paytm, credit cards", { openrouterApiKey: "k" });
+    expect(result).toMatchObject({
+      method: "llm",
+      queryConsumed: true,
+      filters: { seniority: "vp", companyName: "Slice", previousCompany: "Paytm", keyword: "credit cards" },
+    });
+    expect(result.filters.jobTitle).toBeUndefined();
+
+    // Deterministic, and the worked examples are sent ahead of the user's query.
+    const args = create.mock.calls[0]![0] as { temperature: number; messages: { role: string; content: string }[] };
+    expect(args.temperature).toBe(0);
+    expect(args.messages).toHaveLength(2 + FEW_SHOT.length * 2);
+    expect(args.messages.at(-1)).toEqual({ role: "user", content: "VP's at Slice who used to be at Paytm, credit cards" });
+
+    vi.doUnmock("openai");
+    vi.resetModules();
+  });
+
+  it("does not mark the query consumed when the model found nothing", async () => {
+    vi.doMock("openai", () => ({
+      default: class {
+        chat = { completions: { create: vi.fn().mockResolvedValue({ choices: [{ message: { content: "{}" } }] }) } };
+      },
+    }));
+    vi.resetModules();
+    const { translateNaturalLanguageQuery: translateWithMock } = await import("./nl-search.service.js");
+    expect((await translateWithMock("asdf qwerty", { openrouterApiKey: "k" })).queryConsumed).toBe(false);
+    vi.doUnmock("openai");
+    vi.resetModules();
   });
 });

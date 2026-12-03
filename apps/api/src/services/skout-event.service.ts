@@ -7,7 +7,7 @@ import {
   type SkoutEventType,
 } from "@skout/shared";
 import { createLogger } from "@skout/observability";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, lte } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, lte, sql } from "drizzle-orm";
 import { schema } from "@skout/db";
 import type { Db } from "@skout/db";
 import type { Env } from "../config/env.js";
@@ -121,7 +121,8 @@ export async function relaySkoutEventOutbox(
         and(
           isNull(skoutEvents.publishedAt),
           isNull(skoutEvents.deadLetteredAt),
-          lte(skoutEvents.nextPublishAt, new Date()),
+          // Database time on both sides: next_publish_at defaults to now() in Postgres.
+          lte(skoutEvents.nextPublishAt, sql`now()`),
           opts.workspaceId ? eq(skoutEvents.workspaceId, opts.workspaceId) : undefined
         )
       )
@@ -162,7 +163,7 @@ export async function replayDeadLetteredSkoutEvents(db: Db, workspaceId: string,
   const { skoutEvents } = schema;
   const rows = await db
     .update(skoutEvents)
-    .set({ deadLetteredAt: null, publishAttempts: 0, nextPublishAt: new Date() })
+    .set({ deadLetteredAt: null, publishAttempts: 0, nextPublishAt: sql`now()` })
     .where(
       and(
         eq(skoutEvents.workspaceId, workspaceId),

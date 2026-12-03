@@ -23,14 +23,19 @@ export async function searchRoutes(app: FastifyInstance) {
     // as a second, separate search path.
     let nlMethod: "llm" | "heuristic" | null = null;
     let nlUnverified = false;
+    let queryConsumed = false;
     if (body.query && body.query.trim()) {
       // cSpell:ignore openrouter OPENROUTER
-      const { filters: translated, method, unverified } = await translateNaturalLanguageQuery(body.query, {
+      const translation = await translateNaturalLanguageQuery(body.query, {
         openrouterApiKey: app.config.OPENROUTER_API_KEY,
       });
-      nlMethod = method;
-      nlUnverified = unverified;
-      body = { ...body, filters: mergeTranslatedFilters(body.filters ?? {}, translated) };
+      nlMethod = translation.method;
+      nlUnverified = translation.unverified;
+      queryConsumed = translation.queryConsumed;
+      body = { ...body, filters: mergeTranslatedFilters(body.filters ?? {}, translation.filters) };
+      // The filters now say everything the sentence said (leftovers are in `keyword`), so the
+      // raw words are not also matched as free text, which would only add noise.
+      if (queryConsumed) body = { ...body, query: undefined };
     }
 
     app.log.info({ parsedFilters: body.filters, query: body.query, nlMethod, workspaceId }, "search parsed");
@@ -88,6 +93,8 @@ export async function searchRoutes(app: FastifyInstance) {
       page: result.page,
       pageSize: result.pageSize,
       filters: body.filters,
+      // Tells the UI the typed sentence is now fully shown as filter tokens.
+      queryConsumed,
       ...("source" in result && result.source ? { source: result.source } : {}),
     };
 

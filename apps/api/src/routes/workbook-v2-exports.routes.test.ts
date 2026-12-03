@@ -347,6 +347,70 @@ describe.skipIf(!hasDatabase)("Workbooks V2 exports", () => {
     }, 90_000);
   });
 
+  describe("what an erasure must not leave behind in stored exports (SEC-8)", () => {
+    const email = "gone.person@acme.com";
+    /** A finished stored export, of the chosen columns only, of a workbook holding the person and one other. */
+    async function storedExport(columns: string[]) {
+      const u = await user();
+      const b = await book(u, [{ Name: "Grace Gone", Email: email }, { Name: "Bo Stays", Email: "bo@acme.com" }], ["Name", "Email"]);
+      const chosen = columns.map((c) => b.col[["Name", "Email"].indexOf(c)]!);
+      const made = await exported(u, b.id, { scope: "all", columnIds: chosen });
+      await db.update(workbookExports).set({ delivery: "email", status: "queued" }).where(eq(workbookExports.id, made.id));
+      const key = `workbook-exports/${u.workspaceId}/${made.id}.csv`;
+      const real = importStorage(config)!;
+      const held = async () => {
+        const found = await real.open(key);
+        found?.destroy();
+        return found !== null;
+      };
+      const [request] = await db.insert(dataSubjectRequests).values({ workspaceId: u.workspaceId, requestType: "erasure", subjectEmail: email }).returning();
+      const erase = (storage = real) => buildDsarService(db)!.updateStatus(u.workspaceId, request!.id, "completed", undefined, { storage, userId: u.userId, requestId: "erase-left" });
+      return { u, b, made, key, real, held, erase };
+    }
+
+    it("removes a file that holds the person without any column that identifies them", async () => {
+      const x = await storedExport(["Name"]);
+      await runExportJob(db, config, x.real, x.made.id, true);
+      expect(await x.held()).toBe(true);
+      await x.erase();
+      expect(await x.held()).toBe(false);
+      expect((await download(x.u, x.b.id, x.made.id)).statusCode).not.toBe(200);
+      expect((await call(x.u, "GET", `/${x.b.id}/exports/${x.made.id}`)).json().data).toMatchObject({ status: "failed", error: expect.stringContaining("erased") });
+    });
+
+    it("leaves a workbook the person was never in alone", async () => {
+      const x = await storedExport(["Name"]);
+      const other = await book(x.u, [{ Name: "Cy Elsewhere" }], ["Name"]);
+      const kept = await exported(x.u, other.id, { scope: "all", columnIds: other.col });
+      await db.update(workbookExports).set({ delivery: "email", status: "queued" }).where(eq(workbookExports.id, kept.id));
+      await runExportJob(db, config, x.real, kept.id, true);
+      await x.erase();
+      expect((await download(x.u, other.id, kept.id)).statusCode).toBe(200);
+    });
+
+    it("refuses downloads at once when the file cannot be deleted, and removes it on a later sweep", async () => {
+      const x = await storedExport(["Name", "Email"]);
+      await runExportJob(db, config, x.real, x.made.id, true);
+      const stuck = { ...x.real, remove: async () => Promise.reject(new Error("storage is down")), purge: async () => Promise.reject(new Error("storage is down")) };
+      // The erasure is not reported complete while a copy remains.
+      await expect(x.erase(stuck)).rejects.toThrow();
+      expect(await x.held()).toBe(true);
+      expect((await download(x.u, x.b.id, x.made.id)).statusCode).not.toBe(200);
+      await db.update(workbookExports).set({ updatedAt: new Date(Date.now() - STALE_MS - 1_000) }).where(eq(workbookExports.id, x.made.id));
+      await sweepExports(db, config, x.real);
+      expect(await x.held()).toBe(false);
+    });
+
+    it("can still find a file stored by a job that died before saying so", async () => {
+      const x = await storedExport(["Name", "Email"]);
+      const dies = { ...x.real, put: async (key: string, file: string) => { await x.real.put(key, file); throw new Error("the process died"); } };
+      await expect(runExportJob(db, config, dies, x.made.id, false)).rejects.toThrow();
+      expect(await x.held()).toBe(true);
+      await x.erase();
+      expect(await x.held()).toBe(false);
+    });
+  });
+
   describe("more than 10,000 rows", () => {
     let u: User;
     let b: Awaited<ReturnType<typeof book>>;
