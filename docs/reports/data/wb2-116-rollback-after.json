@@ -1,0 +1,203 @@
+{
+ "note": "With the WB2-116 fix. Local stack, stand-in providers and stand-in credit reservations; no deployed environment.",
+ "at": "2026-12-03T08:48:38.835Z",
+ "results": [
+  {
+   "name": "a customer owner cannot change their own switch",
+   "ok": true,
+   "detail": "403 FORBIDDEN"
+  },
+  {
+   "name": "the operator can switch workspace A off",
+   "ok": true,
+   "detail": "200"
+  },
+  {
+   "name": "with the switch off, the old Workbooks work",
+   "ok": true,
+   "detail": "create 201"
+  },
+  {
+   "name": "the operator can switch A on again",
+   "ok": true,
+   "detail": "200 "
+  },
+  {
+   "name": "with the switch on, the old workbook is read-only",
+   "ok": true,
+   "detail": "409 WORKBOOK_ARCHIVED"
+  },
+  {
+   "name": "the inbound webhook adds a row while on",
+   "ok": true,
+   "detail": "200 {\"data\":{\"received\":1,\"inserted\":1,\"duplicates\":0,\"skipped\":0,\"rejected\":0,\"rowCount\":2,\"ignoredFields\":[],\"errors\":[]}}, rows 2"
+  },
+  {
+   "name": "a member cannot preview or run",
+   "ok": true,
+   "detail": "403"
+  },
+  {
+   "name": "a member can read",
+   "ok": true,
+   "detail": "200"
+  },
+  {
+   "name": "a person without enrichment access cannot read",
+   "ok": true,
+   "detail": "403"
+  },
+  {
+   "name": "workspace B cannot read workspace A's workbook",
+   "ok": true,
+   "detail": "404"
+  },
+  {
+   "name": "workspace B cannot rows workspace A's workbook",
+   "ok": true,
+   "detail": "404"
+  },
+  {
+   "name": "workspace B cannot preview workspace A's workbook",
+   "ok": true,
+   "detail": "404"
+  },
+  {
+   "name": "workspace B cannot export workspace A's workbook",
+   "ok": true,
+   "detail": "404"
+  },
+  {
+   "name": "both runs start",
+   "ok": true,
+   "detail": "202 202 "
+  },
+  {
+   "name": "switched A off while its run was working",
+   "ok": true,
+   "detail": "run running, 20 found"
+  },
+  {
+   "name": "A's run paused and says why",
+   "ok": true,
+   "detail": "paused|Workbooks V2 is switched off for this workspace."
+  },
+  {
+   "name": "no charge is made after the run stops",
+   "ok": true,
+   "detail": "21 then 21"
+  },
+  {
+   "name": "no value is charged after the switch goes off",
+   "ok": true,
+   "detail": "0 charged afterwards"
+  },
+  {
+   "name": "every V2 route answers 403 feature_disabled while off",
+   "ok": true,
+   "detail": "[]"
+  },
+  {
+   "name": "the inbound webhook adds nothing while off",
+   "ok": true,
+   "detail": "403 {\"ok\":false,\"error\":\"feature_disabled\",\"code\":\"feature_disabled\",\"message\":\"Workbooks V2 isn't avail"
+  },
+  {
+   "name": "the old workbook is writable again while off",
+   "ok": true,
+   "detail": "200"
+  },
+  {
+   "name": "switching off deletes nothing",
+   "ok": true,
+   "detail": "workbooks|rows|columns|runs 2|302|6|1|1 -> 2|302|6|1|1"
+  },
+  {
+   "name": "workspace B kept running while A was off",
+   "ok": true,
+   "detail": "84 found of 120"
+  },
+  {
+   "name": "B was charged once per found value, within its preview",
+   "ok": true,
+   "detail": "{\"charges\":84,\"credits\":84,\"distinctKeys\":84,\"creditsUsed\":84,\"previewMax\":120}"
+  },
+  {
+   "name": "A switched on again",
+   "ok": true,
+   "detail": "200 "
+  },
+  {
+   "name": "switching on starts nothing: the run stays paused",
+   "ok": true,
+   "detail": "paused, charges 21 -> 21"
+  },
+  {
+   "name": "the same workbooks and cells come back",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "the old workbook is read-only again",
+   "ok": true,
+   "detail": "409"
+  },
+  {
+   "name": "after resume: one charge per found value, none twice",
+   "ok": true,
+   "detail": "{\"charges\":210,\"credits\":210,\"distinctKeys\":210}"
+  },
+  {
+   "name": "charged equals run total and balance change, within the preview's maximum",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "not found and errors charged nothing",
+   "ok": true,
+   "detail": "60 not found, 30 errors"
+  },
+  {
+   "name": "a used preview cannot start another run",
+   "ok": true,
+   "detail": "409 PREVIEW_STALE"
+  },
+  {
+   "name": "two identical starts at once make one run",
+   "ok": true,
+   "detail": "409 202 RUN_ALREADY_ACTIVE"
+  },
+  {
+   "name": "a retry of failed rows that fail again costs nothing",
+   "ok": true,
+   "detail": "{\"queued\":0,\"running\":0,\"found\":0,\"notFound\":0,\"skipped\":0,\"error\":30,\"cancelled\":0}"
+  },
+  {
+   "name": "a cancelled run charges only for values it kept, then stops",
+   "ok": true,
+   "detail": "{\"found\":16,\"cancelled\":128,\"charged\":16,\"max\":150}"
+  },
+  {
+   "name": "a run that finds nothing charges nothing",
+   "ok": true,
+   "detail": "{\"queued\":0,\"running\":0,\"found\":0,\"notFound\":20,\"skipped\":0,\"error\":0,\"cancelled\":0}"
+  }
+ ],
+ "workspaces": {
+  "A": {
+   "ledger": {
+    "charges": 226,
+    "credits": 226,
+    "distinctKeys": 226
+   }
+  },
+  "B": {
+   "ledger": {
+    "charges": 84,
+    "credits": 84,
+    "distinctKeys": 84
+   }
+  }
+ },
+ "secondsOff": 214
+}

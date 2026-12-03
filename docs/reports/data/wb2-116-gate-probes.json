@@ -1,0 +1,225 @@
+{
+ "note": "3 December 2026. Local stack, stand-in providers and credit reservations. Second pass replaces first-pass probes that did not exercise what they meant to.",
+ "apiFirstPass": {
+  "at": "2026-12-03T10:02:08.603Z",
+  "passes": [
+   {
+    "gate": "B4",
+    "name": "first run charges exactly the found values",
+    "detail": "charged 7, found 7"
+   },
+   {
+    "gate": "B4",
+    "name": "re-running and finding the same values charges nothing",
+    "detail": "charged 0"
+   },
+   {
+    "gate": "B4",
+    "name": "rows over the per-row maximum cost nothing",
+    "detail": ""
+   },
+   {
+    "gate": "B4",
+    "name": "a run the balance can't cover does not start by itself",
+    "detail": "202 undefined"
+   },
+   {
+    "gate": "B4",
+    "name": "a partial run never takes the balance below zero",
+    "detail": "balance 3"
+   },
+   {
+    "gate": "B4",
+    "name": "nothing is charged after a workbook is deleted mid-run",
+    "detail": "0 charged after delete"
+   },
+   {
+    "gate": "B4",
+    "name": "no miss, error or skip in any of these runs carries a charge",
+    "detail": "0"
+   },
+   {
+    "gate": "B4",
+    "name": "no cell was charged twice",
+    "detail": ""
+   },
+   {
+    "gate": "B7",
+    "name": "a chain of multiplying formulas stays bounded and the API answers",
+    "detail": "530 ms, sizes 0,0,0,0,0,0"
+   },
+   {
+    "gate": "B7",
+    "name": "chained joins stay bounded",
+    "detail": "437 ms 0,0,0,0,0,0"
+   },
+   {
+    "gate": "B7",
+    "name": "regex (a+)+$ finishes quickly or is refused",
+    "detail": "33 ms; accepted"
+   },
+   {
+    "gate": "B7",
+    "name": "regex (a|a)*b finishes quickly or is refused",
+    "detail": "42 ms; accepted"
+   },
+   {
+    "gate": "B7",
+    "name": "regex (.*a){20}x finishes quickly or is refused",
+    "detail": "33 ms; accepted"
+   },
+   {
+    "gate": "B7",
+    "name": "regex ((a{1,100}){1,100}){1,100}b finishes quickly or is refused",
+    "detail": "14 ms; 422"
+   },
+   {
+    "gate": "B7",
+    "name": "regex a{1000}{1000} finishes quickly or is refused",
+    "detail": "13 ms; 422"
+   },
+   {
+    "gate": "B7",
+    "name": "an unknown function name is refused",
+    "detail": "422"
+   },
+   {
+    "gate": "B7",
+    "name": "the hostile CSV uploads",
+    "detail": "201 {\"data\":{\"id\":\"f8297205-c3f0-47ff-abab-d92c3856acaf\",\"workbookId\":\"989dcdcd-f870-49d9-a67d-e51c6a409012\",\"sourceType\":\"csv\",\"sourceName\":null,\"sheet\":null,\"crm\":null,\"truncated\":null,\"status\":\"awaitin"
+   },
+   {
+    "gate": "B7",
+    "name": "export: no cell or heading would run as a formula",
+    "detail": "200; "
+   },
+   {
+    "gate": "B7",
+    "name": "export: the file name does not start like a formula",
+    "detail": "Injection-031204a9.csv"
+   },
+   {
+    "gate": "B7",
+    "name": "skipped-rows report: no cell or heading would run as a formula",
+    "detail": "200; "
+   },
+   {
+    "gate": "B7",
+    "name": "skipped-rows report: the file name does not start like a formula",
+    "detail": "skipped-rows-f8297205.csv"
+   },
+   {
+    "gate": "B7",
+    "name": "formula result export: no cell or heading would run as a formula",
+    "detail": "200; "
+   },
+   {
+    "gate": "B7",
+    "name": "formula result export: the file name does not start like a formula",
+    "detail": "HYPERLINKhttpevilexamplex-306ec5f0.csv"
+   },
+   {
+    "gate": "B7",
+    "name": "old workbook export: no cell or heading would run as a formula",
+    "detail": "200; "
+   },
+   {
+    "gate": "B7",
+    "name": "old workbook export: the file name does not start like a formula",
+    "detail": "Old-archive.csv"
+   },
+   {
+    "gate": "B1",
+    "name": "none of 68 routes lets workspace B reach A",
+    "detail": ""
+   },
+   {
+    "gate": "B1",
+    "name": "A's identifiers inside B's own requests do nothing",
+    "detail": ""
+   },
+   {
+    "gate": "B1",
+    "name": "nothing of A's changed",
+    "detail": ""
+   },
+   {
+    "gate": "B1",
+    "name": "A's webhook token does not open B's webhook",
+    "detail": "401"
+   },
+   {
+    "gate": "B2",
+    "name": "no managed provider name in any of 117 Workbooks V2 responses or downloads",
+    "detail": "[]"
+   }
+  ],
+  "problems": []
+ },
+ "apiSecondPass": {
+  "at": "2026-12-03T10:03:06.427Z",
+  "passes": [
+   {
+    "gate": "B4",
+    "name": "rows failing 'Only run if' cost nothing",
+    "detail": ""
+   },
+   {
+    "gate": "B4",
+    "name": "only rows meeting the condition run and are charged",
+    "detail": "{\"queued\":0,\"running\":0,\"found\":1,\"notFound\":0,\"skipped\":4,\"error\":0,\"cancelled\":0}"
+   },
+   {
+    "gate": "B7",
+    "name": "hostile values that imported are all neutralised in the export",
+    "detail": "imported 16; risky: []"
+   },
+   {
+    "gate": "B1",
+    "name": "none of the eight succeeds against A's workbook",
+    "detail": "[]"
+   },
+   {
+    "gate": "B1",
+    "name": "B got nothing from A's workbook",
+    "detail": "2/2 -> 2/2"
+   }
+  ],
+  "problems": []
+ },
+ "browser": {
+  "at": "2026-12-03T10:04:47.701Z",
+  "responses": 215,
+  "onScreen": [],
+  "hits": [
+   {
+    "while": "workbook list",
+    "type": "script",
+    "url": "/app/_next/static/chunks/app/(dashboard)/enrichment/page-86503c2235b66139.js",
+    "prefetch": false,
+    "names": [
+     "millionverifier",
+     "zerobounce",
+     "neverbounce",
+     "hunter",
+     "datagma",
+     "kaspr"
+    ]
+   },
+   {
+    "while": "archive tab",
+    "type": "script",
+    "url": "/app/_next/static/chunks/app/(dashboard)/enrichment/page-86503c2235b66139.js",
+    "prefetch": false,
+    "names": [
+     "millionverifier",
+     "zerobounce",
+     "neverbounce",
+     "hunter",
+     "datagma",
+     "kaspr"
+    ]
+   }
+  ]
+ }
+}

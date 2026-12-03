@@ -1,0 +1,89 @@
+{
+ "at": "2026-12-03T08:51:47.109Z",
+ "synthetic": true,
+ "people": 2000,
+ "erasedBefore": 25,
+ "convertedRows": 1975,
+ "seconds": 4.105,
+ "notes": [
+  "The email quality threshold has no equivalent. \u201cMust be valid\u201d decides which emails are accepted.",
+  "The budget of 5000 credits a run was not carried over. Set a maximum when you start a run."
+ ],
+ "results": [
+  {
+   "name": "the old workbook is listed in the archive",
+   "ok": true,
+   "detail": "200"
+  },
+  {
+   "name": "conversion starts",
+   "ok": true,
+   "detail": "202 {\"data\":{\"status\":\"queued\",\"workbookId\":null,\"totalRows\":0,\"doneRows\":0,\"error\":null,\"notes\":[],\"excluded\":0}}"
+  },
+  {
+   "name": "conversion completes in the real queue worker",
+   "ok": true,
+   "detail": "completed in 4.1 s "
+  },
+  {
+   "name": "rows are everyone targeted or on the list, less the erased",
+   "ok": true,
+   "detail": "1975 rows, expected 1975"
+  },
+  {
+   "name": "erased people are reported as excluded",
+   "ok": true,
+   "detail": "25, expected 25"
+  },
+  {
+   "name": "one row each, none erased",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "every verified old email is carried over",
+   "ok": true,
+   "detail": "0 missing"
+  },
+  {
+   "name": "no provider name and nothing about erased people in the converted cells",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "old data is unchanged",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "conversion costs nothing",
+   "ok": true,
+   "detail": "416|85 -> 416|85"
+  },
+  {
+   "name": "asking again makes no second copy",
+   "ok": true,
+   "detail": "200"
+  },
+  {
+   "name": "a later erasure request completes",
+   "ok": true,
+   "detail": "201 200 {\"data\":{\"id\":\"9727b50d-559b-4134-a5e7-6550a436031e\",\"workspaceId\":\"bc39571c-a71e-4f5f-b8d0-bfe61ca5a1b9\",\"requestType\":"
+  },
+  {
+   "name": "it removes the person from the converted workbook",
+   "ok": true,
+   "detail": "0 row"
+  },
+  {
+   "name": "and from the old workbook's export",
+   "ok": true,
+   "detail": "200, 1877 lines"
+  },
+  {
+   "name": "old results about them are removed",
+   "ok": true,
+   "detail": ""
+  }
+ ]
+}

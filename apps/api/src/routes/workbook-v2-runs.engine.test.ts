@@ -189,6 +189,59 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
   }
   const names = (count: number) => Array.from({ length: count }, (_, i) => `P${i}`);
 
+  // ── Rollback: Workbooks V2 switched off while a run is working (WB2-116) ────
+
+  describe("switching Workbooks V2 off mid-run", () => {
+    const OFF = "Workbooks V2 is switched off for this workspace.";
+    const setSwitch = async (u: User, on: boolean) => {
+      await db.update(entitlements).set({ value: on }).where(and(eq(entitlements.workspaceId, u.workspaceId), eq(entitlements.key, "feature.workbooks_v2")));
+      invalidateWorkspaceAccess(u.workspaceId);
+    };
+
+    it("starts no further lookup and charges nothing more, then charges once when switched on and resumed", async () => {
+      const u = await user();
+      const b = await book(u, names(10));
+      const { runId } = await start(u, b);
+      let answered = 0;
+      const deps = engine({ concurrency: 1, hooks: { afterAnswer: async () => void (++answered === 3 && (await setSwitch(u, false))) } });
+      expect(await processRunChunk(deps, u.workspaceId, runId)).toEqual({ state: "paused", reason: OFF });
+      // Two values were charged before the switch went off. The third answer arrived after it: kept, not charged.
+      expect(provider.calls).toHaveLength(3);
+      expect(await ledger(u)).toHaveLength(2);
+      // Switching on starts nothing by itself.
+      await setSwitch(u, true);
+      expect(await processRunChunk(engine(), u.workspaceId, runId)).toEqual({ state: "stopped" });
+      expect(provider.calls).toHaveLength(3);
+      expect((await call(u, "POST", `/${b.id}/runs/${runId}/resume`, {})).statusCode).toBe(200);
+      expect(await work(u, runId)).toEqual({ state: "completed" });
+      // The kept answer is not asked for again, and every value is charged exactly once.
+      expect(provider.calls).toHaveLength(10);
+      await expectChargedOnce(u, b);
+    });
+
+    it("stops a block of rows at once, however many are left in it", async () => {
+      const u = await user();
+      const b = await book(u, names(60));
+      const { runId } = await start(u, b);
+      let stored = 0;
+      let chargedAtSwitch = -1;
+      const deps = engine({
+        hooks: {
+          afterAnswer: async () => {
+            if (++stored !== 10) return;
+            await setSwitch(u, false);
+            chargedAtSwitch = (await ledger(u)).length;
+          },
+        },
+      });
+      expect(await processRunChunk(deps, u.workspaceId, runId)).toEqual({ state: "paused", reason: OFF });
+      // Rows already being looked up may finish their lookup (five at once); none is charged after the switch, bar one
+      // whose charge was committing as it went off.
+      expect(provider.calls.length).toBeLessThanOrEqual(15);
+      expect((await ledger(u)).length - chargedAtSwitch).toBeLessThanOrEqual(1);
+    });
+  });
+
   // ── Preview (WB2-051) ──────────────────────────────────────────────────────
 
   describe("preview", () => {

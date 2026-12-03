@@ -2,6 +2,8 @@
 
 WB2-110; PRD §10. Measured 1–2 December 2026.
 
+> Newer measurements, 3 December 2026 (load in four database setups, single user, and grid frame rate including during a run): [`workbooks-v2-116-release-readiness.md`](workbooks-v2-116-release-readiness.md). The gate is still not met.
+
 ## Closure work, 2 December 2026
 
 **Still not complete.** Under combined load at 2 database CPUs, search and the largest request still miss their target, and export start has no agreed meaning. The sections after this one are the original report, unchanged.
