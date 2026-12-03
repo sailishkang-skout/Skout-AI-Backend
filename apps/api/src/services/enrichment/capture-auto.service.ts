@@ -17,6 +17,7 @@ import type { Env } from "../../config/env.js";
 import { UnipileError, unipileGetCompany, unipileSearchCompanyPeople, type UnipilePeopleSearchItem } from "../unipile.client.js";
 import { CaptureError, ingestCompanyCapture } from "./capture-ingest.service.js";
 import { companyIngestSchema } from "./capture-schemas.js";
+import { indexCapturesForSearch } from "./capture-search-index.js";
 import { linkedinIdFromSegment, normalizeLinkedinId } from "./capture-identity.js";
 import { captureQueueDto, companyCaptureUrl } from "./capture-queue.service.js";
 
@@ -283,6 +284,14 @@ export async function processAutoJob(db: Db, config: Env, job: Job, now = new Da
       capturedAt: now.toISOString(),
     });
     const result = await ingestCompanyCapture(db, { workspaceId: job.workspaceId, userId }, body);
+    // Make the batch findable in Search & Discover. A failure never fails the batch.
+    await indexCapturesForSearch(db, config, job.workspaceId, result.prospectIds, (error) =>
+      log.warn("indexing automatic capture for search failed", {
+        workspaceId: job.workspaceId,
+        companyPublicId: job.companyPublicId,
+        message: error instanceof Error ? error.message : String(error),
+      })
+    );
     const saved = (result.created ?? 0) + (result.merged ?? 0);
     const done = !cursor;
     await finishJob(db, job, {
