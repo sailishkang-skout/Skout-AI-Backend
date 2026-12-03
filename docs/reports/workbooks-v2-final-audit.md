@@ -46,7 +46,7 @@ Pull requests are merged unless marked open.
 | WB2-013 | Columns API with per-type config | [#315][b315] | — | Complete | Route tests; browser add, rename, freeze, move, hide. |
 | WB2-014 | `enrichment.run` permission | [#316][b316] | [#166][f166] | Complete | Browser as a member: no Run button, run API 403, cell edit 200. Only owners and admins can hold it. |
 | WB2-015 | Tenant isolation suite | [#317][b317] | — | Complete | 904 cases pass, including one that fails for any route without a case. Browser and API: other workspace gets not found. |
-| WB2-016 | Activity log: rows, columns, runs, exports, pushes | [#318][b318] | — | **Partially complete** | **Pushes to CRM are never written to the activity feed** (the recorder is only called by its test). Fix with tests prepared in this audit, not merged. |
+| WB2-016 | Activity log: rows, columns, runs, exports, pushes | [#318][b318], [#384][b384] (open) | — | **Partially complete** | **Pushes to CRM are never written to the activity feed** (the recorder is only called by its test). Fix with tests in #384, not merged. |
 | WB2-020 | CSV import: 100k, mapping, preview, report, dedupe | [#319][b319] | [#167][f167] | Complete | 100k imports in 30–60 s locally. Browser: mapping suggested, 20-row preview, 110 added, 21 duplicates and 1 empty row reported, report downloads. |
 | WB2-021 | Rows from lists, smart lists, search; free reuse | [#320][b320], [#321][b321] | [#168][f168] | Complete | Tests include free copy of stored enrichment. Browser: 120 rows from a list, all linked. Smart lists and Search “Add to workbook” by tests only (no search index locally). |
 | WB2-022 | Paste and type | [#322][b322] | [#169][f169] | Complete | Browser: pasted LinkedIn URLs made a typed column; typing in the empty row added a row. |
@@ -89,8 +89,8 @@ Pull requests are merged unless marked open.
 | WB2-073 | Add rows menu for all sources | — | [#185][f185] | **Partially complete** | **Salesforce and Pipedrive missing.** CSV, list, paste and webhook run in the browser; Apollo and Sheets show their setup messages. |
 | WB2-074 | Add column menu with column picker | — | [#185][f185] | **Partially complete** | **“Add to list” has no email-column picker**, so emails found by an enrichment column can’t be used (all 110 rows skipped). The menu also offers two columns no provider can fill. |
 | WB2-075 | Column settings panel | [#339][b339], [#352][b352] | [#186][f186], [#193][f193] | Complete | Tests; browser inputs, source order, stop rule, per-row maximum, condition builder. Own-key drag order by tests. |
-| WB2-076 | Run menu, preview, runs panel | [#339][b339], [#352][b352] | [#186][f186] | Complete | Browser: preview, short-balance choice (charged exactly 3 of 3), pause, resume, cancel. A skip reason shown twice was fixed in this audit (not merged). |
-| WB2-077 | Cell states and side panel | [#352][b352] | [#186][f186] | **Partially complete** | Panel verified. **AI cells showed internal codes (`model_only`)** as their badge. Fix prepared in this audit, not merged. |
+| WB2-076 | Run menu, preview, runs panel | [#339][b339], [#352][b352] | [#186][f186], [#210][f210] (open) | Complete | Browser: preview, short-balance choice (charged exactly 3 of 3), pause, resume, cancel. A skip reason shown twice is fixed in #210 (not merged). |
+| WB2-077 | Cell states and side panel | [#352][b352] | [#186][f186], [#210][f210] (open) | **Partially complete** | Panel verified. **AI cells showed internal codes (`model_only`)** as their badge. Fixed in #210, not merged. |
 | WB2-078 | Export menu | [#352][b352] | [#186][f186] | Complete | Browser: all rows, filtered rows, large emailed export. |
 | WB2-079 | Empty state, templates, tour | [#352][b352] | [#186][f186] | Complete | Browser: three starting points, template with columns, tour dismissed (remembered per browser). |
 | WB2-080 | Copy pass | — | [#187][f187] | Complete | Component tests; no old wording found in V2 sources; errors seen said what to do (except the unfillable columns, C7). |
@@ -210,19 +210,19 @@ Read from configuration and public responses. The server, its database and secre
 
 | Defect | Task | Action |
 |---|---|---|
-| CRM pushes missing from the activity feed | 016 | **Fixed** with two tests that fail without it (backend branch carrying this report) |
-| AI cells badge `model_only` / `web_research` | 077 | **Fixed** with a test (frontend branch `fix/wb2-077-ai-badge-and-preview-reasons`) |
-| Action preview lists the same skip reason twice | 076 | **Fixed** with a test (same frontend branch) |
+| CRM pushes missing from the activity feed | 016 | **Fixed** in [#384][b384] (open), with two checks that fail without it |
+| AI cells badge `model_only` / `web_research` | 077 | **Fixed** in [#210][f210] (open), with a test |
+| Action preview lists the same skip reason twice | 076 | **Fixed** in [#210][f210] (open), with a test |
 | “Add to list” cannot choose the email column | 074, 063 | Not fixed: needs a decision on how a chosen column combines with the automatic mapping (follow-up 2) |
 
-**Pull requests for these fixes have not been opened; they await approval.** Frontend branch after the fixes: 176 files, 1,637 tests passed. Backend: the affected suites passed (227, 1 skipped) before the commit’s full run.
+Neither pull request is merged. Full suite on [#384][b384]: API 6,064 passed, 59 skipped. Full suite on [#210][f210]: 176 files, 1,637 tests passed.
 
 ## H. Proposed follow-up plan (no new tasks; references only)
 
 | Order | Work | Original tasks | Owner |
 |--:|---|---|---|
 | 1 | Repair the server and deploy path; merge #383 so #377 and #378 go live | 116 | Infrastructure |
-| 2 | Open the audit’s two fix pull requests; add the email picker to “Add to list” | 016, 076, 077, 074 | Engineering |
+| 2 | Review and merge #384 and #210; add the email picker to “Add to list” | 016, 076, 077, 074 | Engineering |
 | 3 | Merge #208 | 045 | Frontend |
 | 4 | Billing owner reviews #380; verify holds on a non-production environment; merge #382; decide weekends | 030, 051, 052, 111 | SahilPreet, release owner |
 | 5 | Merge #381 and #209 (click through a preview first); settle `xlsx`, `zod`, M4, M5, M6; book a penetration test | 112 | Security |
@@ -313,3 +313,5 @@ Read from configuration and public responses. The server, its database and secre
 [f204]: https://github.com/sailishkang-skout/Skout-AI-Frontend/pull/204
 [f208]: https://github.com/sailishkang-skout/Skout-AI-Frontend/pull/208
 [f209]: https://github.com/sailishkang-skout/Skout-AI-Frontend/pull/209
+[b384]: https://github.com/sailishkang-skout/Skout-AI-Backend/pull/384
+[f210]: https://github.com/sailishkang-skout/Skout-AI-Frontend/pull/210
