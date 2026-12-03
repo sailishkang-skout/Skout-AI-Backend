@@ -17,16 +17,8 @@ async function callAiResearch(config: Env, prompt: string): Promise<string> {
   if (!config.OPENROUTER_API_KEY) {
     throw new Error("ai_not_configured");
   }
-  const { default: OpenAI } = await import("openai");
-  const client = new OpenAI({
-    apiKey: config.OPENROUTER_API_KEY,
-    baseURL: "https://openrouter.ai/api/v1",
-    timeout: config.ENRICHMENT_AI_TIMEOUT_MS,
-    defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-  });
-  const model = process.env.AI_MODEL ?? "openai/gpt-4o-mini";
-  const res = await client.chat.completions.create({
-    model,
+  const { llmChat } = await import("./llm-gateway.js");
+  const res = await llmChat({ purpose: "workbook_ai", apiKey: config.OPENROUTER_API_KEY, timeoutMs: config.ENRICHMENT_AI_TIMEOUT_MS }, {
     messages: [
       {
         role: "system",

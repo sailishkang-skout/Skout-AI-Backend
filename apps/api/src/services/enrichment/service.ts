@@ -102,6 +102,11 @@ export class EnrichmentService {
     if (this.beforeWrite) await this.beforeWrite(workspaceId);
   }
 
+  /** The stored ICP score for a prospect in this workspace, if any. */
+  async getScoreForProspect(workspaceId: string, prospectId: string) {
+    return this.store.getScore(workspaceId, prospectId);
+  }
+
   /** Read a single stored activation (snapshot) for a prospect in this workspace. */
   async getActivation(workspaceId: string, prospectId: string) {
     return this.store.getActivation(workspaceId, prospectId);

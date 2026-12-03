@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { llmChat } from "./llm-gateway.js";
 import { appendActivityRecorded } from "@skout/shared";
 import { desc, eq } from "drizzle-orm";
 import OpenAI from "openai";
@@ -238,10 +239,6 @@ export async function draftLinkedinVoiceScript(
   if (config.OPENROUTER_API_KEY || config.OPENAI_API_KEY) {
     try {
       const apiKey = config.OPENROUTER_API_KEY || config.OPENAI_API_KEY;
-      const client = new OpenAI({
-        apiKey,
-        baseURL: config.OPENROUTER_API_KEY ? "https://openrouter.ai/api/v1" : undefined,
-      });
       const prompt = `You are Dexter, drafting a LinkedIn voice-note SCRIPT the user will speak themselves.
 Prospect: ${fullName}, ${title} at ${companyName}. Location: ${location}.
 Goal: ${opts.goal ?? "Start a low-friction conversation"}.
@@ -259,8 +256,7 @@ Rules:
 - One low-friction CTA.
 - Return ONLY the spoken script.`;
 
-      const res = await client.chat.completions.create({
-        model: process.env.AI_MODEL ?? "openai/gpt-4o-mini",
+      const res = await llmChat({ purpose: "linkedin_voice", apiKey: apiKey! }, {
         temperature: 0.7,
         max_tokens: 300,
         messages: [{ role: "user", content: prompt }],

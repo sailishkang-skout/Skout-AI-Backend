@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { llmChat, untrusted } from "./llm-gateway.js";
 import { createLogger } from "@skout/observability";
 
 const log = createLogger("reply-tagger.service");
@@ -78,20 +79,15 @@ export interface ReplyClassification {
  */
 export async function tagReply(
   bodyText: string,
-  apiKey: string | undefined
+  apiKey: string | undefined,
+  workspaceId?: string
 ): Promise<ReplyClassification | null> {
   if (!apiKey) return null;
 
-  const client = new OpenAI({
-    apiKey,
-    baseURL: "https://openrouter.ai/api/v1",
-    defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-  });
 
   let result: OpenAI.Chat.ChatCompletion;
   try {
-    result = await client.chat.completions.create({
-      model: process.env.AI_MODEL ?? "openai/gpt-4o-mini",
+    result = await llmChat({ purpose: "reply_tag", apiKey, workspaceId }, {
       max_tokens: 150,
       messages: [
         {
@@ -108,7 +104,7 @@ export async function tagReply(
             "that subtype triggers an automatic opt-out, so only use it when the prospect is actually asking to stop hearing from us, " +
             'not for a plain "not interested".',
         },
-        { role: "user", content: bodyText.slice(0, 2000) },
+        { role: "user", content: untrusted(bodyText, 2000) },
       ],
     });
   } catch (err) {
@@ -173,16 +169,10 @@ export async function extractOooReturnDate(
 ): Promise<OooReturnDateResult | null> {
   if (!apiKey) return null;
 
-  const client = new OpenAI({
-    apiKey,
-    baseURL: "https://openrouter.ai/api/v1",
-    defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-  });
 
   let result: OpenAI.Chat.ChatCompletion;
   try {
-    result = await client.chat.completions.create({
-      model: process.env.AI_MODEL ?? "openai/gpt-4o-mini",
+    result = await llmChat({ purpose: "ooo_detect", apiKey }, {
       max_tokens: 60,
       messages: [
         {
@@ -194,7 +184,7 @@ export async function extractOooReturnDate(
             "return_date is the resolved absolute date (resolve relative phrases like \"back Monday\" " +
             "or \"returning next week\" against today's date above), or null if no date is stated at all.",
         },
-        { role: "user", content: bodyText.slice(0, 2000) },
+        { role: "user", content: untrusted(bodyText, 2000) },
       ],
     });
   } catch (err) {
@@ -231,20 +221,15 @@ export interface BudgetFreezeDetection {
  */
 export async function detectBudgetFreeze(
   bodyText: string,
-  apiKey: string | undefined
+  apiKey: string | undefined,
+  workspaceId?: string
 ): Promise<BudgetFreezeDetection | null> {
   if (!apiKey) return null;
 
-  const client = new OpenAI({
-    apiKey,
-    baseURL: "https://openrouter.ai/api/v1",
-    defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-  });
 
   let result: OpenAI.Chat.ChatCompletion;
   try {
-    result = await client.chat.completions.create({
-      model: process.env.AI_MODEL ?? "openai/gpt-4o-mini",
+    result = await llmChat({ purpose: "budget_freeze", apiKey, workspaceId }, {
       max_tokens: 60,
       messages: [
         {
@@ -255,7 +240,7 @@ export async function detectBudgetFreeze(
             'Respond with ONLY strict JSON: {"detected": boolean, "snippet": string | null} — ' +
             "snippet is the short quoted phrase that triggered a true detection, or null.",
         },
-        { role: "user", content: bodyText.slice(0, 2000) },
+        { role: "user", content: untrusted(bodyText, 2000) },
       ],
     });
   } catch (err) {

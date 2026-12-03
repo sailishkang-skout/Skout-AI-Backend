@@ -1520,6 +1520,20 @@
       "when": 1800600003000,
       "tag": "0208_dexter_plan_approved_by",
       "breakpoints": true
+    },
+    {
+      "idx": 223,
+      "version": "7",
+      "when": 1800600004000,
+      "tag": "0209_skout_events_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 224,
+      "version": "7",
+      "when": 1800600005000,
+      "tag": "0210_llm_calls",
+      "breakpoints": true
     }
   ]
 }

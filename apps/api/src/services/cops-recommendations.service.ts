@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { llmChat } from "./llm-gateway.js";
 import { OpenAI } from "openai";
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
@@ -84,9 +85,8 @@ export type RationaleModel = (messages: { role: "system" | "user"; content: stri
 
 export function openRouterModel(apiKey: string | undefined): RationaleModel | null {
   if (!apiKey) return null;
-  const client = new OpenAI({ apiKey, baseURL: "https://openrouter.ai/api/v1", defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" } });
   return async (messages) => {
-    const r = await client.chat.completions.create({ model: process.env.AI_MODEL ?? "openai/gpt-4o-mini", max_tokens: 300, temperature: 0.3, response_format: { type: "json_object" }, messages });
+    const r = await llmChat({ purpose: "cops_rationale", apiKey: apiKey }, { max_tokens: 300, temperature: 0.3, response_format: { type: "json_object" }, messages });
     return r.choices[0]?.message?.content ?? "{}";
   };
 }

@@ -1,4 +1,5 @@
 import type { OpenAI } from "openai";
+import { resolveModel } from "./llm-gateway.js";
 import { and, count, eq } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { recordEvidence, schema, scopedTo } from "@skout/db";
@@ -1107,7 +1108,7 @@ export function createWorkspaceToolRunner(
         prospectId,
         subject: generated.subject,
         body: generated.html,
-        model: process.env.AI_MODEL ?? "openai/gpt-4o-mini",
+        model: resolveModel("email_generate"),
       });
 
       return {

@@ -3,7 +3,6 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import { createDb, schema } from "@skout/db";
 import type { Db } from "@skout/db";
 import { createLogger, withSpan } from "@skout/observability";
-import { createEvent } from "@skout/shared";
 import type { Env } from "../config/env.js";
 import { loadEnv } from "../config/env.js";
 import { isRedisAvailable, redisBullMqConnection } from "../lib/redis.js";
@@ -15,7 +14,7 @@ import {
   signalStrengthByType,
   toSignalRecord,
 } from "../services/signal.service.js";
-import { enqueueDexterEvent } from "./dexter-events.queue.js";
+import { emitSkoutEvent } from "../services/skout-event.service.js";
 
 const log = createLogger("signal-activation-sweep.worker");
 
@@ -87,21 +86,20 @@ export async function matchAndActivateSignal(
     if (soloStrength >= config.DEXTER_SIGNAL_TRIGGER_MIN_STRENGTH && !notifiedWorkspaces.has(owner.workspaceId)) {
       notifiedWorkspaces.add(owner.workspaceId);
       try {
-        await enqueueDexterEvent(
-          config,
-          createEvent({
-            type: "signal.high_strength",
-            tenantId: owner.workspaceId,
-            aggregateId: signal.id,
-            data: {
-              signalId: signal.id,
-              signalType: signal.signalType,
-              entityType: signal.entityType,
-              entityId: signal.entityId,
-              strength: soloStrength,
-            },
-          })
-        );
+        // R6 — through the event spine (outbox + bus), which the orchestrator now consumes.
+        await emitSkoutEvent(db, config, {
+          type: "signal.high_strength",
+          tenantId: owner.workspaceId,
+          aggregateId: signal.id,
+          actor: { type: "system", id: "signal-activation-sweep" },
+          data: {
+            signalId: signal.id,
+            signalType: signal.signalType,
+            entityType: signal.entityType,
+            entityId: signal.entityId,
+            strength: soloStrength,
+          },
+        });
       } catch (err) {
         log.warn("failed to emit signal.high_strength", { err, signalId: signal.id, workspaceId: owner.workspaceId });
       }

@@ -26,6 +26,8 @@ import { HttpError, requireWorkspaceId } from "../utils/http.js";
 import { pinAiClaim } from "../services/ai-evidence.service.js";
 import { gateEnrollConsent } from "../services/consent-enroll.service.js";
 import { upsertActionMode } from "../services/policy-gateway.service.js";
+import { getLlmUsage } from "../services/llm-gateway.js";
+import { buildEntityContext, renderContext } from "../services/context.service.js";
 import { writeCopsAudit } from "../services/cops-platform.service.js";
 import { resolveCorrelationId } from "@skout/shared";
 
@@ -198,6 +200,18 @@ export async function aiRoutes(app: FastifyInstance) {
       sourceChannel: "api",
     });
     return reply.send({ data: settings });
+  });
+
+  /** R8 — what this workspace's AI features cost, by purpose. Owners and admins. */
+  app.get("/ai/usage", async (request, reply) => {
+    const workspaceId = requireWorkspaceId(request);
+    if (!app.db) return reply.code(503).send({ error: "database_unavailable" });
+    if (request.role !== "owner" && request.role !== "admin") {
+      return reply.status(403).send({ error: "Only workspace owners and admins can see AI usage" });
+    }
+    const { days } = z.object({ days: z.coerce.number().int().min(1).max(90).default(30) }).parse(request.query ?? {});
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    return reply.send({ data: await getLlmUsage(app.db, workspaceId, since) });
   });
 
   app.get("/ai/drafts", async (request, reply) => {
@@ -375,6 +389,19 @@ export async function aiRoutes(app: FastifyInstance) {
         }),
       ]);
 
+      // R15 — when the chat is about one prospect, ground it in that record (score, signals,
+      // conversation), from the shared Context Service. Third-party text arrives fenced as data.
+      let workspaceFacts = grounding.workspaceFacts;
+      if (app.db && body.context?.prospectId) {
+        const focus = await buildEntityContext(app.db, {
+          workspaceId,
+          entity: { type: "prospect", id: body.context.prospectId },
+        }).catch(() => null);
+        if (focus && focus.facts.length > 0) {
+          workspaceFacts = `${workspaceFacts ?? ""}\n\nRecord in focus (${focus.label}):\n${renderContext(focus.facts, 3_000)}`.trim();
+        }
+      }
+
       const toolRunner = createWorkspaceToolRunner(
         app.db ?? null,
         app.config,
@@ -391,11 +418,12 @@ export async function aiRoutes(app: FastifyInstance) {
           messages: body.messages,
           context: body.context,
           insights,
-          workspaceFacts: grounding.workspaceFacts,
+          workspaceFacts,
           appGuides: grounding.appGuides,
           toolRunner,
           agent: body.agent,
           persona: body.persona,
+          workspaceId,
         },
         app.config.OPENROUTER_API_KEY
       );

@@ -6,8 +6,10 @@ vi.mock("../services/activation-rules.service.js", () => ({
 }));
 
 const enqueueDexterEvent = vi.fn().mockResolvedValue(undefined);
-vi.mock("./dexter-events.queue.js", () => ({
-  enqueueDexterEvent: (...args: unknown[]) => enqueueDexterEvent(...args),
+// R6 — the sweep emits through the event spine; the mock forwards (config, input) so the
+// assertions below read the event the same way as before.
+vi.mock("../services/skout-event.service.js", () => ({
+  emitSkoutEvent: (_db: unknown, config: unknown, input: unknown) => enqueueDexterEvent(config, input),
 }));
 
 const listSignalsForEntity = vi.fn().mockResolvedValue([]);
