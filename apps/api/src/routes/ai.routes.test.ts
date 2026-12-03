@@ -53,9 +53,16 @@ vi.mock("../services/ai.service.js", () => ({
 }));
 
 const mockSend = vi.fn().mockResolvedValue({ sent: true, threadId: "t-1", to: "ada@acme.com" });
-vi.mock("../services/ai-draft-send.service.js", () => ({
-  sendApprovedDraftEmail: (...args: unknown[]) => mockSend(...args),
-}));
+vi.mock("../services/ai-draft-send.service.js", async () => {
+  const actual = await vi.importActual<typeof import("../services/ai-draft-send.service.js")>("../services/ai-draft-send.service.js");
+  const send = ((...args: unknown[]) => mockSend(...args)) as typeof actual.sendApprovedDraftEmail;
+  return {
+    ...actual,
+    sendApprovedDraftEmail: send,
+    sendDraftIfApproved: (...args: Parameters<typeof actual.sendDraftIfApproved>) =>
+      actual.sendDraftIfApproved(args[0], args[1], args[2], args[3], send),
+  };
+});
 
 vi.mock("../services/ai-evidence.service.js", () => ({
   pinAiClaim: vi.fn().mockResolvedValue({ evidenceId: "ev-1", modelVersionId: null, promptVersionId: null }),

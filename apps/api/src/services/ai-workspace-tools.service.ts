@@ -13,6 +13,7 @@ import { buildSequenceService, enrollListWithSideEffects, CONDITION_TYPES } from
 import { ensureGoalEnd, normalizeGeneratedSteps, validateSequenceStructure } from "./generated-sequence-steps.js";
 import { buildInboxService, getDeliverabilityMetrics } from "./inbox.service.js";
 import { buildAiDraftService } from "./ai-draft.service.js";
+import { sendDraftIfApproved } from "./ai-draft-send.service.js";
 import { createBillingService } from "./billing.service.js";
 import { createIntegrationService } from "./integration.service.js";
 import { createTeamService } from "./team.service.js";
@@ -1129,13 +1130,23 @@ export function createWorkspaceToolRunner(
         model: resolveModel("email_generate"),
       });
 
+      // F-22: an auto-approved draft is sent like one created on the drafts page, and the
+      // message says what actually happened rather than always "pending review".
+      const { draft: final, send } = await sendDraftIfApproved(db, config, workspaceId, draft);
+      const message =
+        final.status !== "approved" && final.status !== "sent"
+          ? `Draft "${final.subject}" created and waiting for review.`
+          : send?.sent
+            ? `Draft "${final.subject}" was auto-approved by your workspace settings and sent.`
+            : `Draft "${final.subject}" was auto-approved but not sent${send && !send.sent ? ` (${send.reason})` : ""}.`;
       return {
         success: true,
-        draftId: draft.id,
-        subject: draft.subject,
-        status: draft.status,
+        draftId: final.id,
+        subject: final.subject,
+        status: final.status,
+        sent: Boolean(send?.sent),
         path: "/ai/drafts",
-        message: `Draft "${draft.subject}" created and pending review.`,
+        message,
       };
     },
 

@@ -11,7 +11,7 @@ import {
 } from "../services/next-best-action.service.js";
 import { assertEvidenced } from "@skout/shared";
 import { AI_DRAFT_STATUSES, buildAiDraftService, type AiDraftRow } from "../services/ai-draft.service.js";
-import { sendApprovedDraftEmail, type DraftSendResult } from "../services/ai-draft-send.service.js";
+import { sendApprovedDraftEmail, sendDraftIfApproved, type DraftSendResult } from "../services/ai-draft-send.service.js";
 import {
   getDraftAutoApproveSettings,
   setDraftAutoApproveSettings,
@@ -126,23 +126,8 @@ async function sendIfApproved(
   workspaceId: string,
   draft: AiDraftRow
 ): Promise<{ draft: AiDraftRow; send?: DraftSendResult }> {
-  if (!app.db || draft.enrollmentStepId || draft.status !== "approved") return { draft };
-
-  const send = await sendApprovedDraftEmail(app.db, app.config, {
-    id: draft.id,
-    workspaceId,
-    prospectId: draft.prospectId,
-    subject: draft.subject,
-    body: draft.body,
-  });
-  if (send?.sent) {
-    const refreshed = await buildAiDraftService(app.db).getById(workspaceId, draft.id);
-    return { draft: refreshed ?? draft, send };
-  }
-  if (send && !send.sent) {
-    app.log.warn({ draftId: draft.id, reason: send.reason }, "Approved draft could not be sent");
-  }
-  return { draft, send };
+  if (!app.db) return { draft };
+  return sendDraftIfApproved(app.db, app.config, workspaceId, draft);
 }
 
 const draftAutoApproveSettingsSchema = z.object({

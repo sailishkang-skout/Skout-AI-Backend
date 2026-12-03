@@ -11,6 +11,11 @@ vi.mock("../ai-draft.service.js", () => ({
   buildAiDraftService: () => ({ create: (...args: unknown[]) => create(...args) }),
 }));
 
+const sendDraftIfApproved = vi.fn(async (_db: unknown, _c: unknown, _w: unknown, draft: unknown) => ({ draft }) as { draft: unknown; send?: unknown });
+vi.mock("../ai-draft-send.service.js", () => ({
+  sendDraftIfApproved: (...args: [unknown, unknown, unknown, unknown]) => sendDraftIfApproved(...args),
+}));
+
 const { aiActionNodeHandler } = await import("./action-ai.node.js");
 
 const config = { OPENROUTER_API_KEY: "key" } as Env;
@@ -39,7 +44,23 @@ describe("aiActionNodeHandler", () => {
       "ws-1",
       expect.objectContaining({ prospectId: "p-1", subject: "Quick question", body: "<p>hi</p>" })
     );
-    expect(result.output).toEqual({ draftId: "draft-1", subject: "Quick question", status: "pending_review" });
+    expect(result.output).toEqual({ draftId: "draft-1", subject: "Quick question", status: "pending_review", sent: false, sendFailure: null });
+  });
+
+  it("sends a draft the workspace auto-approved (F-22)", async () => {
+    generateEmail.mockResolvedValue({ html: "<p>hi</p>", subject: "Hi" });
+    create.mockResolvedValue({ id: "draft-2", subject: "Hi", status: "approved" });
+    sendDraftIfApproved.mockResolvedValueOnce({ draft: { id: "draft-2", subject: "Hi", status: "sent" }, send: { sent: true } });
+    const result = await aiActionNodeHandler({
+      db: {} as never,
+      config,
+      workspaceId: "ws-1",
+      runId: "run-1",
+      isSimulation: false,
+      node: { id: "n1", type: "action_ai", config: { prospectId: "p-1", prompt: "Say hi" } },
+      priorOutputs: {},
+    });
+    expect(result.output).toMatchObject({ draftId: "draft-2", status: "sent", sent: true });
   });
 
   it("throws a clear error when prospectId is missing", async () => {
