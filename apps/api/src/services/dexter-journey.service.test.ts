@@ -11,6 +11,10 @@ const captureFeedback = vi.fn((f: Record<string, unknown>) => f);
 vi.mock("./intelligence-layer.service.js", () => ({
   captureFeedback: (...args: [Record<string, unknown>]) => captureFeedback(...args),
 }));
+const computeDexterPlanMetrics = vi.fn(async (..._a: unknown[]) => ({ enrollmentCount: 0 }) as Record<string, unknown> | null);
+vi.mock("./dexter-evaluation-loop.service.js", () => ({
+  computeDexterPlanMetrics: (...a: unknown[]) => computeDexterPlanMetrics(...a),
+}));
 vi.mock("./decision-workflow.service.js", () => ({
   startWorkflowRun: vi.fn(async () => ({ id: "workflow-1", steps: [] })),
 }));
@@ -179,22 +183,34 @@ describe("approveDexterPlan (regression check)", () => {
  * captureFeedback rather than dropping it, and that a bad plan id still 404s.
  */
 describe("recordDexterLearning — SP-03 gate wiring", () => {
-  it("forwards the caller-supplied sampleSize to captureFeedback", async () => {
+  it("counts the sample size from the plan's enrollments, ignoring what the caller claims (F-09)", async () => {
     const { db } = makeFakeDb({ plan: basePlan({ status: "invoked" }) });
+    computeDexterPlanMetrics.mockResolvedValueOnce({ enrollmentCount: 3 });
 
-    await recordDexterLearning(db, config, WORKSPACE, PLAN_ID, { thresholdDelta: 0.2, sampleSize: 20 });
+    await recordDexterLearning(db, config, WORKSPACE, PLAN_ID, { thresholdDelta: 0.2, sampleSize: 5000 });
 
+    expect(computeDexterPlanMetrics).toHaveBeenCalledWith(db, WORKSPACE, PLAN_ID);
     expect(captureFeedback).toHaveBeenCalledWith(
-      expect.objectContaining({ recommendationId: PLAN_ID, thresholdDelta: 0.2, sampleSize: 20 })
+      expect.objectContaining({ recommendationId: PLAN_ID, thresholdDelta: 0.2, sampleSize: 3 })
     );
   });
 
-  it("defaults sampleSize to 0 (fail closed) when the caller omits it", async () => {
+  it("uses 0 (fail closed) when the plan has no metrics", async () => {
     const { db } = makeFakeDb({ plan: basePlan({ status: "invoked" }) });
+    computeDexterPlanMetrics.mockResolvedValueOnce(null);
 
     await recordDexterLearning(db, config, WORKSPACE, PLAN_ID, { thresholdDelta: 0.2 });
 
     expect(captureFeedback).toHaveBeenCalledWith(expect.objectContaining({ sampleSize: 0 }));
+  });
+
+  it("records a rejected plan as rejected, and takes a valid outcome from the caller otherwise", async () => {
+    await recordDexterLearning(makeFakeDb({ plan: basePlan({ status: "rejected" }) }).db, config, WORKSPACE, PLAN_ID, { outcome: "accepted" });
+    expect(captureFeedback).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "rejected" }));
+    await recordDexterLearning(makeFakeDb({ plan: basePlan({ status: "invoked" }) }).db, config, WORKSPACE, PLAN_ID, { outcome: "ignored" });
+    expect(captureFeedback).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "ignored" }));
+    await recordDexterLearning(makeFakeDb({ plan: basePlan({ status: "invoked" }) }).db, config, WORKSPACE, PLAN_ID, { outcome: "explode" });
+    expect(captureFeedback).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: "accepted" }));
   });
 
   it("404s when the plan does not exist", async () => {

@@ -9,6 +9,7 @@ import { buildSequenceService } from "./sequence.service.js";
 import { emitSkoutEvent } from "./skout-event.service.js";
 import { captureFeedback } from "./intelligence-layer.service.js";
 import { startWorkflowRun } from "./decision-workflow.service.js";
+import { computeDexterPlanMetrics } from "./dexter-evaluation-loop.service.js";
 
 export {
   checkLinkedinVoiceEligibility,
@@ -361,22 +362,33 @@ export async function recordDexterLearning(
     .limit(1);
   if (!plan) throw new HttpError("Dexter plan not found", 404);
 
+  // F-09: the sample size that gates a threshold change is counted here from the plan's real
+  // enrollments, never taken from the caller; the outcome follows the plan (a rejected plan is
+  // never recorded as accepted) or a valid outcome the caller names.
+  const metrics = await computeDexterPlanMetrics(db, workspaceId, planId);
+  const claimed = learning.outcome;
+  const outcome: "accepted" | "rejected" | "ignored" =
+    plan.status === "rejected"
+      ? "rejected"
+      : claimed === "rejected" || claimed === "ignored" || claimed === "accepted"
+        ? claimed
+        : "accepted";
   const feedback = captureFeedback({
     recommendationId: planId,
-    outcome: "accepted",
+    outcome,
     attribution: typeof learning.attribution === "string" ? learning.attribution : "dexter_plan",
     thresholdDelta: typeof learning.thresholdDelta === "number" ? learning.thresholdDelta : 0,
-    sampleSize: typeof learning.sampleSize === "number" ? learning.sampleSize : 0,
+    sampleSize: metrics?.enrollmentCount ?? 0,
   });
 
-  const outcome = {
+  const recorded = {
     ...(typeof plan.outcome === "object" && plan.outcome ? plan.outcome : {}),
     learning,
     feedback,
   };
   const [updated] = await db
     .update(dexterPlans)
-    .set({ status: "learned", outcome })
+    .set({ status: "learned", outcome: recorded })
     .where(scopedById(dexterPlans, workspaceId, planId))
     .returning();
 

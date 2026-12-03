@@ -10,6 +10,7 @@ import { pickNextInbox, markInboxUsed } from "./inbox-rotation.service.js";
 import { renderTemplate, type MergeData } from "./template-render.service.js";
 import { buildEmailSenderFromInbox } from "./email-sender.service.js";
 import { looksLikeHtml, htmlToPlainText } from "./tracking.service.js";
+import { buildAiDraftService, type AiDraftRow } from "./ai-draft.service.js";
 
 const log = createLogger("ai-draft-send.service");
 const { inboxThreads, inboxMessages, aiDrafts } = schema;
@@ -146,4 +147,33 @@ export async function sendApprovedDraftEmail(
   await markInboxUsed(db, inbox.id);
   log.info("Approved AI draft sent as one-off email", { draftId: draft.id, inboxId: inbox.id, threadId });
   return { sent: true, threadId, to };
+}
+
+/**
+ * F-22 — a standalone draft that ends up approved at creation (workspace auto-approve) is sent
+ * right away, by every path that creates one: the drafts route, the Copilot draft_content tool and
+ * the automation AI step. Before, only the route sent it; the others left it approved and unsent.
+ * Enrollment-linked drafts are left to the sequence worker. Never throws (see above).
+ */
+export async function sendDraftIfApproved(
+  db: Db,
+  config: Env,
+  workspaceId: string,
+  draft: AiDraftRow,
+  sender: typeof sendApprovedDraftEmail = sendApprovedDraftEmail
+): Promise<{ draft: AiDraftRow; send?: DraftSendResult }> {
+  if (draft.enrollmentStepId || draft.status !== "approved") return { draft };
+  const send = await sender(db, config, {
+    id: draft.id,
+    workspaceId,
+    prospectId: draft.prospectId,
+    subject: draft.subject,
+    body: draft.body,
+  });
+  if (send.sent) {
+    const refreshed = await buildAiDraftService(db).getById(workspaceId, draft.id);
+    return { draft: refreshed ?? draft, send };
+  }
+  log.warn("approved draft could not be sent", { draftId: draft.id, reason: send.reason });
+  return { draft, send };
 }

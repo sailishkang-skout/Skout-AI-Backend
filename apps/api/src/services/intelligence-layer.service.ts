@@ -5,85 +5,16 @@ import { scoreLocally, scoreProspect } from "./enrichment/ai-client.js";
 export type { IcpConfig, ScoreInput, ScoreResult };
 
 /**
- * §6.0 — The Skout Intelligence Layer: shared 8-step pipeline behind domain fragments.
- * Steps 1–5 are pure/normalizing; step 6–7 are pure policy/generation; step 8 records feedback.
+ * §6.0 — shared intelligence helpers (not a pipeline): ICP scoring wrappers, next-best-action
+ * parsing, activation-rule policy, feedback capture with the sample-size gate, and the Copilot
+ * tool-preview contract. The unused ingest/normalise/resolve/derive "steps" were removed (F-17).
  *
- * Adopters (thin callers):
- *  - activation-rules.service.ts → applyPolicy (step 7)
- *  - next-best-action.service.ts → parseNextBestActionResponse (step 6)
- *  - enrichment/service.ts → scoreProspectIcp (step 5)
- *  - ai-workspace-tools.service.ts → buildToolActionPreview + applyPolicy (steps 7 + preview)
+ * Callers:
+ *  - activation-rules.service.ts → applyPolicy
+ *  - next-best-action.service.ts → parseNextBestActionResponse
+ *  - enrichment/service.ts → scoreProspectIcp
+ *  - ai-workspace-tools.service.ts / ai-planner.service.ts → ToolActionPreview, MUTATING_TOOL_NAMES
  */
-
-// ── Step 1: ingest ───────────────────────────────────────────────────────────
-
-export interface RawObservation {
-  entityType: string;
-  entityId: string;
-  attribute: string;
-  value: unknown;
-  source?: string;
-  observedAt?: string;
-}
-
-export interface NormalizedObservation {
-  entityType: string;
-  entityId: string;
-  attribute: string;
-  value: unknown;
-  source: string;
-  observedAt: string;
-}
-
-export function ingestObservation(raw: RawObservation): NormalizedObservation {
-  return {
-    entityType: raw.entityType.trim() || "unknown",
-    entityId: raw.entityId.trim(),
-    attribute: raw.attribute.trim(),
-    value: raw.value,
-    source: raw.source?.trim() || "unknown",
-    observedAt: raw.observedAt ?? new Date().toISOString(),
-  };
-}
-
-// ── Step 2: normalize identity ───────────────────────────────────────────────
-
-export function normalizeEntityKey(entityType: string, entityId: string): string {
-  return `${entityType.trim().toLowerCase()}:${entityId.trim().toLowerCase()}`;
-}
-
-// ── Step 3: resolve fields ───────────────────────────────────────────────────
-
-export interface FieldCandidate {
-  value: unknown;
-  confidence: number;
-  source: string;
-  observedAt?: string;
-}
-
-export function resolveCanonicalField(candidates: FieldCandidate[]): FieldCandidate | null {
-  if (candidates.length === 0) return null;
-  return [...candidates].sort((a, b) => {
-    if (b.confidence !== a.confidence) return b.confidence - a.confidence;
-    const aTime = a.observedAt ? Date.parse(a.observedAt) : 0;
-    const bTime = b.observedAt ? Date.parse(b.observedAt) : 0;
-    return bTime - aTime;
-  })[0]!;
-}
-
-// ── Step 4: derive signals ───────────────────────────────────────────────────
-
-export function deriveActiveSignalTypes(
-  signals: Array<{ signalType: string; expiresAt?: string | Date | null }>,
-  now: Date = new Date()
-): string[] {
-  const active = signals.filter((s) => {
-    if (!s.expiresAt) return true;
-    const exp = s.expiresAt instanceof Date ? s.expiresAt : new Date(s.expiresAt);
-    return exp.getTime() > now.getTime();
-  });
-  return [...new Set(active.map((s) => s.signalType))];
-}
 
 // ── Step 5: score ────────────────────────────────────────────────────────────
 
@@ -221,29 +152,3 @@ export const MUTATING_TOOL_NAMES = new Set([
   "start_enrichment_run",
   "draft_content",
 ]);
-
-export function buildToolActionPreview(
-  toolName: string,
-  args: Record<string, unknown>,
-  opts: { policyMode?: string } = {}
-): ToolActionPreview {
-  const steps = Array.isArray(args.steps) ? args.steps : [];
-  const stepCount = steps.length;
-  const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : "Outbound Cadence";
-
-  return {
-    toolName,
-    scope: `Create sequence "${name}" with ${stepCount || "N"} step(s) in this workspace`,
-    assumptions: [
-      "Merge tokens will be resolved at send time",
-      opts.policyMode ? `Policy mode: ${opts.policyMode}` : "Policy Gateway will classify before execute",
-    ],
-    affectedRecordCount: stepCount,
-    creditCost: 0,
-    externalSideEffects: [
-      "Creates a new sequence definition (no enrollments until you enroll contacts)",
-      "Sequence steps may send email or LinkedIn touches when enrollments run",
-    ],
-    args,
-  };
-}

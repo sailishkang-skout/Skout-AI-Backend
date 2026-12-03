@@ -26,6 +26,7 @@ import { startSkoutEventRelayWorker } from "./workers/skout-event-relay.worker.j
 import { startRiskDecaySweepWorker } from "./workers/risk-decay-sweep.worker.js";
 import { startDealRiskSweepWorker } from "./workers/deal-risk-sweep.worker.js";
 import { startLearningProposalsWorker } from "./workers/learning-proposals.worker.js";
+import { startAiRetentionWorker } from "./workers/ai-retention.worker.js";
 import { startCreditReconciliationWorker } from "./workers/credit-reconciliation.worker.js";
 import { startPublicApiMaintenanceWorker } from "./workers/public-api-maintenance.worker.js";
 import { startPublicApiKeyExpiryWorker } from "./workers/public-api-key-expiry.worker.js";
@@ -51,6 +52,29 @@ import { startCrmOutboundWriteWorker } from "./workers/crm-outbound-write.worker
 import { startCrmSyncPollWorker } from "./workers/crm-sync-poll.worker.js";
 import { startGtmLearningSweepWorker } from "./workers/gtm-learning-sweep.worker.js";
 
+/**
+ * R20 — a workers-only process: no API routes, just a health endpoint for the container check,
+ * and the LLM gateway's metering database (which buildApp would otherwise set up).
+ */
+async function runWorkersOnly(config: ReturnType<typeof loadEnv>, stopWorkers: () => Promise<void>) {
+  const { default: Fastify } = await import("fastify");
+  const { createDb } = await import("@skout/db");
+  const { setLlmGatewayDb } = await import("./services/llm-gateway.js");
+  const database = config.DATABASE_URL ? createDb(config.DATABASE_URL) : null;
+  setLlmGatewayDb(database?.db ?? null);
+  const health = Fastify({ logger: false });
+  health.get("/api/v1/health", async () => ({ status: "ok", role: "workers" }));
+  const shutdown = async () => {
+    await stopWorkers();
+    await health.close();
+    await database?.sql.end();
+  };
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+  await health.listen({ port: config.PORT, host: config.HOST });
+  console.log(`Skout workers running (role=workers, health on :${config.PORT})`);
+}
+
 async function main() {
   const config = loadEnv();
 
@@ -71,52 +95,71 @@ async function main() {
     tracesSampleRate: config.SENTRY_TRACES_SAMPLE_RATE,
   });
 
-  const stopCrmWorker = await startCrmExportWorker(config);
-  const stopListScoreWorker = await startListScoreWorker(config);
-  const stopPublicApiJobsWorker = await startPublicApiJobsWorker(config);
-  const stopWorkspaceRescoreWorker = await startWorkspaceRescoreWorker(config);
-  const stopSeqWorker = await startSequenceEnrollmentWorker(config);
-  const stopAutomationRunWorker = await startAutomationRunWorker(config);
-  const stopDexterOrchestratorWorker = await startDexterOrchestratorWorker(config);
-  const stopImapPollWorker = await startImapPollWorker(config);
-  const stopReplyTagWorker = await startReplyTagWorker(config);
-  const stopBlacklistMonitorWorker = await startBlacklistMonitorWorker(config);
-  const stopWarmupRampWorker = await startWarmupRampWorker(config);
-  const stopWebhookDeliveryWorker = await startWebhookDeliveryWorker(config);
-  const stopSmartListRefreshWorker = await startSmartListRefreshWorker(config);
-  const stopSmartListRefreshSweepWorker = await startSmartListRefreshSweepWorker(config);
-  const stopReminderSweepWorker = await startReminderSweepWorker(config);
-  const stopSignalAlertSweepWorker = await startSignalAlertSweepWorker(config);
-  const stopSignalActivationSweepWorker = await startSignalActivationSweepWorker(config);
-  const stopAlertDigestSweepWorker = await startAlertDigestSweepWorker(config);
-  const stopRiskDecaySweepWorker = await startRiskDecaySweepWorker(config);
-  const stopDealRiskSweepWorker = await startDealRiskSweepWorker(config);
-  const stopLearningProposalsWorker = await startLearningProposalsWorker(config);
-  const stopCreditReconciliationWorker = await startCreditReconciliationWorker(config);
-  const stopPublicApiMaintenanceWorker = await startPublicApiMaintenanceWorker(config);
-  const stopPublicApiKeyExpiryWorker = await startPublicApiKeyExpiryWorker(config);
-  const stopApiSpikeAlertWorker = await startApiSpikeAlertWorker(config);
-  const stopPublicApiMetricsWorker = await startPublicApiMetricsWorker(config);
-  const stopCreditHoldSweeperWorker = await startCreditHoldSweeperWorker(config);
-  const stopCopsOnboardingEvaluatorWorker = await startCopsOnboardingEvaluatorWorker(config);
-  const stopRetentionSignalsSweepWorker = await startRetentionSignalsSweepWorker(config);
-  const stopEnrichmentEvidenceRetentionWorker = await startEnrichmentEvidenceRetentionWorker(config);
-  const stopEnrichmentProviderJobWorker = await startEnrichmentProviderJobWorker(config);
-  const stopEnrichmentOpsWorker = await startEnrichmentOpsWorker(config);
-  const stopCaptureAutoWorker = await startCaptureAutoWorker(config);
-  const stopWorkbookRunWorker = await startWorkbookRunWorker(config);
-  const stopWorkbookImportWorker = await startWorkbookImportWorker(config);
-  const stopWorkbookExportWorker = await startWorkbookExportWorker(config);
-  const stopLegacyConversionWorker = await startLegacyConversionWorker(config);
-  const stopReportDeliverySweepWorker = await startReportDeliverySweepWorker(config);
-  const stopIdentityMergeDiscoveryWorker = await startIdentityMergeDiscoveryWorker(config);
-  const stopDexterEventWorker = await startDexterEventWorker(config);
-  const stopCopsOutboxRelayWorker = await startCopsOutboxRelayWorker(config);
-  const stopSkoutEventRelayWorker = await startSkoutEventRelayWorker(config);
-  const stopBounceAnomalySweepWorker = await startBounceAnomalySweepWorker(config);
-  const stopCrmOutboundWriteWorker = await startCrmOutboundWriteWorker(config);
-  const stopCrmSyncPollWorker = await startCrmSyncPollWorker(config);
-  const stopGtmLearningSweepWorker = await startGtmLearningSweepWorker(config);
+  // R20 (F-23) — which parts this process runs: "all" (default), "api" (HTTP only), or
+  // "workers" (background workers only), so slow AI and sweep jobs need not share a process
+  // with request handling.
+  const role = config.SKOUT_PROCESS_ROLE;
+  const workerStarters: Array<(c: typeof config) => Promise<() => Promise<void>>> = [
+    startCrmExportWorker,
+    startListScoreWorker,
+    startPublicApiJobsWorker,
+    startWorkspaceRescoreWorker,
+    startSequenceEnrollmentWorker,
+    startAutomationRunWorker,
+    startDexterOrchestratorWorker,
+    startImapPollWorker,
+    startReplyTagWorker,
+    startBlacklistMonitorWorker,
+    startWarmupRampWorker,
+    startWebhookDeliveryWorker,
+    startSmartListRefreshWorker,
+    startSmartListRefreshSweepWorker,
+    startReminderSweepWorker,
+    startSignalAlertSweepWorker,
+    startSignalActivationSweepWorker,
+    startAlertDigestSweepWorker,
+    startRiskDecaySweepWorker,
+    startDealRiskSweepWorker,
+    startLearningProposalsWorker,
+    startAiRetentionWorker,
+    startCreditReconciliationWorker,
+    startPublicApiMaintenanceWorker,
+    startPublicApiKeyExpiryWorker,
+    startApiSpikeAlertWorker,
+    startPublicApiMetricsWorker,
+    startCreditHoldSweeperWorker,
+    startCopsOnboardingEvaluatorWorker,
+    startRetentionSignalsSweepWorker,
+    startEnrichmentEvidenceRetentionWorker,
+    startEnrichmentProviderJobWorker,
+    startEnrichmentOpsWorker,
+    startCaptureAutoWorker,
+    startWorkbookRunWorker,
+    startWorkbookImportWorker,
+    startWorkbookExportWorker,
+    startLegacyConversionWorker,
+    startReportDeliverySweepWorker,
+    startIdentityMergeDiscoveryWorker,
+    startDexterEventWorker,
+    startCopsOutboxRelayWorker,
+    startSkoutEventRelayWorker,
+    startBounceAnomalySweepWorker,
+    startCrmOutboundWriteWorker,
+    startCrmSyncPollWorker,
+    startGtmLearningSweepWorker,
+  ];
+  const workerStops: Array<() => Promise<void>> = [];
+  if (role !== "api") {
+    for (const start of workerStarters) workerStops.push(await start(config));
+  }
+  const stopWorkers = async () => {
+    for (const stop of workerStops.reverse()) await stop();
+  };
+
+  if (role === "workers") {
+    await runWorkersOnly(config, stopWorkers);
+    return;
+  }
 
   const app = await buildApp(config);
 
@@ -157,52 +200,7 @@ async function main() {
   }
 
   const shutdown = async () => {
-    await stopGtmLearningSweepWorker();
-    await stopCrmOutboundWriteWorker();
-    await stopCrmSyncPollWorker();
-    await stopBounceAnomalySweepWorker();
-    await stopReportDeliverySweepWorker();
-    await stopWorkbookRunWorker();
-    await stopWorkbookImportWorker();
-    await stopWorkbookExportWorker();
-    await stopLegacyConversionWorker();
-    await stopIdentityMergeDiscoveryWorker();
-    await stopDexterEventWorker();
-    await stopCopsOutboxRelayWorker();
-    await stopSkoutEventRelayWorker();
-    await stopRetentionSignalsSweepWorker();
-    await stopEnrichmentEvidenceRetentionWorker();
-    await stopEnrichmentProviderJobWorker();
-    await stopEnrichmentOpsWorker();
-    await stopCaptureAutoWorker();
-    await stopRiskDecaySweepWorker();
-    await stopDealRiskSweepWorker();
-    await stopLearningProposalsWorker();
-    await stopCreditReconciliationWorker();
-    await stopPublicApiMaintenanceWorker();
-    await stopPublicApiKeyExpiryWorker();
-    await stopApiSpikeAlertWorker();
-    await stopPublicApiMetricsWorker();
-    await stopCreditHoldSweeperWorker();
-    await stopCopsOnboardingEvaluatorWorker();
-    await stopAlertDigestSweepWorker();
-    await stopSignalActivationSweepWorker();
-    await stopSignalAlertSweepWorker();
-    await stopReminderSweepWorker();
-    await stopSmartListRefreshSweepWorker();
-    await stopSmartListRefreshWorker();
-    await stopWebhookDeliveryWorker();
-    await stopWarmupRampWorker();
-    await stopBlacklistMonitorWorker();
-    await stopReplyTagWorker();
-    await stopImapPollWorker();
-    await stopSeqWorker();
-    await stopAutomationRunWorker();
-    await stopDexterOrchestratorWorker();
-    await stopWorkspaceRescoreWorker();
-    await stopListScoreWorker();
-    await stopPublicApiJobsWorker();
-    await stopCrmWorker();
+    await stopWorkers();
     await app.close();
   };
   process.on("SIGINT", () => void shutdown());

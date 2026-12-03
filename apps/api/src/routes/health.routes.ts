@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { formatJourneyMetricsPrometheus } from "../services/journey-metrics.js";
 import { enrichmentMetricsPrometheus } from "../services/enrichment/ops.service.js";
+import { aiMetricsPrometheus } from "../services/ai-metrics.service.js";
 
 /** §11.2 — published SLO targets (see docs/slo-targets.md). */
 const SLO_TARGETS = {
@@ -83,6 +84,8 @@ export async function healthRoutes(app: FastifyInstance) {
       formatJourneyMetricsPrometheus(),
       // ENR-06 — capture-run, job, provider-error and queue-lag gauges.
       await enrichmentMetricsPrometheus(app.db),
+      // Review §12.3 — event-spine lag, LLM errors/latency, approval wait.
+      await aiMetricsPrometheus(app.db),
       "",
     ].join("\n");
     return reply.type("text/plain; version=0.0.4").send(body);

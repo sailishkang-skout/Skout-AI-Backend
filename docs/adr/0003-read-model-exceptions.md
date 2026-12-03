@@ -285,3 +285,10 @@ internal CRM API once it offers a batch name lookup and the win/loss endpoint.
 | --- | --- | --- |
 | `apps/api/src/services/deal-risk.service.ts` | deals, activities, contacts, companies | read only: open deals, their latest activity, and the contacts and account behind them, for the daily deal-risk sweep |
 | `apps/api/src/services/deal-risk.integration.test.ts` | deals, contacts, companies, pipelines, pipeline_stages | test fixtures |
+
+## AI-native Phase F additions (2026-12-03)
+
+| File | Tables | Access |
+| --- | --- | --- |
+| `apps/api/src/services/ai-data-governance.service.ts` | contacts | read only: the CRM contacts and accounts linked to an erased person's prospect ids, so their AI records are erased in the same transaction |
+| `apps/api/src/services/ai-data-governance.integration.test.ts` | contacts, companies | test fixtures |

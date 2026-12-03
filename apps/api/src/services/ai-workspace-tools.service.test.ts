@@ -492,8 +492,32 @@ describe("createWorkspaceToolRunner — draft_content (SP-05)", () => {
       "ws-dc-2",
       expect.objectContaining({ prospectId: "p-1", subject: "Quick follow-up", body: "<p>Hi Ada</p>" })
     );
-    expect(parsed).toMatchObject({ success: true, draftId: "draft-1", status: "pending_review" });
+    expect(parsed).toMatchObject({ success: true, draftId: "draft-1", status: "pending_review", sent: false });
+    expect(parsed.message).toContain("waiting for review");
 
+    generateSpy.mockRestore();
+  });
+
+  it("sends a draft the workspace auto-approved and says so, instead of 'pending review' (F-22)", async () => {
+    const aiServiceModule = await import("./ai.service.js");
+    const generateSpy = vi.spyOn(aiServiceModule.aiService, "generateEmail").mockResolvedValue({ subject: "Hi", html: "<p>Hi</p>" });
+    const aiDraftModule = await import("./ai-draft.service.js");
+    const created = { id: "draft-2", subject: "Hi", status: "approved", enrollmentStepId: null };
+    vi.spyOn(aiDraftModule, "buildAiDraftService").mockReturnValue({ create: vi.fn().mockResolvedValue(created) } as unknown as ReturnType<
+      typeof aiDraftModule.buildAiDraftService
+    >);
+    const sendModule = await import("./ai-draft-send.service.js");
+    const sendSpy = vi
+      .spyOn(sendModule, "sendDraftIfApproved")
+      .mockResolvedValue({ draft: { ...created, status: "sent" } as never, send: { sent: true } as never });
+
+    const runner = createWorkspaceToolRunner({} as Db, CONFIG, "ws-dc-3", false, "skout", "u-1");
+    const parsed = await previewThenConfirm(runner, "draft_content", { prospectId: "p-1", prompt: "Say hi" });
+
+    expect(sendSpy).toHaveBeenCalledWith(expect.anything(), CONFIG, "ws-dc-3", created);
+    expect(parsed).toMatchObject({ success: true, draftId: "draft-2", status: "sent", sent: true });
+    expect(parsed.message).toContain("auto-approved");
+    sendSpy.mockRestore();
     generateSpy.mockRestore();
   });
 });

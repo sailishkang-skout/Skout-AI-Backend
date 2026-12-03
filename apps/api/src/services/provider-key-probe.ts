@@ -51,9 +51,9 @@ export async function probeProviderKey(provider: IntegrationProviderId, apiKey: 
     case "unipile":
       return ask(`${unipileDsn || DEFAULT_UNIPILE_DSN}/api/v1/accounts`, { headers: { "X-API-KEY": apiKey, accept: "application/json" }, signal });
     case "apollo":
-      // Apollo's v1 API takes the key in the JSON body, not a header.
-      return ask("https://api.apollo.io/v1/auth/health", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ api_key: apiKey }), signal }, (b) =>
-        b?.is_logged_in === false ? "invalid" : "valid"
+      // Apollo takes the key in a header only. It answers 200 to any key; `is_logged_in` says whether this one works.
+      return ask("https://api.apollo.io/api/v1/auth/health", { headers: { "x-api-key": apiKey, accept: "application/json" }, redirect: "error", signal }, (b) =>
+        b?.is_logged_in === true ? "valid" : b?.is_logged_in === false ? "invalid" : "unavailable"
       );
     // Their keys can't be tested (UNTESTABLE_DATA_PROVIDERS); callers don't ask.
     case "kaspr":
