@@ -13,7 +13,7 @@ import {
   type ApprovalRow,
 } from "../services/approval-requests.service.js";
 import { createWorkspaceToolRunner } from "../services/ai-workspace-tools.service.js";
-import { ACTIVATION_RULE_RUN_ACTION, approveHeldRuleRun, reverseRuleRun } from "../services/activation-rules.service.js";
+import { APPROVAL_EXECUTORS } from "../services/approval-executors.js";
 import { classifyAndRecord } from "../services/policy-gateway.service.js";
 
 const log = createLogger("approvals.routes");
@@ -139,8 +139,9 @@ export async function approvalRoutes(app: FastifyInstance) {
       return reply.send({ data: { status: "executed", result } });
     }
 
-    if (row.actionKey === ACTIVATION_RULE_RUN_ACTION) {
-      if (request.role !== "owner" && request.role !== "admin") {
+    const executor = APPROVAL_EXECUTORS[row.actionKey];
+    if (executor) {
+      if (executor.adminOnly && request.role !== "owner" && request.role !== "admin") {
         return reply.code(403).send(errorResponse("Requires role: owner or admin", 403));
       }
       const claimed = await claimApproval(db, { workspaceId: ws, approvalId: id, userId, reason });
@@ -156,11 +157,10 @@ export async function approvalRoutes(app: FastifyInstance) {
         await completeApproval(db, id, { status: "failed", result: { error: policy.deniedBy } });
         return reply.code(403).send(errorResponse(`Refused: ${policy.deniedBy}`, 403));
       }
-      const runId = String((row.payload as { runId?: unknown }).runId ?? "");
       try {
-        const out = await approveHeldRuleRun(db, app.config, ws, runId, userId);
-        await completeApproval(db, id, { status: out.status === "approved" ? "executed" : "failed", result: out });
-        return reply.send({ data: { status: out.status === "approved" ? "executed" : out.status } });
+        const out = await executor.execute({ db, config: app.config, workspaceId: ws, userId, approval: claimed.approval });
+        await completeApproval(db, id, { status: out.ok ? "executed" : "failed", result: out.result });
+        return reply.send({ data: { status: out.ok ? "executed" : "failed", result: out.result } });
       } catch (err) {
         await completeApproval(db, id, { status: "failed", result: { error: err instanceof Error ? err.message : String(err) } });
         throw err;
@@ -177,15 +177,12 @@ export async function approvalRoutes(app: FastifyInstance) {
     const { reason } = decideBody.parse(request.body ?? {});
     const [row] = await app.db.select().from(approvalRequests).where(scopedById(approvalRequests, request.workspaceId, id)).limit(1);
     if (!row) return reply.code(404).send(errorResponse("Approval not found", 404));
-    if (row.actionKey === ACTIVATION_RULE_RUN_ACTION && request.role !== "owner" && request.role !== "admin") {
+    if (APPROVAL_EXECUTORS[row.actionKey]?.adminOnly && request.role !== "owner" && request.role !== "admin") {
       return reply.code(403).send(errorResponse("Requires role: owner or admin", 403));
     }
     const out = await rejectApproval(app.db, { workspaceId: request.workspaceId, approvalId: id, userId: request.userId, reason });
     if (!out.ok) return reply.code(out.error === "not_found" ? 404 : 409).send(errorResponse(out.error, 409));
-    if (row.actionKey === ACTIVATION_RULE_RUN_ACTION) {
-      const runId = String((row.payload as { runId?: unknown }).runId ?? "");
-      await reverseRuleRun(app.db, app.config, request.workspaceId, runId).catch(() => undefined);
-    }
+    await APPROVAL_EXECUTORS[row.actionKey]?.onReject?.({ db: app.db, config: app.config, workspaceId: request.workspaceId, approval: row });
     return reply.send({ data: { status: "rejected" } });
   });
 }

@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { attentionFromMergeProposal } from "./attention-producers.service.js";
 import type { Db } from "@skout/db";
 import { schema, scopedTo, scopedById } from "@skout/db";
 import { MERGE_PROPOSAL_MIN_SCORE, scoreCandidateMatch, type MatchCandidate } from "@skout/shared";
@@ -36,6 +37,16 @@ export async function proposeMerge(db: Db, input: ProposeMergeInput) {
       signals,
     })
     .returning();
+  // Phase D / N5 — a probable duplicate waits in the attention queue for review (never auto-merged).
+  if (row) {
+    await attentionFromMergeProposal(db, {
+      workspaceId: input.workspaceId,
+      proposalId: row.id,
+      entityType: input.entityType,
+      leftEntityId: input.leftEntityId,
+      score,
+    }).catch(() => undefined);
+  }
   return row;
 }
 

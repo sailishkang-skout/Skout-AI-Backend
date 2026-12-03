@@ -268,3 +268,13 @@ exception comment block.
 
 Both are small, workspace-scoped reads. Each file carries the formal exception comment block; both should move to the
 internal CRM API once it offers a batch name lookup and the win/loss endpoint.
+
+## AI-native Phase D additions (2026-12-03)
+
+| File | Tables | Access |
+| --- | --- | --- |
+| `apps/api/src/services/conversation-pipeline.service.ts` | contacts, activities, tasks | read: the CRM contact linked to a replying prospect; insert: one `activities` email_reply timeline row per classified reply, and the follow-up `tasks` row for a meeting request (after the Policy Gateway or a person's approval) |
+| `apps/api/src/services/attention-producers.service.ts` | contacts | read only: the contact and owner linked to a prospect, to assign attention items |
+| `apps/api/src/services/context.service.ts` | companies, contacts, deals, activities, tasks, meetings | read only: one tenant-scoped context read for AI features (next-best-action, Copilot, account briefs) |
+| `apps/api/src/services/proactive.integration.test.ts` | contacts, activities, tasks | test fixtures |
+| `apps/api/src/routes/proactive.routes.integration.test.ts` | companies, contacts, tasks | test fixtures |

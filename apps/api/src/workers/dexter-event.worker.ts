@@ -3,6 +3,8 @@ import { captureException, createLogger } from "@skout/observability";
 import { parseCopsEvent, processCopsEventOnce, type CopsPhase1EventType, type SkoutEvent } from "@skout/shared";
 import { dispatchWebhookEvent, type WebhookEventType } from "../services/webhook.service.js";
 import { rescoreAfterEnrichment } from "../services/enrichment-rescore.service.js";
+import { handleReplyClassified } from "../services/conversation-pipeline.service.js";
+import { attentionFromSignal } from "../services/attention-producers.service.js";
 import { handleDexterEvent as handleOrchestratorEvent, TRIGGERABLE_EVENT_TYPES } from "./dexter-orchestrator.worker.js";
 import { createDb, schema, type Db } from "@skout/db";
 import { and, eq } from "drizzle-orm";
@@ -169,6 +171,25 @@ export const SKOUT_EVENT_CONSUMERS: SkoutEventConsumer[] = [
     run: async (event, db, config) => {
       if (!db || !config) return;
       await dispatchWebhookEvent(db, config, event.type as WebhookEventType, event.tenantId, event as unknown as Record<string, unknown>);
+    },
+  },
+  {
+    // Phase D / N1 — a classified reply is logged on the CRM timeline, raises attention, and a
+    // meeting request becomes a (governed) follow-up task.
+    name: "conversation-pipeline",
+    handles: (event) => event.type === "reply.classified",
+    run: async (event, db) => {
+      if (!db) return;
+      await handleReplyClassified(db, event);
+    },
+  },
+  {
+    // Phase D / N2-N3 — a new signal re-prioritises the attention queue.
+    name: "attention-signals",
+    handles: (event) => event.type === "signal.detected",
+    run: async (event, db) => {
+      if (!db) return;
+      await attentionFromSignal(db, event);
     },
   },
   {

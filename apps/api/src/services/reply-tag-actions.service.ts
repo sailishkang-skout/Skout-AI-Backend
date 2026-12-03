@@ -188,6 +188,7 @@ export async function applyReplyTagActions(
     type: "reply.classified",
     tenantId: workspaceId,
     aggregateId: threadId,
+    actor: { type: "ai", id: "reply-tagger" },
     data: {
       workspaceId,
       threadId,

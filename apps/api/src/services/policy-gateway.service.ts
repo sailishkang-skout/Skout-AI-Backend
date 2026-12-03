@@ -78,6 +78,8 @@ export const DEFAULT_ACTION_MODES: Record<string, AutomationMode> = {
   "enrichment.start_run": "ask",
   /** Automation approval node (COPS-10). Was missing, so it fell back to "ask" and an approved step paused again. */
   "workflow.step_approval": "approve",
+  /** Phase D / N1 — a meeting-request reply creates a follow-up task (Level 2: prepared for approval). */
+  "reply.create_task": "draft",
 };
 
 /**
