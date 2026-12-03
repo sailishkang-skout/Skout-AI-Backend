@@ -26,7 +26,7 @@ export type AttentionReason =
 export interface RaiseAttentionInput {
   workspaceId: string;
   assigneeUserId?: string | null;
-  entityType: "contact" | "deal" | "company" | "prospect";
+  entityType: "contact" | "deal" | "company" | "prospect" | "sequence";
   entityId: string;
   title: string;
   reasonCode: AttentionReason;

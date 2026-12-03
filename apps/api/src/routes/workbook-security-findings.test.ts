@@ -119,10 +119,9 @@ describe.skipIf(!hasDatabase)("Workbooks security review findings", () => {
     await db.delete(schema.workspaceMemberRoles).where(eq(schema.workspaceMemberRoles.userId, u.userId));
     invalidateWorkspaceAccess(u.workspaceId);
     const tools = createWorkspaceToolRunner(db, config, u.workspaceId, false, "skout", u.userId);
-    // R2: the run needs the person's confirmation; even then the assistant has only their permissions.
-    expect(JSON.parse(await tools.run("start_enrichment_run", { workbookId: f.id, listId: f.listId, mode: "sample" }))).toMatchObject({ requiresConfirmation: true });
-    const confirmed = await tools.confirmPreview(tools.getPendingToolPreview()!.previewId!);
-    expect(confirmed.ok && JSON.parse(confirmed.output)).toMatchObject({ error: "permission_denied" });
+    // The assistant has only the person's permissions: refused before any Confirm is offered.
+    expect(JSON.parse(await tools.run("start_enrichment_run", { workbookId: f.id, listId: f.listId, mode: "sample" }))).toMatchObject({ error: "permission_denied" });
+    expect(tools.getPendingToolPreview()).toBeNull();
     expect(await db.select().from(schema.enrichmentWorkbookRuns).where(eq(schema.enrichmentWorkbookRuns.workbookId, f.id))).toEqual([]);
   });
 

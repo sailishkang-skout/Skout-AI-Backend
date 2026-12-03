@@ -278,3 +278,10 @@ internal CRM API once it offers a batch name lookup and the win/loss endpoint.
 | `apps/api/src/services/context.service.ts` | companies, contacts, deals, activities, tasks, meetings | read only: one tenant-scoped context read for AI features (next-best-action, Copilot, account briefs) |
 | `apps/api/src/services/proactive.integration.test.ts` | contacts, activities, tasks | test fixtures |
 | `apps/api/src/routes/proactive.routes.integration.test.ts` | companies, contacts, tasks | test fixtures |
+
+## AI-native Phase E additions (2026-12-03)
+
+| File | Tables | Access |
+| --- | --- | --- |
+| `apps/api/src/services/deal-risk.service.ts` | deals, activities, contacts, companies | read only: open deals, their latest activity, and the contacts and account behind them, for the daily deal-risk sweep |
+| `apps/api/src/services/deal-risk.integration.test.ts` | deals, contacts, companies, pipelines, pipeline_stages | test fixtures |

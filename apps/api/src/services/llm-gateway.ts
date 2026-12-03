@@ -41,7 +41,9 @@ export type LlmPurpose =
   | "regional_intel"
   | "workbook_ai"
   | "automation_ai"
-  | "account_brief";
+  | "account_brief"
+  | "workflow_draft"
+  | "copilot_plan";
 
 export const DEFAULT_MODEL = "openai/gpt-4o-mini";
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";

@@ -18,6 +18,7 @@ import { cancelRun, createAutomationRun, decideApproval, getRun, listRuns, repla
 import { enqueueAutomationRunAdvance } from "../workers/automation-run.queue.js";
 import type { AutomationGraph } from "../services/automation-graph.js";
 import { validateAutomationGraph } from "../services/automation-graph-validate.js";
+import { draftWorkflowFromText, WorkflowDraftRefused } from "../services/workflow-draft.service.js";
 import { workspaceManageGate } from "./crm-admin-gate.js";
 import { resolveCorrelationId } from "@skout/shared";
 
@@ -67,6 +68,22 @@ export async function automationRoutes(app: FastifyInstance) {
     const svc = new AutomationService(db());
     const auto = await svc.createAutomation(request.workspaceId, { ...body, createdBy: request.userId });
     return reply.code(201).send({ data: auto });
+  });
+
+  /**
+   * Phase E / N7 — "describe it in words": an AI-drafted workflow saved as a draft version. Never
+   * published here; an admin reviews, fills in the open questions and publishes in the Studio.
+   */
+  app.post("/automations/draft-from-text", manage, async (request, reply) => {
+    if (!request.workspaceId) return reply.code(401).send(errorResponse("Unauthorized", 401));
+    const body = z.object({ text: z.string().trim().min(10).max(2000) }).parse(request.body ?? {});
+    try {
+      const result = await draftWorkflowFromText(db(), app.config, { workspaceId: request.workspaceId, userId: request.userId, text: body.text });
+      return reply.code(201).send({ data: result });
+    } catch (err) {
+      if (err instanceof WorkflowDraftRefused) return reply.code(422).send(errorResponse(err.message, 422, { issues: err.issues }));
+      throw err;
+    }
   });
 
   app.get("/automations", async (request, reply) => {
