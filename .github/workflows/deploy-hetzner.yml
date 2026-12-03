@@ -190,6 +190,10 @@ jobs:
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # The manager is small and can be slow to answer while busy: keep a quiet connection open instead of
+          # letting it drop, and try more than once to open one. Docker's ssh transport reads this file.
+          printf 'Host *\n  ServerAliveInterval 15\n  ServerAliveCountMax 12\n  ConnectionAttempts 3\n' > ~/.ssh/config
+          chmod 600 ~/.ssh/config
           echo "DOCKER_HOST=ssh://${SSH_USER}@${MANAGER_IP}" >> "$GITHUB_ENV"
 
       # --with-registry-auth forwards this login to the cluster, so it must outlive the job: GITHUB_TOKEN
@@ -205,7 +209,14 @@ jobs:
       # running service are kept (so rollback still works); only unused ones go.
       - name: Free disk on the cluster
         run: |
-          docker image prune -a -f
+          # A dropped connection here must not cost the whole deploy. If the first prune is still running on the
+          # node, the retry is refused until it has finished.
+          for attempt in 1 2 3 4; do
+            docker image prune -a -f && break
+            [ "$attempt" = 4 ] && exit 1
+            echo "image prune failed (attempt $attempt of 4); retrying in 60s"
+            sleep 60
+          done
           df -h /
 
       - name: Note time for point-in-time restore
@@ -217,6 +228,7 @@ jobs:
         run: bash deploy/hetzner/scripts/run-migrations.sh
 
       - name: Deploy stack
+        id: deploy
         env:
           IMAGE_TAG: ${{ steps.meta.outputs.tag }}
           ACME_EMAIL: ${{ vars.ACME_EMAIL }}
@@ -268,7 +280,9 @@ jobs:
         run: node deploy/hetzner/scripts/smoke.mjs "${{ vars.STAGING_URL }}"
 
       - name: Roll back on failure
-        if: failure()
+        # Only once the stack deploy has been attempted. Before that no service has changed, and rolling every
+        # service back would put each one a release behind.
+        if: failure() && steps.deploy.outcome != 'skipped'
         run: |
           for svc in $(docker service ls --format '{{.Name}}'); do
             docker service rollback "$svc" || true
