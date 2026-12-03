@@ -26,6 +26,7 @@ import { startSkoutEventRelayWorker } from "./workers/skout-event-relay.worker.j
 import { startRiskDecaySweepWorker } from "./workers/risk-decay-sweep.worker.js";
 import { startDealRiskSweepWorker } from "./workers/deal-risk-sweep.worker.js";
 import { startLearningProposalsWorker } from "./workers/learning-proposals.worker.js";
+import { startAiRetentionWorker } from "./workers/ai-retention.worker.js";
 import { startCreditReconciliationWorker } from "./workers/credit-reconciliation.worker.js";
 import { startPublicApiMaintenanceWorker } from "./workers/public-api-maintenance.worker.js";
 import { startPublicApiKeyExpiryWorker } from "./workers/public-api-key-expiry.worker.js";
@@ -120,6 +121,7 @@ async function main() {
     startRiskDecaySweepWorker,
     startDealRiskSweepWorker,
     startLearningProposalsWorker,
+    startAiRetentionWorker,
     startCreditReconciliationWorker,
     startPublicApiMaintenanceWorker,
     startPublicApiKeyExpiryWorker,
