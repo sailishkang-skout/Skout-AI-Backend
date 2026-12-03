@@ -582,15 +582,18 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
     .returning();
   if (!claimed) return { state: "stopped" };
 
+  let holdId: string | null = null;
   const heartbeat = setInterval(() => {
+    if (holdId) void holds?.extend?.(holdId).catch(() => {});
     void db
       .update(workbookRuns)
       .set({ leaseExpiresAt: new Date(Date.now() + LEASE_MS), updatedAt: new Date() })
       .where(and(eq(workbookRuns.id, runId), eq(workbookRuns.leaseOwner, owner)))
       .catch(() => {});
   }, HEARTBEAT_MS);
-  let holdId: string | null = null;
   try {
+    // A worker that died mid-block leaves its hold behind. The run is this worker's now, so those credits are free.
+    for (const left of (await holds?.releaseEarlier?.(runId, claimed.chunk)) ?? []) log.warn("released a hold an earlier worker of this run left open", { runId, holdId: left.holdId, released: left.released });
     const settings = claimed.settings as unknown as RunSettings | null;
     const kind = kindOf(settings);
     const needed = kind === "action" ? ACTION_PERMISSIONS[settings!.operation as ActionOperation] : undefined;

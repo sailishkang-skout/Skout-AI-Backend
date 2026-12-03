@@ -18,6 +18,10 @@ import { loadEnv, type Env } from "../config/env.js";
 import { buildApp } from "../app.js";
 import { createMemoryRateLimiter } from "../lib/public-rate-limit.js";
 import { createStubWorkbookCreditHolds, workbookCreditHolds, type WorkbookCreditHolds } from "../services/workbook-credit-holds.js";
+import { createSharedWorkbookCreditHolds } from "../services/workbook-shared-holds.js";
+
+/** Set by workbook-v2-runs.engine.shared.test.ts: every scenario here, against the holds in the shared table (WB2-030). */
+const SHARED = process.env.WORKBOOK_TEST_HOLDS === "shared";
 import { setWorkbookCreditLimit } from "../services/workbook-credit-limits.service.js";
 import { createProviderThrottle } from "../services/workbook-provider-throttle.js";
 import { processRunChunk, startRun, type ChunkOutcome, type EngineDeps } from "../services/workbook-run-engine.js";
@@ -72,7 +76,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
   const handWritten = new Set<string>();
 
   beforeAll(async () => {
-    config = { ...base, ...RUN_TEST_PROVIDERS, CLERK_SECRET_KEY: undefined, LOG_LEVEL: "fatal", OPENSEARCH_URL: undefined, EARLY_ACCESS_GATE_ENABLED: "true", RATE_LIMIT_MAX: 100_000 } as unknown as Env;
+    config = { ...base, ...RUN_TEST_PROVIDERS, CLERK_SECRET_KEY: undefined, LOG_LEVEL: "fatal", OPENSEARCH_URL: undefined, EARLY_ACCESS_GATE_ENABLED: "true", RATE_LIMIT_MAX: 100_000, ...(SHARED ? { WORKBOOK_CREDIT_HOLDS: "shared" } : {}) } as unknown as Env;
     useWorkbookV2RunQueue(queue);
     app = await buildApp(config);
   });
@@ -158,7 +162,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
     return { runId: res.json().data.id as string, preview: seen };
   };
   const newHolds = () => {
-    const holds = createStubWorkbookCreditHolds(db, { nodeEnv: "test" });
+    const holds = SHARED ? createSharedWorkbookCreditHolds(db) : createStubWorkbookCreditHolds(db, { nodeEnv: "test" });
     holdSystems.push(holds);
     return holds;
   };
@@ -1561,7 +1565,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
 
   describe("reconciliation of everything above", () => {
     it("finds nothing wrong with any run the engine worked, and charges nothing", async () => {
-      const held: OpenWorkbookHold[] = holdSystems.flatMap((h) => h.openHolds?.() ?? []);
+      // Each shared system lists every shared hold, so a hold is taken once.
+      const listed = (await Promise.all(holdSystems.map(async (h) => (await h.openHolds?.()) ?? []))).flat();
+      const held: OpenWorkbookHold[] = [...new Map(listed.map((h) => [h.holdId, h])).values()];
       const ledgerSize = async () => Number((await sql`select count(*)::int as n, coalesce(sum(amount), 0)::int as total from credit_transactions where workspace_id in ${sql(workspacesMade)}`).map((r) => `${r.n}${String(r.total).padStart(12, "0")}`)[0]);
       const before = await ledgerSize();
       const found: WorkbookFinding[] = [];

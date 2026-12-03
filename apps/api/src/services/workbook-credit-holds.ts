@@ -5,17 +5,17 @@ import type { ColumnResult } from "@skout/pal";
 import { activeHoldTotal } from "./api-credits.service.js";
 import { assertSubscriptionAllowsUse } from "./cops-subscription-access.js";
 import { chargeWorkbookCell, findCellCharge, type CellCharge } from "./workbook-billing.service.js";
+import { createSharedWorkbookCreditHolds } from "./workbook-shared-holds.js";
 import { assertWithinWorkbookLimits } from "./workbook-credit-limits.service.js";
 import { WorkbookV2Error } from "./workbook-v2.service.js";
 
 /**
- * Reserving credits for a run (WB2-030; Workbooks PRD RUN-7): what the run engine needs from the shared credit
- * reservation system, and a stand-in for it.
+ * Reserving credits for a run (WB2-030; Workbooks PRD RUN-7): what the run engine needs from a credit reservation
+ * system, and which one it gets.
  *
- * **The shared system (SahilPreet's `api-credits.service.ts`, PAPI-031 and PAPI-032) cannot serve this yet**: a hold
- * needs a public API key, is settled by its first commit, writes `api.<operation>` and expires on a fixed time. See
- * `docs/api/workbooks-v2-billing.md`. Replace the stand-in once it offers this interface; do not build a second
- * reservation system out of it.
+ * Two answer it. `workbook-shared-holds.ts` keeps holds in the shared reservation table beside the public API's; it is
+ * used only where `WORKBOOK_CREDIT_HOLDS=shared`, which waits for the billing owner's approval. Without that setting,
+ * non-production environments use the in-memory stand-in below, and production has none, so runs cannot start there.
  */
 export interface WorkbookCreditHolds {
   /**
@@ -33,9 +33,26 @@ export interface WorkbookCreditHolds {
   release(holdId: string): Promise<{ released: number }>;
   /** Releases holds past their expiry, except those of runs still in progress. */
   releaseExpired(): Promise<Array<{ holdId: string; runId: string; released: number }>>;
+  /** Keeps a hold alive while its block of rows is still being worked, whether or not anything is found. */
+  extend?(holdId: string): Promise<void>;
+  /**
+   * Releases what earlier blocks of a run still hold. For the worker that has just taken the run's lease: whoever took
+   * those blocks has died or lost the run, and can deliver nothing more. Only needed where holds outlive the process.
+   */
+  releaseEarlier?(runId: string, chunk: number): Promise<Array<{ holdId: string; released: number }>>;
   /** Holds not yet settled, for the nightly reconciliation (WB2-111). A system that can't list them leaves this out. */
-  openHolds?(): Array<{ holdId: string; workspaceId: string; runId: string; remaining: number }>;
+  openHolds?(): OpenHold[] | Promise<OpenHold[]>;
 }
+
+export interface OpenHold {
+  holdId: string;
+  workspaceId: string;
+  runId: string;
+  remaining: number;
+}
+
+/** The stand-in lists its holds at once. */
+export type StubWorkbookCreditHolds = Omit<WorkbookCreditHolds, "openHolds"> & { openHolds(): OpenHold[] };
 
 export interface ReserveInput {
   workspaceId: string;
@@ -77,7 +94,7 @@ interface Held extends WorkbookHold {
  * do not see them, and so it refuses to run in production. Charges are real ledger entries, and monthly limits are
  * enforced on them in the database.
  */
-export function createStubWorkbookCreditHolds(db: Db, options: { nodeEnv: string; now?: () => Date }): WorkbookCreditHolds {
+export function createStubWorkbookCreditHolds(db: Db, options: { nodeEnv: string; now?: () => Date }): StubWorkbookCreditHolds {
   if (options.nodeEnv === "production") {
     throw new Error("The workbook credit holds stub must not run in production: the shared reservation system has to support workbooks first (WB2-030).");
   }
@@ -101,7 +118,7 @@ export function createStubWorkbookCreditHolds(db: Db, options: { nodeEnv: string
     return hold;
   };
 
-  const stub: WorkbookCreditHolds = {
+  const stub: StubWorkbookCreditHolds = {
     openHolds() {
       return [...holds.values()].filter((h) => !h.settled).map((h) => ({ holdId: h.holdId, workspaceId: h.workspaceId, runId: h.runId, remaining: h.remaining }));
     },
@@ -193,20 +210,25 @@ const shared = new WeakMap<Db, WorkbookCreditHolds>();
 /** The stand-ins `workbookCreditHolds` has made in this process. */
 const inUse = new Set<WorkbookCreditHolds>();
 
+/** What `WORKBOOK_CREDIT_HOLDS` may say. */
+export type HoldsSetting = "shared" | undefined;
+
 /**
- * The open holds this process knows of, or null where there is nothing that could list them: in production, until the
- * shared system supports workbooks. The stand-in's holds exist only in the process that made them.
+ * The open holds, or null where nothing could list them. Shared holds are read from the database, whichever process
+ * made them; the stand-in's exist only in the process that made them.
  */
-export function openWorkbookHolds(nodeEnv: string) {
+export async function openWorkbookHolds(db: Db, nodeEnv: string, setting?: HoldsSetting): Promise<OpenHold[] | null> {
+  if (setting === "shared") return createSharedWorkbookCreditHolds(db).openHolds!();
   if (nodeEnv === "production") return null;
-  return [...inUse].flatMap((holds) => holds.openHolds?.() ?? []);
+  return (await Promise.all([...inUse].map(async (holds) => (await holds.openHolds?.()) ?? []))).flat();
 }
 
 /**
- * The reservations runs use, or null where there are none yet: in production, until the shared reservation system
- * supports workbooks (see above). Runs can't start there.
+ * The reservations runs use, or null where there are none: in production unless the shared holds are switched on. Runs
+ * can't start there.
  */
-export function workbookCreditHolds(db: Db, nodeEnv: string): WorkbookCreditHolds | null {
+export function workbookCreditHolds(db: Db, nodeEnv: string, setting?: HoldsSetting): WorkbookCreditHolds | null {
+  if (setting === "shared") return createSharedWorkbookCreditHolds(db);
   if (nodeEnv === "production") return null;
   let holds = shared.get(db);
   if (!holds) {

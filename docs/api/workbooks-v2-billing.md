@@ -1,10 +1,27 @@
 # Workbooks V2: credits, prices and the column waterfall
 
-WB2-030 to WB2-033 and WB2-040. [Runs](workbooks-v2-runs.md) use all of it, but **do not start in production** while the reservation system below is a stand-in.
+WB2-030 to WB2-033 and WB2-040. [Runs](workbooks-v2-runs.md) use all of it, but **do not start in production** unless shared holds (below) are switched on, which needs the billing owner's approval.
+
+## Shared holds: built, switched off, not approved
+
+`apps/api/src/services/workbook-shared-holds.ts` keeps workbook holds in the shared `credit_holds` table. **It is used only where `WORKBOOK_CREDIT_HOLDS=shared` is set. No deploy configuration sets it.** Without it nothing changes: the stand-in outside production, and no enrichment runs in production.
+
+| Point | How it works |
+|---|---|
+| Storage (migration 0213) | `credit_holds` gains `source` (`api`, `workbook`), `run_id`, `chunk`, `user_id`, `charged`; `api_key_id` may be empty, and a check still requires it for `api` holds |
+| Wallet | Every spender counts what is held as `amount - charged`, so a workbook's reservation cannot be spent by the public API or anything else |
+| One hold per block of rows | Request id `workbook:<run>:chunk:<n>`; asking again returns the same hold |
+| Charging | Each found value in the transaction that stores it; the same cell is never charged twice; never more than the block reserved |
+| Lifetime | 15 minutes, extended by the working worker's heartbeat and by each charge. The sweeper releases expired holds only where no worker holds the run |
+| A worker that dies | The next worker of the run frees what earlier blocks still hold. If the run is cancelled and no worker returns, the hold lasts until it expires |
+| Public API | Its commit, release, sweeper, caps and reconciliation leave workbook holds alone |
+| Reconciliation | Open holds are read from the table by any process. New findings: `hold_charge_mismatch`, `duplicate_hold`, `hold_expired` |
+
+Before switching it on: the owner reviews the changes to `api-credits.service.ts`, `api-limits.service.ts` and `packages/db/src/credit-ledger.ts`; migration 0213 is applied; **every API and worker instance runs this code** (older code counts a workbook hold's whole amount and its sweeper releases workbook holds); then verify on a non-production environment. Switching it off again leaves no stuck credits: the sweeper releases whatever is left once it expires.
 
 ## Review of the shared billing interfaces (WB2-030)
 
-Reviewed on `develop` on 2026-11-30: `apps/api/src/services/api-credits.service.ts` (PAPI-031, PAPI-032), `api-pricing.service.ts` (PAPI-030), `api-limits.service.ts`, `packages/db/src/credit-ledger.ts` and the `credit_holds` table.
+The state before shared holds were built. Reviewed on `develop` on 2026-11-30: `apps/api/src/services/api-credits.service.ts` (PAPI-031, PAPI-032), `api-pricing.service.ts` (PAPI-030), `api-limits.service.ts`, `packages/db/src/credit-ledger.ts` and the `credit_holds` table.
 
 ### Reservation system: does not yet cover workbooks
 
@@ -27,7 +44,7 @@ It had no workbook-only operations and no own-key price. Both are added (below).
 
 `apps/api/src/services/workbook-credit-holds.ts` defines `WorkbookCreditHolds`: `reserve`, `commit` (once per found cell), `release`, `releaseExpired`. The run engine builds against it.
 
-`createStubWorkbookCreditHolds` stands in. **It refuses to run in production.** Its holds are in memory: lost on restart, and invisible to other processes and to the public API's balance check. Its charges are real ledger entries, and monthly limits are enforced on them in the database. Replace it, rather than extend it, once the shared system supports the table above.
+Without `WORKBOOK_CREDIT_HOLDS=shared`, `createStubWorkbookCreditHolds` stands in. **It refuses to run in production.** Its holds are in memory: lost on restart, and invisible to other processes and to the public API's balance check. Its charges are real ledger entries, and monthly limits are enforced on them in the database. Remove it once shared holds are approved and in use.
 
 ### Sign-off
 
@@ -35,7 +52,7 @@ It had no workbook-only operations and no own-key price. Both are added (below).
 |---|---|---|
 | Reservation system (`WorkbookCreditHolds`) | Sahil Sawal | **Pending** |
 | Price config (`ApiPricingService`) | Sahil Sawal | **Pending** |
-| Changes to the shared reservation system | SahilPreet | **Not started** |
+| Changes to the shared reservation system (shared holds, migration 0213) | SahilPreet | **Pending**: proposed in a pull request |
 
 ## Prices (WB2-031)
 

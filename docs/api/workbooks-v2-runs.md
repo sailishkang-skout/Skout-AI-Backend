@@ -2,7 +2,7 @@
 
 WB2-046, WB2-047, WB2-048, WB2-050 to WB2-056. This page describes enrichment runs and what every run shares; formulas are never run.
 
-> **Enrichment runs do not start in production** (AI and action runs do: see [`workbooks-v2-columns-run.md`](workbooks-v2-columns-run.md)). Credits are reserved through `WorkbookCreditHolds`, whose only implementation is a stand-in that refuses to run in production (see [`workbooks-v2-billing.md`](workbooks-v2-billing.md)). Until the shared reservation system supports workbooks, starting or resuming an enrichment run answers `503 RUNS_UNAVAILABLE` there. Previews work everywhere.
+> **Enrichment runs do not start in production** (AI and action runs do: see [`workbooks-v2-columns-run.md`](workbooks-v2-columns-run.md)). Credits are reserved through `WorkbookCreditHolds`. By default that is a stand-in that refuses to run in production; holds in the shared reservation table exist but are switched off until the billing owner approves them (see [`workbooks-v2-billing.md`](workbooks-v2-billing.md)). Until then, starting or resuming an enrichment run answers `503 RUNS_UNAVAILABLE` there. Previews work everywhere.
 
 ## Routes
 

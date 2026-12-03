@@ -23,8 +23,13 @@ const CRON = "15 3 * * *";
 const LOGGED = 100;
 
 export async function runCreditReconciliation(db: Db, triggeredBy = "schedule", config?: Env) {
-  // The only holds that can be listed today are the stand-in's, and the record says so.
-  const report = await reconcileCreditLedger(db, { record: true, triggeredBy, openWorkbookHolds: config ? openWorkbookHolds(config.NODE_ENV) : null, workbookHoldsFromStandIn: true });
+  // Shared holds are really checked. The stand-in's are listed too, but the record says they were only the stand-in's.
+  const report = await reconcileCreditLedger(db, {
+    record: true,
+    triggeredBy,
+    openWorkbookHolds: config ? await openWorkbookHolds(db, config.NODE_ENV, config.WORKBOOK_CREDIT_HOLDS) : null,
+    workbookHoldsFromStandIn: config?.WORKBOOK_CREDIT_HOLDS !== "shared",
+  });
   for (const m of report.mismatches) {
     log.error("credit ledger mismatch", undefined, alertFields("reconciliation_mismatch", { ...m, runId: report.runId }));
   }

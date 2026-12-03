@@ -69,6 +69,8 @@ Points found under B4, for the product owner:
 
 How a run is billed: the preview's maximum is the sum of each row's ceiling; each block of rows reserves its share; each found value is charged once, keyed by run, row and column, in the transaction that stores it; the rest of the reservation is released. There are no refunds: misses, errors, skips and reuse are never charged, and corrections are compensating ledger entries.
 
+**Added after these measurements:** shared holds are now implemented behind `WORKBOOK_CREDIT_HOLDS=shared`, off everywhere and awaiting the billing owner's review (`docs/api/workbooks-v2-billing-holds-request.md`). The engine scenarios and new tests pass on them locally. Nothing in this report was measured with them, and B3, B5 and B8 stay unmet.
+
 ### Live experiment: real ledger, **stand-in reservations**
 
 | Case | Result |

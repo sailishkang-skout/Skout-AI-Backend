@@ -34,6 +34,9 @@ Corrections follow the shared ledger convention: a new entry with `compensates_i
 | `action_mismatch` | Labelled with another operation |
 | `hold_open_after_run` | Hold open for a run no longer working |
 | `stalled_run` | Running, untouched for an hour, no worker |
+| `hold_charge_mismatch` | A run's stored holds disagree with the ledger on what was charged, or (with shared holds on) a newer run was charged with no hold |
+| `duplicate_hold` | Two unsettled holds for one block of a run |
+| `hold_expired` | A stored hold still unsettled an hour after expiring |
 
 ## Test evidence
 
@@ -86,6 +89,10 @@ After all 75 engine scenarios (found, misses, errors, timeouts, skips, suppressi
 | 2, after one planted duplicate was compensated | 111.4 s | 73 MB | 81 | 4 | 0 | 81 | 4 | no |
 
   Planted: 25 charges for rows that found nothing, 15 cells charged twice. Found: 25 unbillable charges; 15 each of duplicate charge, row mismatch, run total and over-maximum. Raw figures: `data/wb2-111-closure-reconciliation-1m.json`. Holds: `not_available` (this run was not connected to any hold system).
+
+## Shared holds (3 December 2026, switched off)
+
+With `WORKBOOK_CREDIT_HOLDS=shared` the job reads holds from `credit_holds`, records `holds: checked`, and makes the three `hold_` and `duplicate_hold` checks above. It is built and tested locally, and **not approved or switched on anywhere** (see `docs/api/workbooks-v2-billing.md`). So the limits below still describe every real environment.
 
 ## Limits
 

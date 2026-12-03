@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { Db } from "./client.js";
+import { STALE_HOLD_GRACE_MS } from "./credit-ledger.js";
 
 /**
  * WB2-111: Workbooks V2 charges checked against the runs they were for (Workbooks PRD BILL-1 to BILL-4, §10). Part of
@@ -7,8 +8,8 @@ import type { Db } from "./client.js";
  * or edited. A difference is a finding for a person to correct with a compensating entry, as for every other mismatch.
  *
  * Sources compared: the ledger (entries referencing `workbook:<id>:run:<id>:row:<id>:column:<id>`, and entries that
- * compensate them), `workbook_runs`, `workbook_run_rows`, `workbook_cells`, and any open holds the reservation system
- * can list.
+ * compensate them), `workbook_runs`, `workbook_run_rows`, `workbook_cells`, workbook holds stored in `credit_holds`, and
+ * any open holds the reservation system can list.
  */
 export const WORKBOOK_PROBLEMS = {
   malformed_reference: "A workbook charge whose reference doesn't name a workbook, run, row and column",
@@ -25,6 +26,9 @@ export const WORKBOOK_PROBLEMS = {
   action_mismatch: "A charge labelled with another operation",
   hold_open_after_run: "A hold still open for a run that is not working",
   stalled_run: "A run marked running that nothing has worked on",
+  hold_charge_mismatch: "What a run's stored holds say was charged differs from the ledger, or a charge was made with no hold",
+  duplicate_hold: "Two unsettled holds for the same block of a run",
+  hold_expired: "A stored hold long past its expiry that nothing released",
 } as const;
 export type WorkbookProblem = keyof typeof WORKBOOK_PROBLEMS;
 
@@ -288,6 +292,8 @@ async function compare(db: Db, opts: ReconcileOptions): Promise<WorkbookReconcil
     if (!working) add("hold_open_after_run", { workspace_id: hold.workspaceId, workbook_id: run?.workbook_id, run_id: hold.runId, column_id: run?.column_id, hold_id: hold.holdId, expected: 0, actual: hold.remaining });
   }
 
+  await compareStoredHolds(q, add, { workspaceId: opts.workspaceId, now, shared: holds !== null && !opts.holdsFromStandIn });
+
   const [totals] = await q(sql`${charges}
     select coalesce(sum(entries), 0)::int as charges, coalesce(sum(gross), 0)::int as charged, coalesce(sum(gross - net), 0)::int as corrected from cells`);
   const [runs] = await q(sql`select count(*)::int as n from workbook_runs r join workbooks b on b.id = r.workbook_id where true ${ws("b.workspace_id")}`);
@@ -303,6 +309,50 @@ async function compare(db: Db, opts: ReconcileOptions): Promise<WorkbookReconcil
       chargesForDeletedColumns,
     },
   };
+}
+
+/**
+ * Workbook holds stored in `credit_holds` (WB2-030), against the ledger. A hold's `charged` total and its ledger entries
+ * are written in one transaction, so on the one snapshot these run on they agree unless something is wrong. Where there
+ * are no stored holds there is nothing to compare.
+ */
+async function compareStoredHolds(
+  q: (query: ReturnType<typeof sql>) => Promise<Row[]>,
+  add: (problem: WorkbookProblem, r: Row, more?: Partial<WorkbookFinding>) => void,
+  opts: { workspaceId?: string; now: Date; shared: boolean }
+) {
+  const ws = (column: string) => (opts.workspaceId ? sql`and ${sql.raw(column)} = ${opts.workspaceId}::uuid` : sql``);
+  const stored = sql`with stored as (
+      select h.workspace_id, h.run_id, sum(h.charged)::int as charged from credit_holds h where h.source = 'workbook' ${ws("h.workspace_id")} group by 1, 2
+    ), ledger as (
+      select workspace_id, run_id, sum(gross)::int as gross, sum(net)::int as net from wb_recon_cell group by 1, 2
+    )`;
+  for (const r of await q(sql`${stored}
+    select s.workspace_id, r.workbook_id, s.run_id, r.column_id, s.charged as expected, coalesce(l.gross, 0) as actual, coalesce(l.net, 0) = s.charged as corrected
+    from stored s left join ledger l on l.workspace_id = s.workspace_id and l.run_id = s.run_id left join workbook_runs r on r.id = s.run_id
+    where s.charged <> coalesce(l.gross, 0)`)) add("hold_charge_mismatch", r);
+  // A charged run with no hold at all. Only where runs use stored holds, and only for runs newer than the workspace's
+  // first one: charges from before shared holds were switched on never had any.
+  if (opts.shared) {
+    for (const r of await q(sql`${stored}
+      select l.workspace_id, r.workbook_id, l.run_id, r.column_id, 0 as expected, l.gross as actual, l.net = 0 as corrected
+      from ledger l join workbook_runs r on r.id = l.run_id
+      where not exists (select 1 from stored s where s.workspace_id = l.workspace_id and s.run_id = l.run_id)
+        and r.created_at >= (select min(h.created_at) from credit_holds h where h.source = 'workbook' and h.workspace_id = l.workspace_id)`)) add("hold_charge_mismatch", r);
+  }
+
+  for (const r of await q(sql`
+    select h.workspace_id, r.workbook_id, h.run_id, r.column_id, min(h.id::text) as hold_id, 1 as expected, count(*)::int as actual
+    from credit_holds h left join workbook_runs r on r.id = h.run_id
+    where h.source = 'workbook' and h.status = 'held' ${ws("h.workspace_id")}
+    group by h.workspace_id, r.workbook_id, h.run_id, r.column_id, h.chunk having count(*) > 1`)) add("duplicate_hold", r);
+
+  // The same grace as the public API's holds: this long past expiry, the sweeper is not doing its work.
+  const staleBefore = new Date(opts.now.getTime() - STALE_HOLD_GRACE_MS).toISOString();
+  for (const r of await q(sql`
+    select h.workspace_id, r.workbook_id, h.run_id, r.column_id, h.id as hold_id, 0 as expected, h.amount - h.charged as actual
+    from credit_holds h left join workbook_runs r on r.id = h.run_id
+    where h.source = 'workbook' and h.status = 'held' and h.expires_at < ${staleBefore}::timestamptz ${ws("h.workspace_id")}`)) add("hold_expired", r);
 }
 
 /** What names one finding from one day to the next. */

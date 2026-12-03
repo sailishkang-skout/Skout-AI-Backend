@@ -1,8 +1,27 @@
 # Request to the shared billing team: credit holds for Workbooks V2
 
-Written for: the owners of the shared reservation system (SahilPreet; interface review by Sahil Sawal). **Not yet sent or agreed.**
+Written for: the owners of the shared reservation system (SahilPreet; interface review by Sahil Sawal). **Not yet agreed.** A proposed implementation now exists for review, switched off: see below.
+
+## Proposed implementation (3 December 2026)
+
+Everything in the table below is implemented behind `WORKBOOK_CREDIT_HOLDS=shared`, which nothing sets. How it works: [`workbooks-v2-billing.md`](workbooks-v2-billing.md#shared-holds-built-switched-off-not-approved).
+
+| Question below | Proposed answer, for the owner to accept or change |
+|---|---|
+| 1. Extend `credit_holds`, or a separate table? | Extended: one table keeps one wallet total |
+| 2. Heartbeat, or sweeper skipping runs? | Both: the heartbeat extends the hold, and the sweeper also skips a run whose worker lease is live |
+| 3. Who delivers the reconciliation checks? | Delivered with it |
+
+| Acceptance below | Evidence | Limit |
+|---|---|---|
+| Engine scenarios pass against the real system, including a killed worker, retries and duplicate delivery | All of `workbook-v2-runs.engine.test.ts` also runs on shared holds (`workbook-v2-runs.engine.shared.test.ts`), the killed worker process included | Tests on a local Postgres, stand-in providers |
+| Holds visible from another process and after a restart | A separate instance reads and settles a hold; the killed worker's hold is read and released by the test's process | No deployed environment, no two API servers |
+| Planted open, expired, released, duplicated, missing and stalled holds are reported; reconciliation changes nothing | `workbook-shared-holds.db.test.ts` (open, expired, duplicated, wrong or missing charge, charge with no hold), `workbook-reconciliation.test.ts` (stalled runs) | A hold wrongly marked released shows only through its charged total |
+
+Found while building it: with stored holds, a worker killed mid-run left its block's hold open after the run finished, until it expired. The stand-in hid this because its holds died with the process. The next worker now releases it.
 
 ## Why it blocks release
+Until the proposal is approved and switched on:
 - Workbooks V2 runs cannot start in production: the only reservation system for them is an in-memory stand-in that refuses to run there.
 - Nightly reconciliation cannot check holds (PRD §10: "nightly reconciliation covers workbook holds"), so the beta gate "clean for 7 consecutive days" cannot start counting.
 
