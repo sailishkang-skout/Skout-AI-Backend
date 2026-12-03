@@ -399,6 +399,9 @@ export async function controlRun(db: Db, deps: { queue: RunQueue; holds: Workboo
       .where(eq(workbookRuns.id, runId));
     await recordRunFinished(tx, actor.workspaceId, runId, { status: "cancelled" });
   });
+  // Credits of a run that can deliver nothing more with them are free at once, also when its worker has died: a
+  // cancelled run always; a paused one unless a worker still holds it and may charge the row it is finishing.
+  if (action !== "resume" && deps.holds) await releaseRunHolds(db, deps.holds, runId, action);
   // A cancelled run is over: a worker tells the person who started it (WB2-056). The sweeper does if this fails.
   // Not waited for: cancelling must not hang on a queue that is down.
   if (action === "cancel") void deps.queue.enqueue({ runId, workspaceId: actor.workspaceId }).catch(() => {});
@@ -407,6 +410,19 @@ export async function controlRun(db: Db, deps: { queue: RunQueue; holds: Workboo
     for (const delay of [undefined, RESUME_RETRY_MS]) await deps.queue.enqueue({ runId, workspaceId: actor.workspaceId }, delay).catch(() => {});
   }
   return getRun(db, actor.workspaceId, workbookId, runId);
+}
+
+async function releaseRunHolds(db: Db, holds: WorkbookCreditHolds, runId: string, action: "pause" | "cancel") {
+  if (action === "pause") {
+    const [run] = await db.select({ until: workbookRuns.leaseExpiresAt }).from(workbookRuns).where(eq(workbookRuns.id, runId));
+    if (run?.until && run.until > new Date()) return;
+  }
+  try {
+    for (const left of await holds.releaseRun(runId)) log.info("released a stopped run's hold", { runId, holdId: left.holdId, released: left.released, action });
+  } catch (error) {
+    // The sweeper releases it when it expires; the run is stopped either way.
+    log.warn("could not release a stopped run's hold", { runId, error: error instanceof Error ? error.message : "unknown" });
+  }
 }
 
 /** Gives back the AI allowance counted for rows that will never get their answer. */
@@ -584,7 +600,7 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
 
   let holdId: string | null = null;
   const heartbeat = setInterval(() => {
-    if (holdId) void holds?.extend?.(holdId).catch(() => {});
+    if (holdId) void holds?.extend(holdId).catch(() => {});
     void db
       .update(workbookRuns)
       .set({ leaseExpiresAt: new Date(Date.now() + LEASE_MS), updatedAt: new Date() })
@@ -593,7 +609,7 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
   }, HEARTBEAT_MS);
   try {
     // A worker that died mid-block leaves its hold behind. The run is this worker's now, so those credits are free.
-    for (const left of (await holds?.releaseEarlier?.(runId, claimed.chunk)) ?? []) log.warn("released a hold an earlier worker of this run left open", { runId, holdId: left.holdId, released: left.released });
+    for (const left of (await holds?.releaseEarlier(runId, claimed.chunk)) ?? []) log.warn("released a hold an earlier worker of this run left open", { runId, holdId: left.holdId, released: left.released });
     const settings = claimed.settings as unknown as RunSettings | null;
     const kind = kindOf(settings);
     const needed = kind === "action" ? ACTION_PERMISSIONS[settings!.operation as ActionOperation] : undefined;
@@ -625,6 +641,8 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
       try {
         holdId = (await holds!.reserve({ workspaceId, runId, chunk: claimed.chunk, amount: Math.max(0, amount) })).holdId;
       } catch (error) {
+        // Cancelled or paused between taking the lease and reserving: there is nothing to do and nothing is held.
+        if (error instanceof WorkbookV2Error && error.code === "RUN_NOT_ACTIVE") return { state: "stopped" };
         const reason = pausing(error);
         if (!reason) throw error;
         await pauseRun(db, runId, owner, reason);

@@ -45,7 +45,7 @@ maybe("shared workbook credit holds (Postgres)", () => {
     const [book] = await db.insert(workbooks).values({ workspaceId, name: "Leads", createdBy: owner }).returning();
     const [column] = await db.insert(workbookColumns).values({ workbookId: book!.id, name: "Phone", type: "enrichment", operation: "find_phone", position: 0 }).returning();
     const rows = (await db.insert(workbookRows).values(Array.from({ length: 5 }, (_, i) => ({ workbookId: book!.id, position: i }))).returning()).map((r) => r.id);
-    const run = async () => (await db.insert(workbookRuns).values({ workbookId: book!.id, columnId: column!.id, scope: "all", status, startedBy: owner }).returning())[0]!.id;
+    const run = async (max = 1_000) => (await db.insert(workbookRuns).values({ workbookId: book!.id, columnId: column!.id, scope: "all", status, maxCredits: max, startedBy: owner }).returning())[0]!.id;
     return { workspaceId, rows, runId: await run(), run };
   }
   const found = { operation: "find_phone" as const, status: "found" as const, credits: 10 };
@@ -110,7 +110,7 @@ maybe("shared workbook credit holds (Postgres)", () => {
     await db.update(workbookRuns).set({ leaseExpiresAt: new Date(now.getTime() + 60_000) }).where(eq(workbookRuns.id, s.runId));
     expect(await swept()).toEqual([]);
     // The worker's heartbeat keeps it counted against the wallet.
-    await holds.extend!(hold.holdId!);
+    await holds.extend(hold.holdId!);
     expect((await holdRow(hold.holdId!)).expiresAt.getTime()).toBe(now.getTime() + WORKBOOK_HOLD_TTL_MS);
     // The worker dies: the lease runs out, then the hold.
     now = new Date(now.getTime() + WORKBOOK_HOLD_TTL_MS + 1_000);
@@ -119,10 +119,11 @@ maybe("shared workbook credit holds (Postgres)", () => {
   });
 
   it("is really checked by the nightly reconciliation: a hold left open is a finding, and a clean night counts", async () => {
-    const s = await scene(100, "cancelled");
+    const s = await scene(100);
     const holds = createSharedWorkbookCreditHolds(db);
     const hold = await holds.reserve({ workspaceId: s.workspaceId, runId: s.runId, chunk: 1, amount: 20 });
-    const night = async () => reconcileCreditLedger(db, { workspaceId: s.workspaceId, openWorkbookHolds: await openWorkbookHolds(db, "production", "shared"), workbookHoldsFromStandIn: false });
+    await db.update(workbookRuns).set({ status: "cancelled" }).where(eq(workbookRuns.id, s.runId));
+    const night = async () => reconcileCreditLedger(db, { workspaceId: s.workspaceId, openWorkbookHolds: await openWorkbookHolds(db, "production", "shared") });
     const dirty = await night();
     expect(dirty.workbookFindings.map((f) => f.problem)).toEqual(["hold_open_after_run"]);
     expect(dirty.apiMismatches).toEqual([]);
@@ -134,7 +135,7 @@ maybe("shared workbook credit holds (Postgres)", () => {
   });
 
   const check = async (workspaceId: string, now?: Date) => {
-    const result = await reconcileCreditLedger(db, { workspaceId, now, openWorkbookHolds: await openWorkbookHolds(db, "production", "shared"), workbookHoldsFromStandIn: false });
+    const result = await reconcileCreditLedger(db, { workspaceId, now, openWorkbookHolds: await openWorkbookHolds(db, "production", "shared") });
     return result.workbookFindings.filter((f) => f.problem.startsWith("hold") || f.problem === "duplicate_hold").map((f) => ({ problem: f.problem, expected: f.expected, actual: f.actual }));
   };
   const ledgerOf = (workspaceId: string) => db.select().from(creditTransactions).where(eq(creditTransactions.workspaceId, workspaceId));
@@ -177,11 +178,78 @@ maybe("shared workbook credit holds (Postgres)", () => {
     await holds.commit(dead.holdId!, { rowId: s.rows[0]!, result: found });
     const current = await holds.reserve({ workspaceId: s.workspaceId, runId: s.runId, chunk: 2, amount: 20 });
     const other = await holds.reserve({ workspaceId: s.workspaceId, runId: await s.run(), chunk: 1, amount: 10 });
-    expect(await holds.releaseEarlier!(s.runId, 2)).toEqual([{ holdId: dead.holdId, released: 20 }]);
+    expect(await holds.releaseEarlier(s.runId, 2)).toEqual([{ holdId: dead.holdId, released: 20 }]);
     expect(await holdRow(dead.holdId!)).toMatchObject({ status: "committed", charged: 10 });
     expect([(await holdRow(current.holdId!)).status, (await holdRow(other.holdId!)).status]).toEqual(["held", "held"]);
     // The dead worker, had it only been slow, can charge nothing more.
     await expect(holds.commit(dead.holdId!, { rowId: s.rows[1]!, result: found })).rejects.toMatchObject({ code: "HOLD_RELEASED" });
     expect(await availableCredits(db, s.workspaceId)).toEqual({ balance: 90, held: 30, available: 60 });
+  });
+
+  it("never reserves past the maximum a run was confirmed for, nor for a run that is not being worked", async () => {
+    const s = await scene(1_000);
+    const holds = createSharedWorkbookCreditHolds(db);
+    const runId = await s.run(30);
+    const first = await holds.reserve({ workspaceId: s.workspaceId, runId, chunk: 1, amount: 20 });
+    await expect(holds.reserve({ workspaceId: s.workspaceId, runId, chunk: 2, amount: 11 })).rejects.toMatchObject({ code: "RESERVATION_OVER_MAXIMUM", details: { maximum: 30, room: 10 } });
+    // What was charged still counts once the block is settled; what was released is free to reserve again.
+    await holds.commit(first.holdId!, { rowId: s.rows[0]!, result: found });
+    await holds.release(first.holdId!);
+    await expect(holds.reserve({ workspaceId: s.workspaceId, runId, chunk: 2, amount: 21 })).rejects.toMatchObject({ code: "RESERVATION_OVER_MAXIMUM" });
+    expect(await holds.reserve({ workspaceId: s.workspaceId, runId, chunk: 2, amount: 20 })).toMatchObject({ amount: 20 });
+    for (const status of ["queued", "paused", "cancelled", "completed"]) {
+      await db.update(workbookRuns).set({ status }).where(eq(workbookRuns.id, runId));
+      await expect(holds.reserve({ workspaceId: s.workspaceId, runId, chunk: 3, amount: 1 }), status).rejects.toMatchObject({ code: "RUN_NOT_ACTIVE" });
+    }
+  });
+
+  it("frees everything a stopped run holds, and nothing of another run", async () => {
+    const s = await scene(100);
+    const holds = createSharedWorkbookCreditHolds(db);
+    const hold = await holds.reserve({ workspaceId: s.workspaceId, runId: s.runId, chunk: 1, amount: 30 });
+    const other = await holds.reserve({ workspaceId: s.workspaceId, runId: await s.run(), chunk: 1, amount: 10 });
+    expect(await holds.releaseRun(s.runId)).toEqual([{ holdId: hold.holdId, released: 30 }]);
+    expect(await holds.releaseRun(s.runId)).toEqual([]);
+    expect((await holdRow(other.holdId!)).status).toBe("held");
+    expect(await availableCredits(db, s.workspaceId)).toEqual({ balance: 100, held: 10, available: 90 });
+  });
+
+  it("gives one workspace no way to another's run, hold or balance", async () => {
+    const a = await scene(100);
+    const b = await scene(100);
+    const holds = createSharedWorkbookCreditHolds(db);
+    const hold = await holds.reserve({ workspaceId: a.workspaceId, runId: a.runId, chunk: 1, amount: 20 });
+    // B's workspace with A's run id, which answers the same as a run that does not exist.
+    const refusal = await holds.reserve({ workspaceId: b.workspaceId, runId: a.runId, chunk: 9, amount: 5 }).catch((e: Error) => e);
+    expect(refusal).toMatchObject({ code: "NOT_FOUND", message: "Run not found" });
+    await expect(holds.reserve({ workspaceId: b.workspaceId, runId: randomUUID(), chunk: 9, amount: 5 })).rejects.toMatchObject({ code: "NOT_FOUND", message: "Run not found" });
+    // A row of B's on A's hold charges nobody.
+    await expect(holds.commit(hold.holdId!, { rowId: b.rows[0]!, result: found })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await availableCredits(db, a.workspaceId)).toEqual({ balance: 100, held: 20, available: 80 });
+    expect(await availableCredits(db, b.workspaceId)).toEqual({ balance: 100, held: 0, available: 100 });
+    expect([...(await ledgerOf(a.workspaceId)), ...(await ledgerOf(b.workspaceId))]).toEqual([]);
+  });
+
+  it("finds refunds larger than their charge, and releases and commits that contradict themselves", async () => {
+    const s = await scene(100);
+    const holds = createSharedWorkbookCreditHolds(db);
+    const hold = await holds.reserve({ workspaceId: s.workspaceId, runId: s.runId, chunk: 1, amount: 20 });
+    await holds.commit(hold.holdId!, { rowId: s.rows[0]!, result: found });
+    await holds.release(hold.holdId!);
+    const found_ = async () => (await reconcileCreditLedger(db, { workspaceId: s.workspaceId, openWorkbookHolds: [] })).workbookFindings.map((f) => [f.problem, f.expected, f.actual]).filter(([p]) => p === "hold_state_invalid" || p === "refund_over_charge");
+    expect(await found_()).toEqual([]);
+    // Released although it charged, then committed although it charged nothing.
+    await db.update(creditHolds).set({ status: "released" }).where(eq(creditHolds.id, hold.holdId!));
+    expect(await found_()).toEqual([["hold_state_invalid", 20, 10]]);
+    await db.update(creditHolds).set({ status: "committed", charged: 0 }).where(eq(creditHolds.id, hold.holdId!));
+    expect(await found_()).toEqual([["hold_state_invalid", 20, 0]]);
+    await db.update(creditHolds).set({ status: "committed", charged: 10 }).where(eq(creditHolds.id, hold.holdId!));
+    // The database itself refuses a held hold with a settlement time, or a settled one without.
+    for (const refused of [{ status: "held" }, { settledAt: null }]) await expect(db.update(creditHolds).set(refused).where(eq(creditHolds.id, hold.holdId!))).rejects.toThrow();
+    const [charge] = await ledgerOf(s.workspaceId);
+    for (const amount of [10, 5]) await postCreditTransaction(db, { workspaceId: s.workspaceId, amount, kind: "refund", action: "correction", reason: "test", compensatesId: charge!.id });
+    const before = await ledgerOf(s.workspaceId);
+    expect(await found_()).toEqual([["refund_over_charge", 10, 15]]);
+    expect(await ledgerOf(s.workspaceId)).toEqual(before);
   });
 });

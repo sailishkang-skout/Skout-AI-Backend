@@ -577,9 +577,9 @@ const envSchema = z
     /** JSON overrides by provider id, e.g. {"hunter":15}. */
     WORKBOOK_PROVIDER_RATE_LIMITS: z.string().optional(),
     /**
-     * "shared": workbook runs hold credits in the shared reservation table, in any environment, production included.
-     * Unset: the in-memory stand-in outside production, and no runs that spend Data Credits in production. Set it only
-     * with the billing owner's approval (docs/api/workbooks-v2-billing.md).
+     * Workbook runs hold credits in the shared reservation table. Outside production they always may. In production
+     * only with "shared" here; without it no run that spends Data Credits can start. Set it in production only with the
+     * billing owner's approval and after the checks in docs/api/workbooks-v2-billing.md.
      */
     WORKBOOK_CREDIT_HOLDS: z.preprocess((v) => (v === "" ? undefined : v), z.enum(["shared"]).optional()),
     /** The day Workbooks V2 became generally available, YYYY-MM-DD (UTC). Unset: not yet. Starts the six months after which the old workbooks may be removed (WB2-102). */

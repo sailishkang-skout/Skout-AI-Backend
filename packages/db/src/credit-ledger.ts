@@ -311,7 +311,7 @@ export async function reconcileApiCredits(db: Db, opts: { workspaceId?: string; 
 
 export async function reconcileCreditLedger(
   db: Db,
-  opts: { workspaceId?: string; record?: boolean; triggeredBy?: string; now?: Date; openWorkbookHolds?: OpenWorkbookHold[] | null; workbookHoldsFromStandIn?: boolean } = {}
+  opts: { workspaceId?: string; record?: boolean; triggeredBy?: string; now?: Date; openWorkbookHolds?: OpenWorkbookHold[] | null } = {}
 ): Promise<{ runId: string | null; walletsChecked: number; mismatches: CreditMismatch[]; apiMismatches: ApiCreditMismatch[]; workbookFindings: WorkbookFinding[]; workbookSummary: WorkbookDailySummary }> {
   const scope = opts.workspaceId ? sql`where w.workspace_id = ${opts.workspaceId}` : sql``;
   const rows = (await db.execute(sql`
@@ -340,7 +340,7 @@ export async function reconcileCreditLedger(
 
   const apiMismatches = await reconcileApiCredits(db, { workspaceId: opts.workspaceId, now: opts.now });
 
-  const workbook = await reconcileWorkbookCredits(db, { workspaceId: opts.workspaceId, now: opts.now, openHolds: opts.openWorkbookHolds, holdsFromStandIn: opts.workbookHoldsFromStandIn });
+  const workbook = await reconcileWorkbookCredits(db, { workspaceId: opts.workspaceId, now: opts.now, openHolds: opts.openWorkbookHolds });
   // Compared with the last platform-wide run, so each day says what is new, what is still open and what was resolved.
   const [last] = await db
     .select({ mismatches: creditReconciliationRuns.mismatches })

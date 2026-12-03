@@ -1,10 +1,10 @@
 # Workbooks V2 credit reconciliation report
 
-WB2-111; PRD BILL-1 to BILL-5 and §10. Tested 2026-12-01 against PostgreSQL 16 with the workbook run engine and the **stand-in** credit-hold system.
+WB2-111; PRD BILL-1 to BILL-5 and §10. First tested 1 December 2026; **updated 3 December 2026 for holds stored in the shared reservation table**. Sections dated before then describe the in-memory stand-in, which has been removed.
 
 ## Status
 
-**Not complete.** Charges, runs, rows and cells are fully reconciled and tested. Hold reconciliation is only partly possible: the shared reservation system does not support workbooks yet (see `docs/api/workbooks-v2-billing.md`), and the stand-in keeps holds in one process's memory.
+**Built and tested locally; the beta gate is not met.** Charges, runs, rows, cells and stored workbook holds are reconciled. In production the job records `holds: not_available` until shared holds are approved and switched on, so no night there counts yet. Seven clean days have not started.
 
 ## What runs
 
@@ -34,9 +34,11 @@ Corrections follow the shared ledger convention: a new entry with `compensates_i
 | `action_mismatch` | Labelled with another operation |
 | `hold_open_after_run` | Hold open for a run no longer working |
 | `stalled_run` | Running, untouched for an hour, no worker |
-| `hold_charge_mismatch` | A run's stored holds disagree with the ledger on what was charged, or (with shared holds on) a newer run was charged with no hold |
+| `hold_charge_mismatch` | A run's stored holds disagree with the ledger on what was charged, or a run newer than the workspace's first hold was charged with no hold (a missing reservation) |
 | `duplicate_hold` | Two unsettled holds for one block of a run |
 | `hold_expired` | A stored hold still unsettled an hour after expiring |
+| `hold_state_invalid` | A hold released although something was charged on it, or committed with nothing charged |
+| `refund_over_charge` | Compensating entries returned more than the charge took |
 
 ## Test evidence
 
@@ -90,13 +92,22 @@ After all 75 engine scenarios (found, misses, errors, timeouts, skips, suppressi
 
   Planted: 25 charges for rows that found nothing, 15 cells charged twice. Found: 25 unbillable charges; 15 each of duplicate charge, row mismatch, run total and over-maximum. Raw figures: `data/wb2-111-closure-reconciliation-1m.json`. Holds: `not_available` (this run was not connected to any hold system).
 
-## Shared holds (3 December 2026, switched off)
+## Stored holds, 3 December 2026
 
-With `WORKBOOK_CREDIT_HOLDS=shared` the job reads holds from `credit_holds`, records `holds: checked`, and makes the three `hold_` and `duplicate_hold` checks above. It is built and tested locally, and **not approved or switched on anywhere** (see `docs/api/workbooks-v2-billing.md`). So the limits below still describe every real environment.
+Holds are read from `credit_holds` by whichever process runs the job. Outside production the record says `holds: checked`.
+
+| Evidence | Result |
+|---|---|
+| Everything the run-engine tests do (killed workers, competition, cancel, retries, duplicates included), then reconciled | no findings |
+| Planted: a hold left open after its run; charged total higher and lower than the ledger; a run charged with no hold; two open holds for a block; a hold past expiry; released-with-charges; committed-with-nothing; refunds above the charge | each reported with expected and actual; ledger and holds unchanged |
+| A worker killed before storing anything, left for two hours | `stalled_run` and `hold_expired` |
+| Real processes (`data/wb2-billing-integration.json`): API and workers killed with `kill -9`, restarted; runs cancelled; competing runs | holds `checked`, 0 open findings after each, and over the whole database |
+
+The database itself refuses a hold that is settled without a settlement time, or the reverse, and a charged total above the amount.
 
 ## Limits
 
-1. **Holds.** In production no workbook holds exist (runs can't start), and the summary says `holds: not_available`. Outside production only holds of the process running the job are visible; the job and the run worker use separate stand-in instances unless they share a database handle, so **nightly hold checking is not effective until the shared system provides `openHolds()` from stored holds**. The stalled-run check covers crashed workers meanwhile.
+1. **Holds.** Production records `not_available` until shared holds are switched on. A missing reservation is detected only for runs newer than the workspace's first stored hold: a workspace's very first run charged with no hold at all would pass that check (its charges are still checked against the run and its rows). Nothing says *who* released a hold; releases are logged.
 2. Own-key pricing is verified for a cell's latest charge, while the cell still records how it was found. Older charges are checked to equal one of the run's two prices.
-3. The job reads all workbook charges every night; see the million-charge run above. Production's ledger size is not known.
+3. The job reads all workbook charges every night; see the million-charge run above, made before the hold and refund checks were added and not repeated since. Production's ledger size is not known.
 4. The PRD's "clean for 7 consecutive days in beta" gate has not started.

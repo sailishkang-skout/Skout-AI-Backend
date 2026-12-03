@@ -54,18 +54,18 @@ Do not change a status without the evidence, and never because a related pull re
 |---|---|---|---|---|---|
 | B1 | Tenant isolation suite green (WB2-015) | **Met** in tests and locally | 904 isolation tests; live: another workspace gets 404 (3 Dec) | | |
 | B2 | No Skout-managed provider names reach the browser (WB2-045) | **Not met** | no name on screen or in any API response or download; but a browser on the workbook list and archive tab downloads the old Enrichment page's script, which names six managed providers (3 Dec) | | |
-| B3 | No double charges, including after worker crashes | **Not met on real billing** (met on the stand-in, and in tests on shared holds, which are switched off) | engine tests on both; load runs: one charge per cell; live duplicates and retries on the stand-in (3 Dec) | SahilPreet (shared billing) | |
+| B3 | No double charges, including after worker crashes | **Not met for release.** Passes on the shared holds locally, worker processes killed mid-run included; not verified on an approved production-like environment, billing review pending | engine tests; `data/wb2-billing-integration.json` (3 Dec) | SahilPreet (shared billing) | |
 | B4 | Misses, errors, skips and reuse cost zero | **Met** in tests and locally | engine tests; live: 0 charged for 60 misses, 30 errors, a run finding nothing (3 Dec) | | |
-| B5 | Preview maximum equals the amount reserved | **Not met on real billing** | tests on the stand-in and on shared holds (switched off) | SahilPreet; interface review Sahil Sawal (pending) | |
+| B5 | Preview maximum equals the amount reserved | **Not met for release.** The blocks a run reserves add up to the preview maximum, and a reservation past it is refused, locally. Reserved block by block (RUN-7), not all at confirm | same (3 Dec) | SahilPreet; interface review Sahil Sawal (pending) | |
 | B6 | 100k grid, import and export meet PRD targets | **Not met** | one 2-CPU run met the five latency targets, others did not: with an import running, window 342, search 1,863, largest 2,131 ms; 8 CPUs largest 1,907; export-start meaning undecided; 60 FPS scrolling met on a fast laptop, one user (3 Dec) | | |
 | B7 | Formula sandbox and CSV injection protections tested | **Met** | findings, export and formula tests (3 Dec) | | |
-| B8 | Enrichment runs possible in production | **Not met** | `RUNS_UNAVAILABLE`; shared holds are built, awaiting billing approval, and `WORKBOOK_CREDIT_HOLDS` is not set (3 Dec) | SahilPreet | |
+| B8 | Enrichment runs possible in production | **Not met** | `RUNS_UNAVAILABLE`: shared holds are built; `WORKBOOK_CREDIT_HOLDS` is not set, awaiting billing approval (3 Dec) | SahilPreet | |
 
 ### Before GA: every gate must pass (G1 to G3 are the PRD's Beta exit gates)
 
 | # | Gate | Status | Evidence (date) | Owner | Signed off |
 |---|---|---|---|---|---|
-| G1 | Nightly reconciliation clean for 7 consecutive beta days | **Not met, not started** | stand-in holds don't count; on the configured server schedule the nightly run is dropped (3 Dec) | | |
+| G1 | Nightly reconciliation clean for 7 consecutive beta days | **Not met, not started** | holds are checked outside production, none in production until approved; on the configured server schedule the nightly run is dropped (3 Dec) | | |
 | G2 | New waterfall find rate at least the old one, per field | **Not met** | no real comparison (WB2-113) | | |
 | G3 | 4 of 5 new users finish unaided within 5 minutes | **Not met** | 0 of 5 sessions (WB2-114) | | |
 | G4 | No open high or critical security finding | **Not met** without a decision | review findings: none open High or Critical; dependency audit: frontend 3 critical and 9 high, backend 6 high; no penetration test (3 Dec) | | |
@@ -73,7 +73,7 @@ Do not change a status without the evidence, and never because a related pull re
 
 ### What has to happen, in order
 
-1. The billing owner reviews the shared holds (`docs/api/workbooks-v2-billing-holds-request.md`). Once approved: deploy every API and worker instance with that code and migration 0213, set `WORKBOOK_CREDIT_HOLDS=shared` on a non-production environment, and verify B3, B5 and B8 there.
+1. The billing owner reviews the shared holds (`docs/api/workbooks-v2-billing.md`, "Before production"). Once approved: deploy every API and worker instance with that code and migration 0213 to an approved non-production environment that runs like production, with `WORKBOOK_CREDIT_HOLDS=shared`, and verify B3, B5 and B8 there (`scripts/workbook-billing-integration.ts` shows the scenarios; it runs only against a local throwaway database).
 2. Decide where V2 runs: an environment that is always on, and not the public app address by accident.
 3. Close B6 (capacity, text index, export-start definition), then run the internal stage.
 4. WB2-113, WB2-114, security decisions, a real archived-data run.

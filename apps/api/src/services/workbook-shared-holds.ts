@@ -13,9 +13,9 @@ import { WorkbookV2Error } from "./workbook-v2.service.js";
  * key, one for each block of a run's rows, charged a found value at a time through the shared ledger. Its remaining
  * credits (amount - charged) count against the wallet for every process, the public API included.
  *
- * Used only where `WORKBOOK_CREDIT_HOLDS=shared` is set. Setting it is the billing owner's decision.
+ * Which environments may use it is decided in `workbook-credit-holds.ts`.
  *
- * Lock order, as everywhere: the wallet row, then the hold row.
+ * Lock order, as everywhere: the run row (where one is locked), then the wallet row, then the hold row.
  */
 const { creditHolds, workbooks, workbookRuns } = schema;
 
@@ -53,18 +53,39 @@ export function createSharedWorkbookCreditHolds(db: Db, options: { now?: () => D
     });
   }
 
+  /** Every unsettled hold of a run, or only those of blocks before `before`. */
+  async function releaseOfRun(runId: string, before?: number) {
+    const left = await db
+      .select({ holdId: creditHolds.id })
+      .from(creditHolds)
+      .where(and(eq(creditHolds.source, "workbook"), eq(creditHolds.runId, runId), eq(creditHolds.status, "held"), ...(before === undefined ? [] : [lt(creditHolds.chunk, before)])));
+    const released: Array<{ holdId: string; released: number }> = [];
+    for (const { holdId } of left) released.push({ holdId, ...(await release(holdId)) });
+    return released;
+  }
+
   return {
     async reserve(input) {
       if (!Number.isInteger(input.amount) || input.amount < 0) throw new Error("A reservation is a whole number of credits");
       return db.transaction(async (rawTx) => {
         const tx = rawTx as unknown as Db;
-        const [run] = await tx
-          .select({ workbookId: workbooks.id, columnId: workbookRuns.columnId, startedBy: workbookRuns.startedBy })
+        const [mine] = await tx
+          .select({ workbookId: workbooks.id })
           .from(workbookRuns)
           .innerJoin(workbooks, eq(workbooks.id, workbookRuns.workbookId))
           .where(and(eq(workbooks.workspaceId, input.workspaceId), eq(workbookRuns.id, input.runId)))
           .limit(1);
-        if (!run) throw new WorkbookV2Error("NOT_FOUND", 404, "Run not found");
+        if (!mine) throw new WorkbookV2Error("NOT_FOUND", 404, "Run not found");
+        // Held for share: a cancel waits for this reservation and then releases it, or is seen here.
+        const [row] = await tx
+          .select({ columnId: workbookRuns.columnId, startedBy: workbookRuns.startedBy, status: workbookRuns.status, maxCredits: workbookRuns.maxCredits })
+          .from(workbookRuns)
+          .where(eq(workbookRuns.id, input.runId))
+          .for("share")
+          .limit(1);
+        if (!row) throw new WorkbookV2Error("NOT_FOUND", 404, "Run not found");
+        if (row.status !== "running") throw new WorkbookV2Error("RUN_NOT_ACTIVE", 409, "This run is no longer being worked on.", { status: row.status });
+        const run = { ...row, workbookId: mine.workbookId };
         const base = { source: "workbook" as const, workspaceId: input.workspaceId, workbookId: run.workbookId, runId: input.runId, columnId: run.columnId, chunk: input.chunk, amount: input.amount };
 
         const balance = await lockWallet(tx, input.workspaceId);
@@ -76,6 +97,16 @@ export function createSharedWorkbookCreditHolds(db: Db, options: { now?: () => D
         const open = earlier.find((h) => h.status === "held" && (h.requestId === name || h.requestId.startsWith(`${name}:`)));
         if (open) return { ...base, amount: open.amount, holdId: open.id, existing: true } satisfies WorkbookHold;
         if (input.amount === 0) return { ...base, holdId: null, existing: false } satisfies WorkbookHold;
+
+        // Whatever the caller works out: what a run has charged and still holds never passes the maximum it was confirmed for.
+        const [taken] = await tx
+          .select({ total: sql<number>`coalesce(sum(case when ${creditHolds.status} = 'held' then ${creditHolds.amount} else ${creditHolds.charged} end), 0)::int` })
+          .from(creditHolds)
+          .where(and(eq(creditHolds.source, "workbook"), eq(creditHolds.runId, input.runId)));
+        const room = run.maxCredits - (taken?.total ?? 0);
+        if (input.amount > room) {
+          throw new WorkbookV2Error("RESERVATION_OVER_MAXIMUM", 409, "This reservation would pass the most this run was confirmed to cost.", { maximum: run.maxCredits, room: Math.max(0, room), required: input.amount });
+        }
 
         await assertSubscriptionAllowsUse(tx, input.workspaceId);
         const held = await outstanding(tx, input.workspaceId, run.startedBy, now());
@@ -125,15 +156,8 @@ export function createSharedWorkbookCreditHolds(db: Db, options: { now?: () => D
 
     release,
 
-    async releaseEarlier(runId, chunk) {
-      const left = await db
-        .select({ holdId: creditHolds.id })
-        .from(creditHolds)
-        .where(and(eq(creditHolds.source, "workbook"), eq(creditHolds.runId, runId), eq(creditHolds.status, "held"), lt(creditHolds.chunk, chunk)));
-      const released: Array<{ holdId: string; released: number }> = [];
-      for (const { holdId } of left) released.push({ holdId, ...(await release(holdId)) });
-      return released;
-    },
+    releaseRun: (runId) => releaseOfRun(runId),
+    releaseEarlier: (runId, chunk) => releaseOfRun(runId, chunk),
 
     /** A block that is still being worked keeps its hold, however long it takes and whether or not anything is found. */
     async extend(holdId) {

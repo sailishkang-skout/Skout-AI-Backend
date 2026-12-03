@@ -16,16 +16,20 @@ import { reserve as reserveApiCredits } from "./api-credits.service.js";
 import { ApiPricingService } from "./api-pricing.service.js";
 import { chargedCredits } from "./workbook-activity.service.js";
 import { chargeWorkbookCell, creditsFor, maxCreditsForCell, workbookCellPrice } from "./workbook-billing.service.js";
-import { STUB_HOLD_TTL_MS, createStubWorkbookCreditHolds } from "./workbook-credit-holds.js";
+import { workbookCreditHolds } from "./workbook-credit-holds.js";
+import { createSharedWorkbookCreditHolds } from "./workbook-shared-holds.js";
 import { readWorkbookCreditLimits, setWorkbookCreditLimit, workbookSpend } from "./workbook-credit-limits.service.js";
 
 const url = process.env.COPS_TEST_DATABASE_URL;
 const maybe = url ? describe : describe.skip;
 const { workspaces, users, workspaceMembers, workbooks, workbookColumns, workbookRows, workbookRuns, creditBalances, creditTransactions } = schema;
 
-describe("workbook credit holds stub", () => {
-  it("refuses to run in production", () => {
-    expect(() => createStubWorkbookCreditHolds(null as never, { nodeEnv: "production" })).toThrow("must not run in production");
+describe("where workbook runs may hold credits", () => {
+  it("everywhere but production, and there only once switched on", () => {
+    expect(workbookCreditHolds(null as never, "test")).not.toBeNull();
+    expect(workbookCreditHolds(null as never, "development")).not.toBeNull();
+    expect(workbookCreditHolds(null as never, "production")).toBeNull();
+    expect(workbookCreditHolds(null as never, "production", "shared")).not.toBeNull();
   });
 });
 
@@ -62,14 +66,14 @@ maybe("workbook billing (WB2-030, WB2-032, WB2-033, Postgres)", () => {
     const [book] = await db.insert(workbooks).values({ workspaceId, name: "Leads", createdBy: by }).returning();
     const [column] = await db.insert(workbookColumns).values({ workbookId: book!.id, name: "Col", type: "enrichment", operation, position: 0 }).returning();
     const rows = await db.insert(workbookRows).values(Array.from({ length: opts.rows ?? 5 }, (_, i) => ({ workbookId: book!.id, position: i }))).returning();
-    const [made] = await db.insert(workbookRuns).values({ workbookId: book!.id, columnId: column!.id, scope: "all", status: opts.status ?? "running", startedBy: by }).returning();
+    const [made] = await db.insert(workbookRuns).values({ workbookId: book!.id, columnId: column!.id, scope: "all", status: opts.status ?? "running", maxCredits: 10_000, startedBy: by }).returning();
     return { workbookId: book!.id, columnId: column!.id, runId: made!.id, rows: rows.map((r) => r.id), operation };
   }
 
   const found = (operation: ColumnOperation = "find_phone", credits = 10) => ({ operation, status: "found" as const, credits });
   const ledger = (workspaceId: string) => db.select().from(creditTransactions).where(eq(creditTransactions.workspaceId, workspaceId)).orderBy(asc(creditTransactions.seq));
   const balance = async (workspaceId: string) => (await db.select().from(creditBalances).where(eq(creditBalances.workspaceId, workspaceId)))[0]!.balance;
-  const holds = (clock?: () => Date) => createStubWorkbookCreditHolds(db, { nodeEnv: "test", now: clock });
+  const holds = () => createSharedWorkbookCreditHolds(db);
   const actorOf = (workspaceId: string, userId: string) => ({ workspaceId, userId });
 
   describe("ledger entries (WB2-032)", () => {
@@ -102,7 +106,7 @@ maybe("workbook billing (WB2-030, WB2-032, WB2-033, Postgres)", () => {
     it("charge another run of the same cell again", async () => {
       const ws = await workspace();
       const r = await run(ws.id, ws.owner);
-      const [again] = await db.insert(workbookRuns).values({ workbookId: r.workbookId, columnId: r.columnId, scope: "all", status: "running", startedBy: ws.owner }).returning();
+      const [again] = await db.insert(workbookRuns).values({ workbookId: r.workbookId, columnId: r.columnId, scope: "all", status: "running", maxCredits: 10_000, startedBy: ws.owner }).returning();
       for (const runId of [r.runId, again!.id]) await chargeWorkbookCell(db, { workspaceId: ws.id, runId, rowId: r.rows[0]!, result: found() });
       expect(await balance(ws.id)).toBe(980);
     });
@@ -264,7 +268,7 @@ maybe("workbook billing (WB2-030, WB2-032, WB2-033, Postgres)", () => {
     });
   });
 
-  describe("holds (WB2-030 stub)", () => {
+  describe("holds (WB2-030)", () => {
     it("takes many commits against one chunk's hold and releases the rest", async () => {
       const ws = await workspace(100);
       const r = await run(ws.id, ws.owner);
@@ -291,10 +295,9 @@ maybe("workbook billing (WB2-030, WB2-032, WB2-033, Postgres)", () => {
       expect(both.map((x) => x.status).sort()).toEqual(["fulfilled", "rejected"]);
       const [entry] = await ledger(ws.id);
       const charged = Number(entry!.referenceId!.split(":")[5]);
-      // The worker dies; the new one reserves for what is left and reports the charged row again.
+      // The worker dies. The new one frees what its block still held, reserves again and reports the charged row.
       const after = holds();
-      const resumed = await after.reserve({ workspaceId: ws.id, runId: r.runId, chunk: 0, amount: 0 });
-      expect(resumed.holdId).toBeNull();
+      expect(await after.releaseEarlier(r.runId, 1)).toEqual([{ holdId: first.holdId, released: 0 }]);
       const again = await after.reserve({ workspaceId: ws.id, runId: r.runId, chunk: 1, amount: 5 });
       expect(await after.commit(again.holdId!, { rowId: charged, result: found() })).toMatchObject({ charged: 0, replayed: true });
       expect(await balance(ws.id)).toBe(90);
@@ -306,21 +309,6 @@ maybe("workbook billing (WB2-030, WB2-032, WB2-033, Postgres)", () => {
       const h = holds();
       await h.reserve({ workspaceId: ws.id, runId: r.runId, chunk: 0, amount: 20 });
       await expect(h.reserve({ workspaceId: ws.id, runId: r.runId, chunk: 1, amount: 6 })).rejects.toMatchObject({ code: "INSUFFICIENT_CREDITS", details: { available: 5, required: 6 } });
-    });
-
-    it("keeps an expired hold while its run is in progress, and releases it once the run stops", async () => {
-      const ws = await workspace();
-      const r = await run(ws.id, ws.owner);
-      let now = new Date();
-      const h = holds(() => now);
-      const hold = await h.reserve({ workspaceId: ws.id, runId: r.runId, chunk: 0, amount: 30 });
-      now = new Date(now.getTime() + STUB_HOLD_TTL_MS * 10);
-      for (const status of ["running", "queued"]) {
-        await db.update(workbookRuns).set({ status }).where(eq(workbookRuns.id, r.runId));
-        expect(await h.releaseExpired(), status).toEqual([]);
-      }
-      await db.update(workbookRuns).set({ status: "paused" }).where(eq(workbookRuns.id, r.runId));
-      expect(await h.releaseExpired()).toEqual([{ holdId: hold.holdId, runId: r.runId, released: 30 }]);
     });
 
     it("holds nothing for a free operation, and nothing for another workspace's run", async () => {

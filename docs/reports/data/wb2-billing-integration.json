@@ -1,0 +1,219 @@
+{
+  "measuredAt": "2026-12-03T16:46:32.658Z",
+  "environment": "local, non-production: built API with its queue workers as a separate process, PostgreSQL, Redis; stand-in data providers; invented people",
+  "passed": 8,
+  "failed": 0,
+  "results": [
+    {
+      "scenario": "preview maximum equals what is reserved; charges once; the rest released",
+      "passed": true,
+      "observed": {
+        "previewMaximum": 30,
+        "status": "completed",
+        "creditsUsed": 21,
+        "reserved": 30,
+        "chargedOnHolds": 21,
+        "ledger": 21,
+        "entries": 21,
+        "distinctCells": 21,
+        "foundCells": 21,
+        "stillHeld": 0,
+        "holds": 1,
+        "balanceBefore": 500,
+        "balanceAfter": 479
+      },
+      "failed": []
+    },
+    {
+      "scenario": "the same start sent twice makes one run and one set of reservations",
+      "passed": true,
+      "observed": {
+        "answers": [
+          "202",
+          "409 RUN_ALREADY_ACTIVE"
+        ],
+        "runs": 1,
+        "reserved": 10,
+        "previewMaximum": 10,
+        "holds": 1
+      },
+      "failed": []
+    },
+    {
+      "scenario": "two runs competing for one balance never spend more than it",
+      "passed": true,
+      "observed": {
+        "balanceBefore": 40,
+        "asked": [
+          30,
+          30
+        ],
+        "ends": [
+          "completed",
+          "paused"
+        ],
+        "spent": 21,
+        "balanceAfter": 19,
+        "stillHeld": 0,
+        "reconciliation": {
+          "holds": "checked",
+          "open": 0,
+          "problems": []
+        }
+      },
+      "failed": []
+    },
+    {
+      "scenario": "cancel during execution releases the rest at once",
+      "passed": true,
+      "observed": {
+        "cancel": 200,
+        "heldRightAfter": 0,
+        "status": "cancelled",
+        "creditsUsed": 5,
+        "reserved": 90,
+        "chargedOnHolds": 5,
+        "ledger": 5,
+        "entries": 5,
+        "distinctCells": 5,
+        "foundCells": 5,
+        "stillHeld": 0,
+        "holds": 1
+      },
+      "failed": []
+    },
+    {
+      "scenario": "a provider failure is free, and free again when retried",
+      "passed": true,
+      "observed": {
+        "firstRun": {
+          "queued": 0,
+          "running": 0,
+          "found": 7,
+          "notFound": 2,
+          "skipped": 0,
+          "error": 1,
+          "cancelled": 0
+        },
+        "retried": {
+          "queued": 0,
+          "running": 0,
+          "found": 0,
+          "notFound": 0,
+          "skipped": 0,
+          "error": 1,
+          "cancelled": 0
+        },
+        "retryCharged": 0,
+        "retryReserved": 1,
+        "stillHeld": 0
+      },
+      "failed": []
+    },
+    {
+      "scenario": "another workspace can neither see nor stop a run, nor touch its credits",
+      "passed": true,
+      "observed": {
+        "answers": [
+          404,
+          404,
+          404
+        ],
+        "ownerRun": "completed",
+        "otherBalance": [
+          500,
+          500
+        ]
+      },
+      "failed": []
+    },
+    {
+      "scenario": "the API and workers killed outright mid-run: the reservation survives; the run finishes after its lease, charging once",
+      "passed": true,
+      "observed": {
+        "atKill": {
+          "reserved": 100,
+          "chargedOnHolds": 8,
+          "ledger": 8,
+          "entries": 8,
+          "distinctCells": 8,
+          "foundCells": 8,
+          "stillHeld": 1,
+          "holds": 1
+        },
+        "reconciliationAtKill": [],
+        "ifNobodyCameBack": [
+          "stalled_run",
+          "hold_expired"
+        ],
+        "secondsToFinishAfterKill": 346,
+        "previewMaximum": 150,
+        "status": "completed",
+        "creditsUsed": 105,
+        "reserved": 239,
+        "chargedOnHolds": 105,
+        "ledger": 105,
+        "entries": 105,
+        "distinctCells": 105,
+        "foundCells": 105,
+        "stillHeld": 0,
+        "holds": 3,
+        "reconciliationAfter": {
+          "holds": "checked",
+          "open": 0,
+          "problems": []
+        }
+      },
+      "failed": []
+    },
+    {
+      "scenario": "killed mid-run and then cancelled: the dead worker's credits are free at once",
+      "passed": true,
+      "observed": {
+        "heldAtKill": 1,
+        "cancel": 200,
+        "reserved": 90,
+        "chargedOnHolds": 5,
+        "ledger": 5,
+        "entries": 5,
+        "distinctCells": 5,
+        "foundCells": 5,
+        "stillHeld": 0,
+        "holds": 1,
+        "reconciliation": {
+          "holds": "checked",
+          "open": 0,
+          "problems": []
+        }
+      },
+      "failed": []
+    }
+  ],
+  "notes": [
+    "reserved: the sum over all of a run's holds, released ones included, so after a takeover the same credits appear twice; at no moment do charged plus held pass the previewed maximum",
+    "walletMismatches: the competing-runs account's balance is set directly to 40 by this script, past the ledger, and is the only one expected"
+  ],
+  "reconciliationOfTheWholeDatabase": {
+    "day": "2026-12-03",
+    "totals": {
+      "runs": 10,
+      "charges": 213,
+      "creditsCharged": 213,
+      "creditsCorrected": 0,
+      "holds": "checked",
+      "openHolds": 0,
+      "chargesForDeletedColumns": 0
+    },
+    "open": 0,
+    "corrected": 0,
+    "new": 0,
+    "stillOpen": 0,
+    "resolved": 0,
+    "byProblem": {},
+    "walletMismatches": 1,
+    "walletMismatchWorkspaces": [
+      "the competing-runs account (set by this script)"
+    ],
+    "publicApiMismatches": 0
+  }
+}

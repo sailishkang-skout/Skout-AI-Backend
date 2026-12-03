@@ -4,7 +4,7 @@ Written for: the owners of the shared reservation system (SahilPreet; interface 
 
 ## Proposed implementation (3 December 2026)
 
-Everything in the table below is implemented behind `WORKBOOK_CREDIT_HOLDS=shared`, which nothing sets. How it works: [`workbooks-v2-billing.md`](workbooks-v2-billing.md#shared-holds-built-switched-off-not-approved).
+Everything in the table below is implemented, and the in-memory stand-in is removed: outside production runs use the shared holds; production stays off until `WORKBOOK_CREDIT_HOLDS=shared` is approved. How it works: [`workbooks-v2-billing.md`](workbooks-v2-billing.md).
 
 | Question below | Proposed answer, for the owner to accept or change |
 |---|---|
@@ -14,15 +14,16 @@ Everything in the table below is implemented behind `WORKBOOK_CREDIT_HOLDS=share
 
 | Acceptance below | Evidence | Limit |
 |---|---|---|
-| Engine scenarios pass against the real system, including a killed worker, retries and duplicate delivery | All of `workbook-v2-runs.engine.test.ts` also runs on shared holds (`workbook-v2-runs.engine.shared.test.ts`), the killed worker process included | Tests on a local Postgres, stand-in providers |
-| Holds visible from another process and after a restart | A separate instance reads and settles a hold; the killed worker's hold is read and released by the test's process | No deployed environment, no two API servers |
-| Planted open, expired, released, duplicated, missing and stalled holds are reported; reconciliation changes nothing | `workbook-shared-holds.db.test.ts` (open, expired, duplicated, wrong or missing charge, charge with no hold), `workbook-reconciliation.test.ts` (stalled runs) | A hold wrongly marked released shows only through its charged total |
+| Engine scenarios pass against the real system, including a killed worker, retries and duplicate delivery | `workbook-v2-runs.engine.test.ts`, which uses only the shared holds | Tests on a local Postgres, stand-in providers |
+| Holds visible from another process and after a restart | `scripts/workbook-billing-integration.ts`: the API and workers killed outright, restarted, the same hold read and settled | Local processes; no deployed environment, no two API servers |
+| Planted open, expired, released, duplicated, missing and stalled holds are reported; reconciliation changes nothing | `workbook-shared-holds.db.test.ts`, `workbook-reconciliation.test.ts` | |
 
-Found while building it: with stored holds, a worker killed mid-run left its block's hold open after the run finished, until it expired. The stand-in hid this because its holds died with the process. The next worker now releases it.
+Found while building it: with stored holds, a killed worker's hold stayed open after the run finished or was cancelled. The next worker now frees it, and a cancel frees it at once.
+
+The rest of this page is the request as it was written before the proposal.
 
 ## Why it blocks release
-Until the proposal is approved and switched on:
-- Workbooks V2 runs cannot start in production: the only reservation system for them is an in-memory stand-in that refuses to run there.
+- Workbooks V2 runs cannot start in production until the proposal above is approved and switched on.
 - Nightly reconciliation cannot check holds (PRD §10: "nightly reconciliation covers workbook holds"), so the beta gate "clean for 7 consecutive days" cannot start counting.
 
 ## What is needed in `credit_holds` / `api-credits.service.ts`

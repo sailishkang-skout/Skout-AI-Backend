@@ -6,7 +6,7 @@ import { grantSystemMemberRole } from "@skout/auth";
 import { loadEnv } from "../config/env.js";
 import { runCreditReconciliation } from "../workers/credit-reconciliation.worker.js";
 import { RECONCILIATION_NOTIFICATION } from "./workbook-reconciliation-alert.service.js";
-import { createStubWorkbookCreditHolds } from "./workbook-credit-holds.js";
+import { createSharedWorkbookCreditHolds } from "./workbook-shared-holds.js";
 
 // Each mismatch logged at error level is an alert.
 const logged = vi.hoisted(() => ({ errors: [] as Array<{ msg: string; fields: Record<string, unknown> }> }));
@@ -141,16 +141,18 @@ describe.skipIf(!hasDatabase)("Workbook credit reconciliation", () => {
     ]);
   });
 
-  it("lists the stand-in system's unsettled holds, and none once released", async () => {
+  it("lists the stored holds that are unsettled, and none once released", async () => {
     const s = await scenario();
     const run = await s.run({ status: "running" });
     await db.update(workbookRuns).set({ startedBy: null }).where(eq(workbookRuns.id, run));
-    const holds = createStubWorkbookCreditHolds(db, { nodeEnv: "test" });
+    const holds = createSharedWorkbookCreditHolds(db);
+    await db.update(workbookRuns).set({ maxCredits: 100 }).where(eq(workbookRuns.id, run));
+    const mine = async () => (await holds.openHolds()).filter((h) => h.workspaceId === s.workspaceId);
     const hold = await holds.reserve({ workspaceId: s.workspaceId, runId: run, chunk: 1, amount: 20 });
     await sql`update workbook_runs set status = 'cancelled' where id = ${run}`;
-    expect((await check(s.workspaceId, { openHolds: holds.openHolds!() })).findings.map((f) => f.problem)).toEqual(["hold_open_after_run"]);
+    expect((await check(s.workspaceId, { openHolds: await mine() })).findings.map((f) => f.problem)).toEqual(["hold_open_after_run"]);
     await holds.release(hold.holdId!);
-    expect(holds.openHolds!()).toEqual([]);
+    expect(await mine()).toEqual([]);
   });
 
   it("counts a difference put right by a compensating entry as corrected, and explains charges of a deleted column", async () => {
@@ -202,7 +204,7 @@ describe.skipIf(!hasDatabase)("Workbook credit reconciliation", () => {
     const alert = logged.errors.find((e) => e.msg === "workbook credit mismatch" && e.fields.workspace_id === s.workspaceId)!;
     expect(alert.fields).toMatchObject({ problem: "charge_for_unbillable_outcome", workbook_id: s.workbookId, run_id: run, operation: "find_phone" });
     const [record] = await db.select().from(creditReconciliationRuns).where(eq(creditReconciliationRuns.id, second.runId!));
-    expect(record!.summary).toMatchObject({ day: expect.any(String), open: expect.any(Number), totals: { holds: "stand_in" } });
+    expect(record!.summary).toMatchObject({ day: expect.any(String), open: expect.any(Number), totals: { holds: "checked" } });
     expect(JSON.stringify(record!.mismatches)).toContain(s.workbookId);
     expect(record!.mismatchCount).toBeGreaterThanOrEqual(1);
     const sent = await db.select().from(notifications).where(and(eq(notifications.userId, admin!.id), eq(notifications.type, RECONCILIATION_NOTIFICATION)));
