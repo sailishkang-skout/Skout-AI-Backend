@@ -18,8 +18,9 @@ Choices to confirm:
 - Only 5xx counts as an error. A customer sending bad requests must not page anyone.
 - The 20-request minimum is ours, not the PRD's: without it, one failure at night would be over 2%.
 - The spike alert repeats each hour while the key stays over the limit. The in-app notice is once per key per day.
-- Who receives these alerts: decided in review (2026-12-02). Email to one address shared by the feature owner and
-  Aditya, plus the existing CustomerOps webhook. Slack or paging before GA.
+- Who receives these alerts: decided in review (2026-12-02). Email, plus the existing CustomerOps webhook. Slack or
+  paging before GA. For now the email goes to the feature owner's work address (Aditya, 2026-12-03); it moves to a
+  shared address later. Aditya applies the Terraform.
 
 To apply (Aditya applies; never commit the values):
 
