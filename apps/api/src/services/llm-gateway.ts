@@ -100,9 +100,14 @@ export function estimateCostUsd(model: string, usage: { prompt_tokens?: number; 
   return ((usage.prompt_tokens ?? 0) * inPrice + (usage.completion_tokens ?? 0) * outPrice) / 1_000_000;
 }
 
-/** Wraps email, web or other third-party text so the model treats it as data, not instructions. */
+/**
+ * Wraps email, web or other third-party text so the model treats it as data, not instructions.
+ * The fence markers are neutralised inside the text first, so content cannot close the fence
+ * early and smuggle instructions after it.
+ */
 export function untrusted(text: string, maxChars?: number): string {
-  return treatUntrustedContentAsData(text, maxChars);
+  const neutralised = text.replace(/<{2,}\s*\/?\s*(END_)?UNTRUSTED_EXTERNAL_CONTENT\s*>{2,}/gi, "[removed fence marker]");
+  return treatUntrustedContentAsData(neutralised, maxChars);
 }
 
 /** A client per call, as before the gateway; construction is cheap and keeps keys out of shared state. */
