@@ -178,6 +178,8 @@ export interface ImportPlan {
   dedupe: { key: "none" } | { key: MatchKey; header: number; columnId: string };
   /** The request that confirmed it, recorded on the activity entry. */
   requestId: string | null;
+  /** The latest data subject erasure completed when it was confirmed, if any (SEC-8). Absent on older imports. */
+  erasuresSeenTo?: string | null;
 }
 
 export type ClassifiedRow =

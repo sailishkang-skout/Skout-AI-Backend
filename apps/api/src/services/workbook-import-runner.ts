@@ -19,6 +19,7 @@ import { removeStaleTempFiles, reportKey, saveStream, withTempFile, type ImportS
 import { recordWorkbookActivity } from "./workbook-activity-log.js";
 import { markRowSuppression } from "./workbook-suppression.service.js";
 import { refreshFormulas } from "./workbook-formulas.service.js";
+import { ERASED_LINE_REASON, emailColumnsOf, erasedSinceConfirmed, screenLine, type ErasedCache } from "./workbook-import-erasure.js";
 
 /**
  * Does a confirmed CSV import (WB2-020).
@@ -87,6 +88,8 @@ interface Run {
   /** Stored on every imported row (PRD ROW-9); a sheet row adds its own identity. */
   source: string;
   keys: KeyIndex | null;
+  /** People erased while this import runs, worked out once each. */
+  erased: ErasedCache;
   /** For a Google Sheets tab: where its identities are kept, and the connection that must stay. */
   sheet?: SheetPlan & { sourceId: string; sheets: SheetsReader };
 }
@@ -137,7 +140,9 @@ async function importChunk(db: Db, run: Run, chunk: Pending[]): Promise<void> {
     const added = run.sheet ? await knownKeys(tx, run.sheet.sourceId, identities) : new Set<string>();
     const remembered: string[] = [];
     let alreadyImported = 0;
-    for (const row of chunk) {
+    const erased = await erasedSinceConfirmed(tx, run.workspaceId, run.importId, run.erased);
+    const emailColumns = emailColumnsOf(run.plan);
+    for (let row of chunk) {
       const report = (kind: Issue["kind"], reason: string) => issues.push({ record: row.record, line: row.line, kind, reason, values: row.values });
       if (row.identity) {
         const { key, repeated } = row.identity;
@@ -153,6 +158,16 @@ async function importChunk(db: Db, run: Run, chunk: Pending[]): Promise<void> {
           alreadyImported += 1;
           continue;
         }
+      }
+      if (erased) {
+        const screened = screenLine(erased, row.values, emailColumns);
+        if (screened.about) {
+          // Reported without a word of what the line held. A sheet row is remembered, so a later pull leaves it too.
+          issues.push({ record: row.record, line: row.line, kind: "skipped", reason: ERASED_LINE_REASON, values: [] });
+          if (row.identity?.key) remembered.push(row.identity.key);
+          continue;
+        }
+        if (screened.cleared) row = { ...row, values: screened.values };
       }
       const outcome = classifyRow(run.plan, row.values);
       if (outcome.kind !== "ready") report(outcome.kind, outcome.reason);
@@ -275,6 +290,7 @@ async function attemptImport(db: Db, storage: ImportStorage, importId: string, d
       importedAt: (record.confirmedAt ?? record.createdAt).toISOString(),
     }),
     keys: plan.dedupe.key === "none" ? null : new KeyIndex(record.workbookId, plan.dedupe.columnId, plan.dedupe.key),
+    erased: new Map(),
     ...(sheet ? { sheet: { ...sheet, sourceId: record.sheetSourceId!, sheets: sheets! } } : {}),
   };
   const done = countsOf(record.counts).processed;

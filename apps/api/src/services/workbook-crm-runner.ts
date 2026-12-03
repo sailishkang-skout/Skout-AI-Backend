@@ -10,6 +10,7 @@ import { CrmSourceError, type CrmPage, type CrmRecordSource } from "./crm-record
 import type { CrmPlan } from "./workbook-crm.service.js";
 import { markRowSuppression } from "./workbook-suppression.service.js";
 import { refreshFormulas } from "./workbook-formulas.service.js";
+import { ERASED_LINE_REASON, emailColumnsOf, erasedSinceConfirmed, screenLine, type ErasedCache } from "./workbook-import-erasure.js";
 
 /**
  * Does a confirmed CRM import (WB2-023) or Apollo import (WB2-024).
@@ -47,6 +48,8 @@ interface Run {
   /** Stored on every imported row (PRD ROW-9). */
   source: string;
   keys: KeyIndex | null;
+  /** People erased while this import runs, worked out once each. */
+  erased: ErasedCache;
   /** The account part of each row's `crm_ref`; null where record ids are the same in every account. */
   refAccount: string | null;
 }
@@ -177,10 +180,18 @@ async function importChunk(db: Db, run: Run, expected: number, chunk: Chunk): Pr
     const keys = new Set<string>();
     const seen = new Set<string>();
     let full = false;
-    chunk.entries.forEach((entry, i) => {
+    const erased = await erasedSinceConfirmed(tx, run.workspaceId, run.importId, run.erased);
+    const emailColumns = emailColumnsOf(run.plan);
+    chunk.entries.forEach((read, i) => {
+      let entry = read;
       const record = expected + i + 1;
       // The report names the CRM record first, then what was read from it.
       const report = (kind: Issue["kind"], reason: string) => issues.push({ record, line: record, kind, reason, values: [entry.id, ...(entry.values ?? [])] });
+      if (erased && entry.values) {
+        const screened = screenLine(erased, entry.values, emailColumns);
+        if (screened.about) return void issues.push({ record, line: record, kind: "skipped", reason: ERASED_LINE_REASON, values: [] });
+        if (screened.cleared) entry = { ...entry, values: screened.values };
+      }
       if (entry.values === null) return report("skipped", `No longer in ${run.plan.crm.providerLabel}`);
       if (here.has(entry.id) || seen.has(entry.id)) return report("duplicate", "This record is already in the workbook");
       seen.add(entry.id);
@@ -265,6 +276,7 @@ export async function importFromCrm(db: Db, access: CrmAccess, workspaceId: stri
     }),
     refAccount: source.globalIds ? null : plan.crm.accountId,
     keys: plan.dedupe.key === "none" ? null : new KeyIndex(record.workbookId, plan.dedupe.columnId, plan.dedupe.key),
+    erased: new Map(),
   };
   // The long first read happens before any lock is taken.
   await run.keys?.refresh(db);
