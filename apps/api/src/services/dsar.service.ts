@@ -188,7 +188,8 @@ export class DsarService {
       await addSuppression(tx, workspaceId, request.subjectEmail, DSAR_ERASURE_REASON);
       const subject = await erasureSubject(tx, workspaceId, known);
       const removed = await eraseFromWorkbooks(tx, actor, subject, changed);
-      await eraseFromApiRecords(tx, workspaceId, subject);
+      // A request covers the person, so the API records go from every workspace, not only this one.
+      await eraseFromApiRecords(tx, workspaceId, subject, { everyWorkspace: true });
       const erasure = { ...removed, ...files };
       await auditErasure(tx, actor, { type: "dsar_request", id: request.id }, erasure);
       return { ...(await this.saveStatus(tx, workspaceId, request.id, "completed", notes)), erasure };
