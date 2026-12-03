@@ -61,9 +61,12 @@ function personIdCodec(): PublicIdCodec | null {
   return secret ? createPublicIdCodec(secret) : null;
 }
 
+/** What a batch item about an erased person becomes: the same shape as a failed email verification. */
+export const ERASED_JOB_RESULT = { email: null, status: null, error: "erased" } as const;
+
 /**
  * Erasure (PRD §9.6): removes what the public API stored about a person: cached data, cached search
- * pages, and saved idempotent responses that name them. The caller suppresses or deletes the person
+ * pages, saved idempotent responses that name them, and their items in finished batch jobs. The caller suppresses or deletes the person
  * too, so a later call doesn't bring them back.
  *
  * `everyWorkspace`: a data subject request covers the person, not just the workspace that received
@@ -108,7 +111,28 @@ export async function eraseFromApiRecords(
         .where(and(everywhere ? undefined : eq(apiIdempotency.workspaceId, workspaceId), or(...names(apiIdempotency.response))))
         .returning({ k: apiIdempotency.key })
     : [];
-  return cached.length + saved.length;
+  // Finished batch jobs keep results for 7 days. The person's items, in the input and the results, are
+  // replaced; the other items stay. A job still running finishes in minutes and is left alone, since its
+  // next write would put the items back.
+  let jobs = 0;
+  if (needles.length) {
+    const hit = (e: SQLWrapper) => sql`(${sql.join(names(e), sql` or `)})`;
+    const erased = JSON.stringify(ERASED_JOB_RESULT);
+    const rows = await db.execute(sql`
+      update api_jobs j
+      set input = case when j.input ? 'items' then jsonb_set(j.input, '{items}', (
+            select coalesce(jsonb_agg(case when ${hit(sql`t.e`)} then 'null'::jsonb else t.e end order by t.n), '[]'::jsonb)
+            from jsonb_array_elements(j.input->'items') with ordinality as t(e, n))) else j.input end,
+          results = case when jsonb_typeof(j.results) = 'array' then (
+            select coalesce(jsonb_agg(case when ${hit(sql`r.e`)} or ${hit(sql`(j.input->'items'->((r.n - 1)::int))`)} then ${erased}::jsonb else r.e end order by r.n), '[]'::jsonb)
+            from jsonb_array_elements(j.results) with ordinality as r(e, n)) else j.results end
+      where j.status not in ('queued', 'running')
+        ${everywhere ? sql`` : sql`and j.workspace_id = ${workspaceId}`}
+        and (${hit(sql`coalesce(j.input, '{}'::jsonb)`)} or ${hit(sql`coalesce(j.results, '[]'::jsonb)`)})
+      returning j.id`);
+    jobs = (rows as unknown as unknown[]).length;
+  }
+  return cached.length + saved.length + jobs;
 }
 
 export interface BillableDatumInput<T> {

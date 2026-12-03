@@ -138,6 +138,25 @@ maybe("30-day cache-hit rule (PAPI-034, CRED-4)", () => {
       for (const [key, e] of [["named", email], ["unrelated", other]] as const)
         await db.insert(schema.apiIdempotency).values({ workspaceId: w.ws, key, requestHash: "h", response: { data: { email: e } }, statusCode: 200 });
     }
+    // Batch jobs in the other workspace: a finished one naming the person among others, and one still running.
+    const job = (status: string) =>
+      db
+        .insert(schema.apiJobs)
+        .values({
+          workspaceId: b.ws,
+          requestId: randomUUID(),
+          operation: "emails.verify",
+          status,
+          totalItems: 2,
+          input: { items: [email, other], pricePerItem: 1 },
+          results: [
+            { email, status: "valid" },
+            { email: other, status: "valid" },
+          ],
+        })
+        .returning({ id: schema.apiJobs.id });
+    const [finished] = await job("completed");
+    const [running] = await job("running");
     const [user] = await db.insert(schema.users).values({ email: `actor-${randomUUID()}@test.com` }).returning();
     const [request] = await db
       .insert(schema.dataSubjectRequests)
@@ -158,6 +177,15 @@ maybe("30-day cache-hit rule (PAPI-034, CRED-4)", () => {
     expect(await left(a.ws)).toEqual(["company:acme.test", "person:p-other", "unrelated"]);
     // The request covers the person, so another customer's copies go too. Their unrelated search pages stay.
     expect(await left(b.ws)).toEqual(["company:acme.test", "person:p-other", "search:abc:1", "unrelated"]);
+    const jobRow = async (id: string) => (await db.select().from(schema.apiJobs).where(eq(schema.apiJobs.id, id)))[0]!;
+    const done = await jobRow(finished!.id);
+    expect(done.input).toEqual({ items: [null, other], pricePerItem: 1 });
+    expect(done.results).toEqual([
+      { email: null, status: null, error: "erased" },
+      { email: other, status: "valid" },
+    ]);
+    // A running job writes its results again on its next step, so it is left alone.
+    expect((await jobRow(running!.id)).input).toEqual({ items: [email, other], pricePerItem: 1 });
     await db.delete(schema.workspaces).where(eq(schema.workspaces.id, a.ws));
     await db.delete(schema.users).where(eq(schema.users.id, user!.id));
   });
