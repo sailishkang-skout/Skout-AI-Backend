@@ -27,6 +27,7 @@ const WRITE = ["POST", "PUT", "PATCH", "DELETE"] as const;
 export const ROUTE_PERMISSIONS: readonly RoutePermissionRule[] = [
   // Agent governance and automation: who may change what runs without a person.
   { methods: ["PUT"], path: "/automation-policy*", permission: "automation:manage" },
+  { methods: ["PUT"], path: "/autonomy*", permission: "automation:manage" },
   { methods: ["PUT"], path: "/ai/draft-auto-approve-settings", permission: "automation:manage" },
   { methods: WRITE, path: "/activation-rules*", permission: "automation:manage" },
   { methods: WRITE, path: "/automations*", permission: "automation:manage" },

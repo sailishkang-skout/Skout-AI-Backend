@@ -12,7 +12,10 @@ vi.mock("./personalize.service.js", () => ({
 }));
 
 // These tests cover unattended execution: the workspace set activation_rule.fire to "auto".
-vi.mock("./policy-gateway.service.js", () => ({ getActionMode: vi.fn().mockResolvedValue("auto") }));
+vi.mock("./policy-gateway.service.js", () => ({
+  getActionMode: vi.fn().mockResolvedValue("auto"),
+  classifyAndRecord: vi.fn().mockResolvedValue({ outcome: "allowed", mode: "auto", decisionId: "d-1" }),
+}));
 
 const { executeActivationRules } = await import("./activation-rules.service.js");
 

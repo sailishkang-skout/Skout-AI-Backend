@@ -42,6 +42,21 @@ import { createCountryIndustryTamService } from "./country-industry-tam.service.
 import { classifyAndRecord, copilotToolActionKey, type ClassifyResult } from "./policy-gateway.service.js";
 import { MUTATING_TOOL_NAMES, type ToolActionPreview } from "./intelligence-layer.service.js";
 import { consumeToolPreview, issueToolPreview } from "./tool-preview-store.js";
+import { claimApproval, completeApproval, COPILOT_APPROVAL_TTL_MS, createApprovalRequest, type ApprovalKind } from "./approval-requests.service.js";
+
+/** Phase C — how each Copilot action appears in the approvals inbox. */
+const COPILOT_APPROVAL_META: Record<string, { kind: ApprovalKind; requiredPermission: string | null }> = {
+  enroll_list: { kind: "enroll", requiredPermission: "sequences:send" },
+  create_outbound_sequence: { kind: "content", requiredPermission: "sequences:manage" },
+  draft_content: { kind: "content", requiredPermission: null },
+  start_enrichment_run: { kind: "enrichment_spend", requiredPermission: "enrichment.run" },
+};
+
+/** A real database (approvals are stored in Postgres) vs. a test double or none (in-memory fallback). */
+function persistsApprovals(db: Db | null): db is Db {
+  const d = db as unknown as { insert?: unknown; update?: unknown } | null;
+  return Boolean(d && typeof d.insert === "function" && typeof d.update === "function");
+}
 
 export interface ActionPreview {
   toolName: string;
@@ -1292,11 +1307,39 @@ export function createWorkspaceToolRunner(
     getPendingToolPreview: () => pendingToolPreview,
     async confirmPreview(previewId) {
       if (!userId) return { ok: false, status: 403, error: "actor_unknown" };
-      const taken = consumeToolPreview({ previewId, workspaceId, userId });
-      if (!taken.ok) {
-        return { ok: false, status: taken.error === "preview_expired" ? 410 : 404, error: taken.error };
+      let toolName: string;
+      let storedArgs: Record<string, unknown>;
+      let payloadHash: string;
+      let approvalId: string | null = null;
+      if (persistsApprovals(db)) {
+        // Phase C — the preview is an approval request: one-shot, owner-only, payload-hash bound.
+        const claimed = await claimApproval(db, { workspaceId, approvalId: previewId, userId });
+        if (!claimed.ok) {
+          const map = {
+            not_found: [404, "preview_not_found"],
+            not_yours: [404, "preview_not_yours"],
+            not_pending: [404, "preview_not_found"],
+            expired: [410, "preview_expired"],
+            payload_changed: [409, "preview_changed"],
+          } as const;
+          const [status, error] = map[claimed.error];
+          return { ok: false, status: status as 404 | 410, error };
+        }
+        if (!claimed.approval.actionKey.startsWith("copilot.")) return { ok: false, status: 404, error: "preview_not_found" };
+        toolName = claimed.approval.actionKey.slice("copilot.".length);
+        storedArgs = claimed.approval.payload as Record<string, unknown>;
+        payloadHash = claimed.approval.payloadHash;
+        approvalId = claimed.approval.id;
+      } else {
+        const taken = consumeToolPreview({ previewId, workspaceId, userId });
+        if (!taken.ok) {
+          return { ok: false, status: taken.error === "preview_expired" ? 410 : 404, error: taken.error };
+        }
+        ({ toolName, args: storedArgs, payloadHash } = taken.preview);
       }
-      const { toolName, args: storedArgs, payloadHash } = taken.preview;
+      const settle = async (status: "executed" | "failed", result: unknown) => {
+        if (approvalId && persistsApprovals(db)) await completeApproval(db, approvalId, { status, result }).catch(() => undefined);
+      };
       const handler = handlers[toolName];
       if (!handler || !MUTATING_TOOL_NAMES.has(toolName)) return { ok: false, status: 404, error: "unknown_tool" };
       if (agent === "cro" && !CRO_AGENT_TOOLS.has(toolName)) return { ok: false, status: 403, error: "tool_not_available_for_agent" };
@@ -1317,17 +1360,23 @@ export function createWorkspaceToolRunner(
           // Fail closed: no policy record, no side effect.
           const message = err instanceof Error ? err.message : String(err);
           log.warn("policy check failed at confirm", { tool: toolName, workspaceId, err: message });
+          await settle("failed", { error: "policy_unavailable" });
           return { ok: false, status: 503, error: "policy_unavailable" };
         }
-        if (policy.deniedBy === "role") return { ok: false, status: 403, error: "not_allowed_for_your_role" };
+        if (policy.deniedBy) {
+          await settle("failed", { error: policy.deniedBy });
+          return { ok: false, status: 403, error: policy.deniedBy === "role" ? "not_allowed_for_your_role" : `refused_${policy.deniedBy}` };
+        }
         decisionId = policy.decisionId;
       }
       try {
         const result = await handler(storedArgs);
+        await settle("executed", { output: result });
         return { ok: true, toolName, output: serialize(result), decisionId };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.warn("confirmed workspace tool failed", { tool: toolName, workspaceId, err: message });
+        await settle("failed", { error: message });
         return { ok: true, toolName, output: serialize({ error: message }), decisionId };
       }
     },
@@ -1364,6 +1413,8 @@ export function createWorkspaceToolRunner(
               workspaceId,
               actionKey,
               actorUserId: userId,
+              // The model is acting for the user: an agent actor, refused the §8.3 namespaces.
+              actorType: "agent",
               detail: { tool: name, stage: "preview", preview: preview as unknown as Record<string, unknown> },
             });
           } catch (err) {
@@ -1374,13 +1425,32 @@ export function createWorkspaceToolRunner(
         if (policy?.deniedBy === "role") {
           return serialize({ error: "not_allowed_for_your_role", actionKey });
         }
+        if (policy?.deniedBy) {
+          return serialize({ error: `not_allowed_${policy.deniedBy}`, actionKey });
+        }
 
         const needsConfirm = requiresConfirmation(preview);
         // Auto mode runs without a confirm only when an admin set this action to "auto".
         const autoAllowed = autoModeRequested && policy?.outcome === "allowed";
         if (needsConfirm && !autoAllowed) {
           // Without a known user the preview is shown but cannot be confirmed (no previewId).
-          if (userId) {
+          if (userId && persistsApprovals(db)) {
+            const meta = COPILOT_APPROVAL_META[name] ?? { kind: "content" as const, requiredPermission: null };
+            const approval = await createApprovalRequest(db, {
+              workspaceId,
+              kind: meta.kind,
+              actionKey: `copilot.${name}`,
+              policyKey: actionKey,
+              requestedBy: { type: "agent", id: `copilot:${agent}` },
+              decidableByUserId: userId,
+              payload: execArgs,
+              preview: preview as unknown as Record<string, unknown>,
+              policyDecisionId: policy?.decisionId ?? null,
+              requiredPermission: meta.requiredPermission,
+              ttlMs: COPILOT_APPROVAL_TTL_MS,
+            });
+            pendingToolPreview = { ...preview, args: approval.payload as Record<string, unknown>, previewId: approval.id };
+          } else if (userId) {
             const stored = issueToolPreview({ workspaceId, userId, toolName: name, args: execArgs });
             pendingToolPreview = { ...preview, args: stored.args, previewId: stored.previewId };
           }

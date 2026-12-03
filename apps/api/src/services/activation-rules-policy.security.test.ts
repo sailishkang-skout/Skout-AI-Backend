@@ -9,7 +9,17 @@ const enrollMock = vi.fn().mockResolvedValue({ enrolled: 1 });
 vi.mock("./sequence.service.js", () => ({ buildSequenceService: vi.fn(() => ({ enroll: enrollMock })) }));
 vi.mock("./personalize.service.js", () => ({ personalizeProspect: vi.fn() }));
 const getActionMode = vi.fn();
-vi.mock("./policy-gateway.service.js", () => ({ getActionMode: (...a: unknown[]) => getActionMode(...a) }));
+const classifyAndRecord = vi.fn();
+vi.mock("./policy-gateway.service.js", () => ({
+  getActionMode: (...a: unknown[]) => getActionMode(...a),
+  classifyAndRecord: (...a: unknown[]) => classifyAndRecord(...a),
+}));
+const createApprovalRequest = vi.fn().mockResolvedValue({ id: "apr-1" });
+const settleApprovalByPayload = vi.fn().mockResolvedValue(undefined);
+vi.mock("./approval-requests.service.js", () => ({
+  createApprovalRequest: (...a: unknown[]) => createApprovalRequest(...a),
+  settleApprovalByPayload: (...a: unknown[]) => settleApprovalByPayload(...a),
+}));
 
 const { executeActivationRules, ruleFiringDecision, approveHeldRuleRun } = await import("./activation-rules.service.js");
 
@@ -43,7 +53,12 @@ function makeDb(opts: { pendingHold?: boolean } = {}) {
       c.limit = vi.fn().mockResolvedValue(opts.pendingHold ? [{ id: "run-0" }] : []);
       return c;
     }),
-    insert: vi.fn(() => ({ values: vi.fn(async (v: unknown) => void inserted.push(v)) })),
+    insert: vi.fn(() => ({
+      values: vi.fn((v: unknown) => {
+        inserted.push(v);
+        return Object.assign(Promise.resolve(), { returning: async () => [{ id: "run-new" }] });
+      }),
+    })),
   };
   return { db, inserted };
 }
@@ -51,6 +66,9 @@ function makeDb(opts: { pendingHold?: boolean } = {}) {
 beforeEach(() => {
   enrollMock.mockClear();
   getActionMode.mockReset();
+  classifyAndRecord.mockReset().mockResolvedValue({ outcome: "allowed", mode: "auto", decisionId: "d-1" });
+  createApprovalRequest.mockClear();
+  settleApprovalByPayload.mockClear();
 });
 
 describe("ruleFiringDecision", () => {
@@ -76,6 +94,28 @@ describe("executeActivationRules under the Policy Gateway", () => {
     expect(enrollMock).not.toHaveBeenCalled();
     expect(out).toMatchObject({ matched: 1, executed: 0, held: 1 });
     expect(inserted).toEqual([expect.objectContaining({ workspaceId: "ws-1", actionTaken: "proposed:enroll_sequence" })]);
+    // Phase C: the held firing also waits in the approvals inbox.
+    expect(createApprovalRequest).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ actionKey: "activation_rule.run", kind: "enroll", payload: expect.objectContaining({ runId: "run-new" }) })
+    );
+  });
+
+  it("Phase C: an unattended firing held by the kill switch or daily cap is held, not run", async () => {
+    getActionMode.mockResolvedValue("auto");
+    classifyAndRecord.mockResolvedValue({ outcome: "denied", mode: "auto", decisionId: "d-1", heldBy: "kill_switch" });
+    const { db } = makeDb();
+    const out = await executeActivationRules(db as never, {} as Env, "ws-1", "p-1", 90);
+    expect(enrollMock).not.toHaveBeenCalled();
+    expect(out).toMatchObject({ executed: 0, held: 1 });
+  });
+
+  it("Phase C: autonomy Level 0 (off) neither runs nor holds", async () => {
+    getActionMode.mockResolvedValue("off");
+    const { db, inserted } = makeDb();
+    const out = await executeActivationRules(db as never, {} as Env, "ws-1", "p-1", 90);
+    expect(out).toMatchObject({ executed: 0, held: 0 });
+    expect(inserted).toEqual([]);
   });
 
   it("does not record a second hold while one is pending for the same rule and prospect", async () => {
@@ -130,7 +170,8 @@ describe("approveHeldRuleRun", () => {
     const { db, updates } = approveDb({ id: "run-1", ruleId: "rule-1", prospectId: "p-1", actionTaken: "proposed:enroll_sequence", reversedAt: null }, true);
     await expect(approveHeldRuleRun(db as never, {} as Env, "ws-1", "run-1")).resolves.toEqual({ status: "approved" });
     expect(enrollMock).toHaveBeenCalledTimes(1);
-    expect(updates.at(-1)).toEqual({ actionTaken: "enroll_sequence" });
+    expect(updates).toContainEqual({ actionTaken: "enroll_sequence" });
+    expect(settleApprovalByPayload).toHaveBeenCalledWith(expect.anything(), "ws-1", "activation_rule.run", { runId: "run-1" }, expect.objectContaining({ status: "executed" }));
   });
 
   it("refuses a run that already ran or was dismissed", async () => {
