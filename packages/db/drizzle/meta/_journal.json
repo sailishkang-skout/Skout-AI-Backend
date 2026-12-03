@@ -1541,6 +1541,13 @@
       "when": 1800600006000,
       "tag": "0211_approval_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 226,
+      "version": "7",
+      "when": 1800600007000,
+      "tag": "0212_attention_and_account_briefs",
+      "breakpoints": true
     }
   ]
 }

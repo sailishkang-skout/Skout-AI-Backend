@@ -40,7 +40,8 @@ export type LlmPurpose =
   | "nl_search"
   | "regional_intel"
   | "workbook_ai"
-  | "automation_ai";
+  | "automation_ai"
+  | "account_brief";
 
 export const DEFAULT_MODEL = "openai/gpt-4o-mini";
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";

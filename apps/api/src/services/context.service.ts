@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, scopedById, scopedTo } from "@skout/db";
 import { listSignalsForEntity } from "./signal.service.js";
@@ -30,7 +30,7 @@ const {
 export type FactAssertion = "verified" | "inferred" | "untrusted";
 
 export interface ContextFact {
-  kind: "entity" | "company" | "activity" | "task" | "meeting" | "score" | "signal" | "conversation";
+  kind: "entity" | "company" | "person" | "deal" | "activity" | "task" | "meeting" | "score" | "signal" | "conversation";
   text: string;
   assertion: FactAssertion;
   /** table:id the fact was read from, for provenance. */
@@ -38,7 +38,11 @@ export interface ContextFact {
   observedAt?: string;
 }
 
-export type ContextEntity = { type: "contact"; id: string } | { type: "deal"; id: string } | { type: "prospect"; id: string };
+export type ContextEntity =
+  | { type: "contact"; id: string }
+  | { type: "deal"; id: string }
+  | { type: "prospect"; id: string }
+  | { type: "company"; id: string };
 
 export interface EntityContext {
   label: string;
@@ -54,6 +58,7 @@ export async function buildEntityContext(
   input: { workspaceId: string; entity: ContextEntity; include?: { conversations?: boolean } }
 ): Promise<EntityContext | null> {
   const { workspaceId, entity } = input;
+  if (entity.type === "company") return buildCompanyContext(db, workspaceId, entity.id, input.include?.conversations !== false);
   const facts: ContextFact[] = [];
   let label = "";
   let contactId: string | null = null;
@@ -188,6 +193,78 @@ export async function buildEntityContext(
   }
 
   return { label, refs: { contactId, companyId, prospectId }, facts };
+}
+
+/**
+ * Phase D / N4 — an account: the company record, its people, open deals, recent activity,
+ * account-level signals, and its contacts' latest conversations.
+ */
+async function buildCompanyContext(db: Db, workspaceId: string, companyId: string, conversations: boolean): Promise<EntityContext | null> {
+  const [company] = await db.select().from(companies).where(scopedById(companies, workspaceId, companyId)).limit(1);
+  if (!company) return null;
+  const facts: ContextFact[] = [
+    {
+      kind: "entity",
+      assertion: "verified",
+      source: `companies:${company.id}`,
+      text: `Account: ${company.name}${company.domain ? ` (${company.domain})` : ""}${company.industry ? `, industry: ${company.industry}` : ""}, status: ${company.status}`,
+    },
+  ];
+
+  const people = await db
+    .select({ id: contacts.id, firstName: contacts.firstName, lastName: contacts.lastName, title: contacts.title, sourceProspectId: contacts.sourceProspectId })
+    .from(contacts)
+    .where(scopedTo(contacts, workspaceId, eq(contacts.companyId, company.id), isNull(contacts.deletedAt)))
+    .limit(10);
+  for (const p of people) {
+    facts.push({ kind: "person", assertion: "verified", source: `contacts:${p.id}`, text: `Person: ${`${p.firstName} ${p.lastName ?? ""}`.trim()}, ${p.title ?? "title unknown"}` });
+  }
+
+  const openDeals = await db
+    .select()
+    .from(deals)
+    .where(scopedTo(deals, workspaceId, eq(deals.companyId, company.id), eq(deals.status, "open"), isNull(deals.deletedAt)))
+    .limit(5);
+  for (const d of openDeals) {
+    facts.push({
+      kind: "deal",
+      assertion: "verified",
+      source: `deals:${d.id}`,
+      text: `Open deal: ${d.name}, amount ${d.amount ?? "unknown"} ${d.currency ?? ""}${d.closeDate ? `, close date ${d.closeDate}` : ""}`.trim(),
+    });
+  }
+
+  const recent = await db
+    .select()
+    .from(activities)
+    .where(scopedTo(activities, workspaceId, eq(activities.entityType, "company"), eq(activities.entityId, company.id)))
+    .orderBy(desc(activities.occurredAt))
+    .limit(5);
+  for (const a of recent) {
+    facts.push({
+      kind: "activity",
+      assertion: "verified",
+      source: `activities:${a.id}`,
+      observedAt: a.occurredAt.toISOString(),
+      text: `Activity [${day(a.occurredAt)}] ${a.activityType}${a.subject ? `: ${a.subject}` : ""}`,
+    });
+  }
+
+  if (company.sourceProspectCompanyId) {
+    const companySignals = await listSignalsForEntity(db, company.sourceProspectCompanyId, { workspaceId, entityType: "company", limit: 20 });
+    const types = [...new Set(companySignals.map((s) => s.signalType))];
+    if (types.length > 0) {
+      facts.push({ kind: "signal", assertion: "inferred", source: `signals:company:${company.sourceProspectCompanyId}`, text: `Account signals: ${types.join(", ")}` });
+    }
+  }
+
+  if (conversations) {
+    for (const p of people.filter((x) => x.sourceProspectId).slice(0, 3)) {
+      facts.push(...(await conversationFacts(db, workspaceId, p.sourceProspectId!)));
+    }
+  }
+
+  return { label: company.name, refs: { contactId: null, companyId: company.id, prospectId: null }, facts };
 }
 
 /** The prospect's latest threads: status and tag (inferred), and the last inbound text (untrusted). */
