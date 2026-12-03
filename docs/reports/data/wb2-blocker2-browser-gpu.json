@@ -1,0 +1,279 @@
+{
+  "mode": "gpu",
+  "concurrentRun": false,
+  "viewport": "1440x900",
+  "rows": 100000,
+  "browser": "Chromium 149.0.7827.55 (headless)",
+  "openToFirstRowsMs": 878,
+  "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+  "memory": [
+    {
+      "at": "opened",
+      "heapUsedMB": 9,
+      "domNodes": 749,
+      "listeners": 483
+    },
+    {
+      "at": "after flinging",
+      "heapUsedMB": 99,
+      "domNodes": 750,
+      "listeners": 484
+    },
+    {
+      "at": "after jumps",
+      "heapUsedMB": 102,
+      "domNodes": 751,
+      "listeners": 485
+    },
+    {
+      "at": "end",
+      "heapUsedMB": 104,
+      "domNodes": 778,
+      "listeners": 619
+    }
+  ],
+  "idle": {
+    "seconds": 3,
+    "frames": 179,
+    "fps": 60,
+    "frameMs": {
+      "p50": 16.7,
+      "p95": 17.5,
+      "p99": 17.6,
+      "max": 17.6
+    },
+    "framesOver25msPct": 0,
+    "longTasks": {
+      "count": 0,
+      "totalMs": 0,
+      "maxMs": 0
+    },
+    "rowsScrolled": 0,
+    "windowRequests": 0,
+    "windowRequestMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    },
+    "changeRequests": 0
+  },
+  "steady scroll": {
+    "seconds": 15,
+    "frames": 900,
+    "fps": 60,
+    "frameMs": {
+      "p50": 16.7,
+      "p95": 17.5,
+      "p99": 17.7,
+      "max": 17.7
+    },
+    "framesOver25msPct": 0,
+    "longTasks": {
+      "count": 0,
+      "totalMs": 0,
+      "maxMs": 0
+    },
+    "rowsScrolled": 349,
+    "windowRequests": 3,
+    "windowRequestMs": {
+      "p50": 49,
+      "p95": 286,
+      "max": 286
+    },
+    "changeRequests": 0
+  },
+  "fast scroll": {
+    "seconds": 20,
+    "frames": 1200,
+    "fps": 60,
+    "frameMs": {
+      "p50": 16.7,
+      "p95": 17.5,
+      "p99": 17.7,
+      "max": 18.4
+    },
+    "framesOver25msPct": 0,
+    "longTasks": {
+      "count": 0,
+      "totalMs": 0,
+      "maxMs": 0
+    },
+    "rowsScrolled": 3409,
+    "windowRequests": 34,
+    "windowRequestMs": {
+      "p50": 51,
+      "p95": 103,
+      "max": 108
+    },
+    "changeRequests": 1
+  },
+  "fling": {
+    "seconds": 30,
+    "frames": 1805,
+    "fps": 60,
+    "frameMs": {
+      "p50": 16.7,
+      "p95": 17.6,
+      "p99": 17.7,
+      "max": 34.1
+    },
+    "framesOver25msPct": 0.06,
+    "longTasks": {
+      "count": 0,
+      "totalMs": 0,
+      "maxMs": 0
+    },
+    "rowsScrolled": 35795,
+    "windowRequests": 358,
+    "windowRequestMs": {
+      "p50": 29,
+      "p95": 94,
+      "max": 298
+    },
+    "changeRequests": 1,
+    "cpuProfile": {
+      "file": "wb2-blocker2-browser-gpu-fling.cpuprofile.gz",
+      "kB": 75,
+      "topSelfPct": [
+        [
+          "(idle)",
+          88.6
+        ],
+        [
+          "(program)",
+          4.1
+        ],
+        [
+          "fillText",
+          0.7
+        ],
+        [
+          "(garbage collector)",
+          0.7
+        ],
+        [
+          "(anonymous) 5609.4ebca0e5d560a59b.js:1",
+          0.5
+        ],
+        [
+          "sZ 4962c069-793eec81533a2d05.js:0",
+          0.4
+        ],
+        [
+          "(anonymous) page-0834636aacca0ed9.js:0",
+          0.3
+        ],
+        [
+          "u 9537-201e39c19fd43434.js:1",
+          0.3
+        ],
+        [
+          "x 9537-201e39c19fd43434.js:1",
+          0.2
+        ],
+        [
+          "fetch",
+          0.2
+        ],
+        [
+          "lN page-0834636aacca0ed9.js:0",
+          0.2
+        ],
+        [
+          "(anonymous) 4962c069-793eec81533a2d05.js:0",
+          0.2
+        ]
+      ]
+    }
+  },
+  "sideways": {
+    "seconds": 10,
+    "frames": 601,
+    "fps": 60,
+    "frameMs": {
+      "p50": 16.7,
+      "p95": 17.7,
+      "p99": 17.7,
+      "max": 21.6
+    },
+    "framesOver25msPct": 0,
+    "longTasks": {
+      "count": 0,
+      "totalMs": 0,
+      "maxMs": 0
+    },
+    "rowsScrolled": 0,
+    "windowRequests": 0,
+    "windowRequestMs": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    },
+    "changeRequests": 1
+  },
+  "jumps": [
+    {
+      "row": 50000,
+      "ms": 114,
+      "wasCached": false
+    },
+    {
+      "row": 99000,
+      "ms": 130,
+      "wasCached": false
+    },
+    {
+      "row": 200,
+      "ms": 28,
+      "wasCached": true
+    },
+    {
+      "row": 75000,
+      "ms": 149,
+      "wasCached": false
+    },
+    {
+      "row": 25000,
+      "ms": 32,
+      "wasCached": true
+    },
+    {
+      "row": 90000,
+      "ms": 80,
+      "wasCached": false
+    },
+    {
+      "row": 10000,
+      "ms": 32,
+      "wasCached": true
+    },
+    {
+      "row": 60000,
+      "ms": 97,
+      "wasCached": false
+    }
+  ],
+  "searchTypedToRowsMs": [
+    {
+      "word": "Acme",
+      "ms": 1088
+    },
+    {
+      "word": "Sharma",
+      "ms": 802
+    },
+    {
+      "word": "Berlin",
+      "ms": 1120
+    }
+  ],
+  "export": {
+    "clickToVisibleProgressMs": 121,
+    "clickToReadyShownMs": 12554,
+    "downloadClickToFileSavedMs": 131,
+    "clickToFileSavedWithImmediateDownloadMs": 12685,
+    "megabytes": 30.4,
+    "shownPolledEveryMs": 2000
+  },
+  "pageErrors": []
+}
