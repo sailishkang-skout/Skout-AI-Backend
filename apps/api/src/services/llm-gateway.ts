@@ -23,27 +23,30 @@ const log = createLogger("llm-gateway");
  * Call sites keep OpenAI's request/response shapes, so migrating one is a small diff.
  */
 
-export type LlmPurpose =
-  | "copilot_chat"
-  | "email_generate"
-  | "sequence_generate"
-  | "step_suggest"
-  | "reply_tag"
-  | "budget_freeze"
-  | "ooo_detect"
-  | "next_best_action"
-  | "call_notes"
-  | "cops_rationale"
-  | "enrichment_score"
-  | "import_extract"
-  | "linkedin_voice"
-  | "nl_search"
-  | "regional_intel"
-  | "workbook_ai"
-  | "automation_ai"
-  | "account_brief"
-  | "workflow_draft"
-  | "copilot_plan";
+export const LLM_PURPOSES = [
+  "copilot_chat",
+  "email_generate",
+  "sequence_generate",
+  "step_suggest",
+  "reply_tag",
+  "budget_freeze",
+  "ooo_detect",
+  "next_best_action",
+  "call_notes",
+  "cops_rationale",
+  "enrichment_score",
+  "import_extract",
+  "linkedin_voice",
+  "nl_search",
+  "regional_intel",
+  "workbook_ai",
+  "automation_ai",
+  "account_brief",
+  "workflow_draft",
+  "copilot_plan",
+] as const;
+
+export type LlmPurpose = (typeof LLM_PURPOSES)[number];
 
 export const DEFAULT_MODEL = "openai/gpt-4o-mini";
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";

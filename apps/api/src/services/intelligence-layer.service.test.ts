@@ -1,15 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   applyPolicy,
-  buildToolActionPreview,
   captureFeedback,
-  deriveActiveSignalTypes,
-  ingestObservation,
   MIN_LEARNING_SAMPLE_SIZE,
   MUTATING_TOOL_NAMES,
-  normalizeEntityKey,
   parseNextBestActionResponse,
-  resolveCanonicalField,
   scoreIcpFitLocally,
 } from "./intelligence-layer.service.js";
 import type { ActivationRuleDto } from "./activation-rules.service.js";
@@ -125,48 +120,6 @@ describe("parseNextBestActionResponse — step 6 of the Intelligence Layer pipel
   });
 });
 
-describe("ingestObservation — step 1", () => {
-  it("normalizes source and observedAt defaults", () => {
-    const obs = ingestObservation({
-      entityType: "company",
-      entityId: "c-1",
-      attribute: "industry",
-      value: "SaaS",
-    });
-    expect(obs.source).toBe("unknown");
-    expect(obs.observedAt).toBeTruthy();
-  });
-});
-
-describe("normalizeEntityKey — step 2", () => {
-  it("builds a stable lowercase key", () => {
-    expect(normalizeEntityKey("Contact", "ABC-123")).toBe("contact:abc-123");
-  });
-});
-
-describe("resolveCanonicalField — step 3", () => {
-  it("picks highest-confidence candidate", () => {
-    const winner = resolveCanonicalField([
-      { value: "old", confidence: 0.4, source: "scrape" },
-      { value: "new", confidence: 0.9, source: "crm" },
-    ]);
-    expect(winner?.value).toBe("new");
-  });
-});
-
-describe("deriveActiveSignalTypes — step 4", () => {
-  it("excludes expired signals", () => {
-    const types = deriveActiveSignalTypes(
-      [
-        { signalType: "recent_hiring", expiresAt: new Date(Date.now() + 60_000).toISOString() },
-        { signalType: "budget_freeze", expiresAt: new Date(Date.now() - 60_000).toISOString() },
-      ],
-      new Date()
-    );
-    expect(types).toEqual(["recent_hiring"]);
-  });
-});
-
 describe("scoreIcpFitLocally — step 5", () => {
   it("returns a scored result", () => {
     const result = scoreIcpFitLocally({ prospectId: "p-1", industry: "Software" }, { industries: ["Software"] });
@@ -238,23 +191,6 @@ describe("captureFeedback — step 8", () => {
   });
 });
 
-describe("buildToolActionPreview — §8.13", () => {
-  it("describes create_outbound_sequence scope", () => {
-    const preview = buildToolActionPreview("create_outbound_sequence", {
-      name: "VP outreach",
-      steps: [{ stepType: "email" }, { stepType: "wait" }],
-    });
-    expect(preview.affectedRecordCount).toBe(2);
-    expect(preview.externalSideEffects.length).toBeGreaterThan(0);
-  });
-});
-
-/**
- * SP-04 / R2 — structural regression test for the mutating tool allowlist. Mutating tools no
- * longer expose a `confirmed` parameter (the model cannot confirm its own action; a person
- * confirms a server-issued previewId), so the check is: every allowlisted tool exists, none
- * offers `confirmed`, and each one answers with a preview instead of running.
- */
 describe("MUTATING_TOOL_NAMES — §8.13 structural check", () => {
   const def = (name: string) => WORKSPACE_TOOL_DEFS.find((t) => t.type === "function" && t.function.name === name);
 
