@@ -130,6 +130,13 @@ export const INTEGRATION_PROVIDERS = [
     category: "gtm_import",
     docsUrl: "https://developer.apollo.io/keys/",
   },
+  {
+    id: "pipedrive",
+    name: "Pipedrive",
+    description: "Import people and organizations into workbooks, and push workbook rows to Pipedrive",
+    category: "gtm_import",
+    docsUrl: "https://pipedrive.readme.io/docs/how-to-find-the-api-token",
+  },
 ] as const satisfies readonly (EnrichmentProvider | MessagingProvider | GtmImportProvider)[];
 
 export type IntegrationProviderId = (typeof INTEGRATION_PROVIDERS)[number]["id"];
