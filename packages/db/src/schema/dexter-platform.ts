@@ -23,6 +23,8 @@ export const automationPolicies = pgTable(
      * every member. Workspace owners are always allowed, so a workspace cannot lock itself out.
      */
     allowedRoleIds: jsonb("allowed_role_ids"),
+    /** Phase C — optional limits for unattended runs, e.g. { dailyCap: 50 }. */
+    limits: jsonb("limits").notNull().default({}),
     updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

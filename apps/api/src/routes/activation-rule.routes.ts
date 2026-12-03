@@ -95,7 +95,7 @@ export async function activationRuleRoutes(app: FastifyInstance) {
     }
     const { runId } = request.params as { runId: string };
     try {
-      const result = await approveHeldRuleRun(app.db, app.config, request.workspaceId, runId);
+      const result = await approveHeldRuleRun(app.db, app.config, request.workspaceId, runId, request.userId);
       if (result.status === "not_found") return reply.code(404).send(errorResponse("Run not found", 404));
       if (result.status === "not_pending") return reply.code(409).send(errorResponse("This run is not waiting for approval", 409));
       return reply.send({ data: result });
