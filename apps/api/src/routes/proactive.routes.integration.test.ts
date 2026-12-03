@@ -41,7 +41,6 @@ describe("Phase D routes", () => {
       .values({ workspaceId: ws, companyId, firstName: "Ada", lastName: "Lovelace", title: "VP Sales", ownerId: rep, sourceProspectId: prospectId })
       .returning();
     contactId = p!.id;
-    await db.insert(schema.deals).values({ workspaceId: ws, companyId, name: "Acme expansion", amount: "50000", currency: "USD" }).catch(() => undefined);
 
     app = Fastify();
     app.decorate("db", db);
