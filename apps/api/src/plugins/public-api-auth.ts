@@ -4,7 +4,13 @@ import { and, eq } from "drizzle-orm";
 import { schema } from "@skout/db";
 import { isPublicApiPath, PUBLIC_API_PREFIX } from "../routes/public-api.routes.js";
 import { publicApiError, publicRequestId, type PublicApiErrorCode } from "../public-api/errors.js";
-import { verifyPublicApiKey, verifySignedPublicApiKey, type ApiKeyType, type VerifyResult } from "../services/public-api-keys.service.js";
+import {
+  parsePublicApiKey,
+  verifyPublicApiKey,
+  verifySignedPublicApiKey,
+  type ApiKeyType,
+  type VerifyResult,
+} from "../services/public-api-keys.service.js";
 import { subscriptionAccessBlock } from "../services/cops-subscription-access.js";
 import { getRedis, isRedisAvailable } from "../lib/redis.js";
 import { createMemoryFailedAuthLimiter, createRedisFailedAuthLimiter, type FailedAuthLimiter } from "../lib/failed-auth-limiter.js";
@@ -34,6 +40,8 @@ declare module "fastify" {
     };
     /** The body hash a signed request was signed with; the body is checked against it once read (F-6). */
     signedContentSha256?: string;
+    /** The key id of that signed request, to count a body mismatch against the key (PT-6). */
+    signedKeyId?: string;
   }
 }
 
@@ -76,6 +84,18 @@ export function ipAllowed(ip: string, allowlist: string[]): boolean {
     }
   }
   return list.check(addr, family === 6 ? "ipv6" : "ipv4");
+}
+
+/** `sk_live_<prefix>` / `sk_test_<prefix>` named by the request, or null when it names no well-formed key. */
+export function requestKeyId(signed: { type: string; prefix: string } | null, token: string | undefined): string | null {
+  if (signed) return `sk_${signed.type}_${signed.prefix}`;
+  const parsed = token ? parsePublicApiKey(token) : null;
+  return parsed ? `sk_${parsed.type}_${parsed.prefix}` : null;
+}
+
+/** The failed-auth limiter's subject for one key from one IP (PT-6). */
+export function keySubject(ip: string, keyId: string | undefined | null): string {
+  return keyId ? `${ip}|${keyId}` : ip;
 }
 
 function fail(reply: FastifyReply, request: FastifyRequest, code: PublicApiErrorCode, message: string, statusOverride?: number) {
@@ -155,7 +175,8 @@ export function registerPublicApiAuth(app: FastifyInstance, opts: PublicApiAuthO
     const raw = (request as FastifyRequest & { rawBody?: string }).rawBody ?? "";
     if (sha256Hex(raw) === signed) return;
     const limiter = await getLimiter();
-    await limiter.recordFailure(request.ip).catch((err: unknown) => app.log.warn({ err }, "could not record failed authentication"));
+    const subject = keySubject(request.ip, request.signedKeyId);
+    await limiter.recordFailure(subject).catch((err: unknown) => app.log.warn({ err }, "could not record failed authentication"));
     request.publicApiKey = undefined;
     return fail(reply, request, "authentication_failed", `The body doesn't match ${CONTENT_SHA256_HEADER}. Hash the exact bytes you send.`);
   });
@@ -181,17 +202,36 @@ export function registerPublicApiAuth(app: FastifyInstance, opts: PublicApiAuthO
     const pathname = request.url.split("?")[0]!;
     if (UNAUTHENTICATED_PUBLIC_PATHS.has(pathname)) return;
 
-    // PAPI-025 (RL-3): an IP that failed authentication too often is blocked on this path only.
+    const authorization = request.headers.authorization;
+    const signed = isSignedAuthorization(authorization) ? parseSignedAuthorization(authorization) : null;
+    const keyId = requestKeyId(signed, token);
+
+    // PAPI-025 (RL-3), PT-6: failures that guess at keys are counted per IP, and the IP is blocked on this path.
+    // Failures of a key that exists (wrong secret or signature, old timestamp, replay, live key sent as Bearer)
+    // are counted per IP and key, so one customer's broken client can't lock out others behind the same IP.
     const limiter = await getLimiter();
-    const blockedFor = await limiter.blockedFor(request.ip).catch(() => 0);
-    if (blockedFor > 0) {
-      reply.header("retry-after", String(blockedFor));
-      return fail(reply, request, "rate_limited", "Too many failed authentication attempts from this IP address. Try again later.");
+    const blocks = await Promise.all([
+      limiter.blockedFor(request.ip).catch(() => 0),
+      keyId ? limiter.blockedFor(keySubject(request.ip, keyId)).catch(() => 0) : 0,
+    ]);
+    if (blocks[0] > 0 || blocks[1] > 0) {
+      reply.header("retry-after", String(Math.max(...blocks)));
+      return fail(
+        reply,
+        request,
+        "rate_limited",
+        blocks[0] > 0
+          ? "Too many failed authentication attempts from this IP address. Try again later."
+          : "Too many failed authentication attempts with this key from this IP address. Try again later."
+      );
     }
-    /** Refuses the request and, for a failed authentication (401), counts it against the IP. */
+    /** Whether a failure is counted against the IP and key (true) or the IP alone (false). */
+    let perKey = false;
+    /** Refuses the request and, for a failed authentication (401), counts it (PT-6). */
     const deny = async (code: PublicApiErrorCode, message: string) => {
       if (publicApiError(code, message, "").status === 401) {
-        await limiter.recordFailure(request.ip).catch((err: unknown) => app.log.warn({ err }, "could not record failed authentication"));
+        const subject = perKey && keyId ? keySubject(request.ip, keyId) : request.ip;
+        await limiter.recordFailure(subject).catch((err: unknown) => app.log.warn({ err }, "could not record failed authentication"));
       }
       return fail(reply, request, code, message);
     };
@@ -207,8 +247,6 @@ export function registerPublicApiAuth(app: FastifyInstance, opts: PublicApiAuthO
     if (PUBLIC_KEY_PATTERN.test(decodedQuery)) {
       return deny("authentication_failed", "Send the API key in the Authorization header, never in the URL. Revoke this key.");
     }
-    const authorization = request.headers.authorization;
-    const signed = isSignedAuthorization(authorization) ? parseSignedAuthorization(authorization) : null;
     if (isSignedAuthorization(authorization) && !signed) {
       return deny("authentication_failed", `The Authorization header is not a valid ${SIGNATURE_SCHEME} signature. See ${SIGNING_DOCS}.`);
     }
@@ -217,6 +255,8 @@ export function registerPublicApiAuth(app: FastifyInstance, opts: PublicApiAuthO
         return deny("authentication_failed", `Sign each request with your key (${SIGNATURE_SCHEME}), or send a test key as: Authorization: Bearer sk_test_...`);
       }
       if (token.startsWith("sk_live_")) {
+        // Not checked against the database, so it tells a guesser nothing: count it against the key.
+        perKey = true;
         return deny(
           "authentication_failed",
           `Live keys sign each request instead of sending the key (${SIGNING_DOCS}). If this key went over a network you don't trust, rotate it.`
@@ -225,6 +265,8 @@ export function registerPublicApiAuth(app: FastifyInstance, opts: PublicApiAuthO
     }
     const contentSha256 = request.headers[CONTENT_SHA256_HEADER];
     if (signed) {
+      // These are refused before any check of the key, so they tell a guesser nothing either.
+      perKey = true;
       if (!isContentSha256(contentSha256)) {
         return deny("authentication_failed", `Send ${CONTENT_SHA256_HEADER}: the hex SHA-256 of the body (of an empty string when there is none).`);
       }
@@ -251,6 +293,8 @@ export function registerPublicApiAuth(app: FastifyInstance, opts: PublicApiAuthO
         )
       : await verifyPublicApiKey(db, keyCfg, token!);
     if (!verified.ok) {
+      // An unknown key is a guess: count it against the IP. A known key's failures stay with that key.
+      perKey = verified.keyFound;
       const message =
         signed && verified.error === "authentication_failed"
           ? `The signature doesn't match. Sign the method, path and query exactly as sent (${SIGNING_DOCS}).`
@@ -258,6 +302,7 @@ export function registerPublicApiAuth(app: FastifyInstance, opts: PublicApiAuthO
       return deny(verified.error, message);
     }
     const key = verified.key;
+    perKey = true;
 
     if (key.ipAllowlist.length === 0) {
       return deny("ip_not_allowed", "This key has no IP allowlist, so it works from no address. Add one in Settings → Developers.");
@@ -277,6 +322,7 @@ export function registerPublicApiAuth(app: FastifyInstance, opts: PublicApiAuthO
       }
       if (!fresh) return deny("authentication_failed", "This request was already received. Sign each request with a new nonce.");
       request.signedContentSha256 = contentSha256 as string;
+      request.signedKeyId = keyId ?? undefined;
     }
 
     const addonEnabled =

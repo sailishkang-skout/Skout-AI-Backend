@@ -98,7 +98,7 @@ maybe("public API runbooks (PAPI-113, Postgres)", () => {
           { pepper: newPepper, maxActiveKeys: 50 },
           old.key,
         ),
-      ).toEqual({ ok: false, error: "authentication_failed" });
+      ).toEqual({ ok: false, error: "authentication_failed", keyFound: true });
       const fresh = await createPublicApiKey(
         db,
         { pepper: newPepper, maxActiveKeys: 50 },

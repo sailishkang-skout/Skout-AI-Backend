@@ -147,7 +147,15 @@ export function keyView(row: typeof apiKeys.$inferSelect, now = new Date()): Api
 export type VerifyFailure = "authentication_failed" | "key_revoked" | "key_expired" | "key_suspended";
 export type VerifyResult =
   | { ok: true; key: typeof apiKeys.$inferSelect; /** Known when the lookup came through the key cache. */ addonEnabled?: boolean }
-  | { ok: false; error: VerifyFailure };
+  | {
+      ok: false;
+      error: VerifyFailure;
+      /**
+       * The key id names a key that exists, even though the request failed. Only for counting failures
+       * (PT-6): never tell the caller, so unknown and known keys stay indistinguishable.
+       */
+      keyFound: boolean;
+    };
 
 /** A fixed digest compared against when the prefix is unknown, so both failures take the same time. */
 const DUMMY_DIGEST = "0".repeat(64);
@@ -183,9 +191,10 @@ export async function verifyPublicApiKey(db: Db, cfg: KeyServiceConfig, token: s
   const { row, addonEnabled } = parsed ? await findKey(db, cfg, parsed.prefix) : { row: undefined, addonEnabled: undefined };
   const digest = hmacSha256Hex(token, pepper);
   const matches = digestsEqual(digest, row?.keyHmac ?? DUMMY_DIGEST);
-  if (!row || !parsed || !matches || row.type !== parsed.type) return { ok: false, error: "authentication_failed" };
+  const keyFound = Boolean(row && parsed && row.type === parsed.type);
+  if (!row || !parsed || !matches || row.type !== parsed.type) return { ok: false, error: "authentication_failed", keyFound };
   const failure = statusFailure(row, now);
-  if (failure) return { ok: false, error: failure };
+  if (failure) return { ok: false, error: failure, keyFound };
   return addonEnabled === undefined ? { ok: true, key: row } : { ok: true, key: row, addonEnabled };
 }
 
@@ -206,9 +215,10 @@ export async function verifySignedPublicApiKey(
   const { row, addonEnabled } = await findKey(db, cfg, auth.prefix);
   const key = row && row.type === auth.type ? decryptSigningKey(row.signingKeyEnc, pepper) : null;
   const matches = signatureMatches(key ?? DUMMY_SIGNING_KEY, canonical, auth.signature);
-  if (!row || !key || !matches) return { ok: false, error: "authentication_failed" };
+  const keyFound = Boolean(row && row.type === auth.type);
+  if (!row || !key || !matches) return { ok: false, error: "authentication_failed", keyFound };
   const failure = statusFailure(row, now);
-  if (failure) return { ok: false, error: failure };
+  if (failure) return { ok: false, error: failure, keyFound: true };
   return addonEnabled === undefined ? { ok: true, key: row } : { ok: true, key: row, addonEnabled };
 }
 

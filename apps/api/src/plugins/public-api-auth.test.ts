@@ -277,6 +277,24 @@ maybe("failed-authentication limit per IP (PAPI-025, RL-3)", () => {
     for (let i = 0; i < 50; i++) expect((await call(OTHER, `Bearer ${validKey}`)).statusCode).toBe(200);
   });
 
+  it("counts a known key's failures per IP and key, so customers behind one IP can't lock each other out (PT-6)", async () => {
+    const SHARED = "198.51.100.99";
+    const other = (await createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId }, { ipAllowlist: TEST_IP_ALLOWLIST, name: "b", type: "live", scopes: ["search:read"] })).key;
+    // A broken client: the right key id, the wrong secret, so every signature fails.
+    const broken = validKey.slice(0, 21) + "x".repeat(43);
+    for (let i = 1; i <= 20; i++) expect((await call(SHARED, `Bearer ${broken}`)).statusCode, `attempt ${i}`).toBe(401);
+    const blocked = await call(SHARED, `Bearer ${validKey}`);
+    expect(blocked.statusCode).toBe(429);
+    expect(blocked.json().error.message).toContain("with this key");
+    // Another customer's key behind the same IP keeps working, and so does this key from elsewhere.
+    expect((await call(SHARED, `Bearer ${other}`)).statusCode).toBe(200);
+    expect((await call("198.51.100.98", `Bearer ${validKey}`)).statusCode).toBe(200);
+    // Guessing unknown keys is still counted against the IP.
+    for (let i = 0; i < 20; i++) await call(SHARED, `Bearer ${generatePublicApiKey("live", PEPPER).key}`);
+    expect((await call(SHARED, `Bearer ${other}`)).statusCode).toBe(429);
+    now += 16 * 60_000;
+  });
+
   it("forgets failures older than a minute", async () => {
     const ip = "198.51.100.88";
     for (let i = 0; i < 19; i++) await call(ip, "Bearer nope");

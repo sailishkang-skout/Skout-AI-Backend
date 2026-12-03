@@ -98,7 +98,7 @@ Test paths are under `apps/api/src/` unless noted. Threats: [threat-model.md](th
 | PT-2 | Medium | A malformed `%` in the query (e.g. `?q=%E0%A4%A`) made `decodeURIComponent` throw in the auth hook: 500 | Fixed, tested: `400 invalid_request` in the public error format |
 | PT-3 | Low | `OPTIONS`, and any method without a route, under `/api/public/v1/*` went to the internal 404 handler: route text in the body, another HSTS value, request ids that didn't match | Fixed, tested: a public `404 not_found` or `405 method_not_allowed` (with `Allow`) for every method under the prefix |
 | PT-5 | High | SSH (22) on the staging VM was open to the whole internet | Fixed in code: deploys go through an IAP tunnel (`deploy/gcp/terraform/ssh-iap.tf`), and `admin_cidrs` refuses `0.0.0.0/0`. **Takes effect when Aditya applies Terraform** (steps in `docs/ops/ssh-via-iap.md`) |
-| PT-6 | Low | The failed-auth block is per IP, so customers behind one shared IP can lock each other out | Open, before GA: key the block by IP and key prefix |
+| PT-6 | Low | The failed-auth block is per IP, so customers behind one shared IP can lock each other out | Fixed, tested: failures of a key that exists (wrong secret or signature, old timestamp, replay, a live key sent as Bearer) are counted and blocked per IP and key. Guesses at unknown keys and malformed credentials still count against the IP, so guessing is still blocked |
 
 ## Before sign-off
 

@@ -69,9 +69,9 @@ maybe("public key cache with two instances on a shared bus", () => {
     await db.update(schema.apiKeys).set({ revokedAt: new Date(), revokeReason: "silent" }).where(eq(schema.apiKeys.id, created.id));
     expect((await verifyPublicApiKey(db, cfgA, created.key)).ok).toBe(true);
     // A fresh lookup (instance B never cached it) sees the truth.
-    expect(await verifyPublicApiKey(db, cfgB, created.key)).toEqual({ ok: false, error: "key_revoked" });
+    expect(await verifyPublicApiKey(db, cfgB, created.key)).toEqual({ ok: false, error: "key_revoked", keyFound: true });
     await instanceA.invalidate({ prefixes: [parsePublicApiKey(created.key)!.prefix] });
-    expect(await verifyPublicApiKey(db, cfgA, created.key)).toEqual({ ok: false, error: "key_revoked" });
+    expect(await verifyPublicApiKey(db, cfgA, created.key)).toEqual({ ok: false, error: "key_revoked", keyFound: true });
   });
 
   it("a revoked key fails on both instances within 5 seconds", async () => {

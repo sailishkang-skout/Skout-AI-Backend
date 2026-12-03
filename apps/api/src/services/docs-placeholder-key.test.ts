@@ -31,7 +31,7 @@ describe("docs placeholder key (PAPI-105)", () => {
       { pepper: "x".repeat(44), maxActiveKeys: 10 },
       DOCS_PLACEHOLDER_KEY,
     );
-    expect(result).toEqual({ ok: false, error: "authentication_failed" });
+    expect(result).toEqual({ ok: false, error: "authentication_failed", keyFound: false });
   });
 
   it("stays refused with a live prefix too", () => {

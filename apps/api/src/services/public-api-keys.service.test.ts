@@ -110,14 +110,15 @@ maybe("public API key service (Postgres)", () => {
   it("refuses a wrong secret and an unknown prefix with the same error", async () => {
     const created = await create();
     const wrongSecret = created.key.slice(0, -4) + (created.key.endsWith("AAAA") ? "BBBB" : "AAAA");
-    expect(await verifyPublicApiKey(db, cfg, wrongSecret)).toEqual({ ok: false, error: "authentication_failed" });
+    expect(await verifyPublicApiKey(db, cfg, wrongSecret)).toEqual({ ok: false, error: "authentication_failed", keyFound: true });
     const unknown = generatePublicApiKey("live", PEPPER).key;
-    expect(await verifyPublicApiKey(db, cfg, unknown)).toEqual({ ok: false, error: "authentication_failed" });
-    expect(await verifyPublicApiKey(db, cfg, "not-a-key")).toEqual({ ok: false, error: "authentication_failed" });
+    expect(await verifyPublicApiKey(db, cfg, unknown)).toEqual({ ok: false, error: "authentication_failed", keyFound: false });
+    expect(await verifyPublicApiKey(db, cfg, "not-a-key")).toEqual({ ok: false, error: "authentication_failed", keyFound: false });
     // The same secret under a different pepper doesn't match either.
     expect(await verifyPublicApiKey(db, { ...cfg, pepper: randomBytes(32).toString("base64") }, created.key)).toEqual({
       ok: false,
       error: "authentication_failed",
+      keyFound: true,
     });
     await revokePublicApiKey(db, actor(), created.id, "cleanup");
   });
@@ -125,13 +126,13 @@ maybe("public API key service (Postgres)", () => {
   it("reports an expired key and a revoked key", async () => {
     const past = new Date(Date.now() - 10 * DAY);
     const expiring = await create({ expiresInDays: 5 }, past);
-    expect(await verifyPublicApiKey(db, cfg, expiring.key)).toEqual({ ok: false, error: "key_expired" });
+    expect(await verifyPublicApiKey(db, cfg, expiring.key)).toEqual({ ok: false, error: "key_expired", keyFound: true });
 
     const revoked = await create();
     await expect(revokePublicApiKey(db, actor(), revoked.id, " ")).rejects.toThrow(/reason/);
     const view = await revokePublicApiKey(db, actor(), revoked.id, "leaked in a log");
     expect(view).toMatchObject({ status: "revoked", revoke_reason: "leaked in a log" });
-    expect(await verifyPublicApiKey(db, cfg, revoked.key)).toEqual({ ok: false, error: "key_revoked" });
+    expect(await verifyPublicApiKey(db, cfg, revoked.key)).toEqual({ ok: false, error: "key_revoked", keyFound: true });
   });
 
   it("rejects a 91-day expiry and caps rotation grace at the old key's own expiry", async () => {
@@ -152,13 +153,13 @@ maybe("public API key service (Postgres)", () => {
     expect(old.status).toBe("grace");
     expect(old.replaced_by).toBe(replacement.id);
     expect((await verifyPublicApiKey(db, cfg, created.key, new Date(now.getTime() + 23 * 3_600_000))).ok).toBe(true);
-    expect(await verifyPublicApiKey(db, cfg, created.key, new Date(now.getTime() + 25 * 3_600_000))).toEqual({ ok: false, error: "key_revoked" });
+    expect(await verifyPublicApiKey(db, cfg, created.key, new Date(now.getTime() + 25 * 3_600_000))).toEqual({ ok: false, error: "key_revoked", keyFound: true });
     expect((await verifyPublicApiKey(db, cfg, replacement.key)).ok).toBe(true);
     await expect(rotatePublicApiKey(db, cfg, actor(), created.id, 24)).rejects.toMatchObject({ statusCode: 409 });
 
     const immediate = await rotatePublicApiKey(db, cfg, actor(), replacement.id, 0);
     expect(immediate.old.status).toBe("revoked");
-    expect(await verifyPublicApiKey(db, cfg, replacement.key)).toEqual({ ok: false, error: "key_revoked" });
+    expect(await verifyPublicApiKey(db, cfg, replacement.key)).toEqual({ ok: false, error: "key_revoked", keyFound: true });
     await expect(rotatePublicApiKey(db, cfg, actor(), immediate.replacement.id, 12)).rejects.toMatchObject({ statusCode: 422 });
     for (const id of [old.id, immediate.replacement.id]) await revokePublicApiKey(db, actor(), id, "cleanup");
   });

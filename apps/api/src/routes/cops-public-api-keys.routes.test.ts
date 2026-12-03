@@ -275,6 +275,7 @@ maybe("PAPI-092 CustomerOps key oversight", () => {
     expect(await verifyPublicApiKey(app.db!, cfg, liveKey)).toEqual({
       ok: false,
       error: "key_suspended",
+      keyFound: true,
     });
     await expect(
       rotatePublicApiKey(
@@ -322,6 +323,7 @@ maybe("PAPI-092 CustomerOps key oversight", () => {
     expect(await verifyPublicApiKey(app.db!, cfg, liveKey)).toEqual({
       ok: false,
       error: "key_revoked",
+      keyFound: true,
     });
     expect(
       (
