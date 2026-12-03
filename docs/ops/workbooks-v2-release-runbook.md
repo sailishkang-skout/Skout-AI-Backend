@@ -4,13 +4,23 @@ Written for: the release owner, the engineers who enable workspaces, and whoever
 
 **Nothing in this document records that a stage has happened.** Every approval, date and result below is blank until a named person fills it in with evidence. The code and documents that ship with it do not enable V2 for anyone.
 
-## Where things stand (2026-12-02)
+## Where things stand (3 December 2026)
 
-| Stage | State |
-|---|---|
-| Internal | Not started. The switch is off everywhere. |
-| Beta | **Blocked**: gates B5, B6 and B8 below are not met. |
-| GA | **Blocked**: G1, G2, G3 not met; G4 depends on #343 merging. |
+**Rollout decision: BLOCKED.** Evidence: [`../reports/workbooks-v2-116-release-readiness.md`](../reports/workbooks-v2-116-release-readiness.md). Nothing is enabled by this document or the code that ships with it.
+
+| Stage | Decision | Why |
+|---|---|---|
+| Internal | **Blocked** | Runs that use Data Credits cannot start on the only deployed environment (B8); the 100k exit gate is not met (B6) |
+| Beta | **Blocked** | B3, B5, B6, B8 not met; PRD exit gates (G1 to G3) not met |
+| GA | **Blocked** | G1 to G5 not met |
+
+**Do not enable a customer workspace while production runs are unavailable (B8).** `www.skoutai.io/app` is served by the staging server, so a workspace there is a customer-reachable one.
+
+| Decision | Approved by | Date |
+|---|---|---|
+| Internal: approved / blocked / not yet evaluated: **blocked** (engineering assessment, not an approval) | | |
+| Beta: **blocked** | | |
+| GA: **blocked** | | |
 
 ## How access works
 
@@ -24,7 +34,9 @@ Written for: the release owner, the engineers who enable workspaces, and whoever
 
 - In production, switching on is refused (409) for a workspace that has old workbooks, while new runs cannot start there (B8). `accept_old_workbooks_read_only: true` overrides it: for test workspaces only.
 - Effect: that process at once, others within 30 seconds. Customers cannot grant it to themselves; approving an early-access request never turns it on.
-- Off means: `/api/v1/workbooks-v2/*` answers `403 feature_disabled` (archive and conversion included), the sidebar entry is hidden, and the existing Workbooks are writable again. Off also deletes nothing: switching back on shows the same workbooks (tested: `workbooks-v2-flag.test.ts`, "rollback").
+- Off means: `/api/v1/workbooks-v2/*` answers `403 feature_disabled` (archive and conversion included), the inbound webhook is refused, the sidebar entry is hidden, and the existing Workbooks are writable again. Off deletes nothing: switching back on shows the same workbooks.
+- A working run **pauses at once**: no further row is started or charged (needs the WB2-116 change; before it, up to 100 more rows of each working run were charged). Answers already received are kept and charged only if a person resumes the run after switching on. Switching on starts nothing.
+- Tried locally on 3 December 2026 with two workspaces (36 of 36 checks); **not tried on a deployment**.
 - Allowlist (who has it now):
 
   ```sql
@@ -34,30 +46,38 @@ Written for: the release owner, the engineers who enable workspaces, and whoever
 
 ## Release gates and evidence
 
-Evidence below is what has been measured. "Not met" is not a failure of the work done; it is a statement that the gate cannot be signed. Do not change a status without the evidence.
+Do not change a status without the evidence, and never because a related pull request merged. "Owner" names a person only where a document or the code already does; the rest is blank for the release owner to fill.
 
 ### Before Beta: every gate must pass
 
-| # | Gate | Status | Evidence |
-|---|---|---|---|
-| B1 | Tenant isolation suite green (WB2-015) | **Met** | `workbook-v2-tenant-isolation.test.ts` passes (2026-12-02, with 11 other gate suites: 1,177 tests, 0 failed). Re-run on the release build. |
-| B2 | No Skout-managed provider names reach the browser (WB2-045) | **Met** | Backend route scan and findings tests (`workbook-security-scan`, `workbook-security-findings`), waterfall tests; frontend `provider-names.test.ts`. |
-| B3 | No double charges, including after worker crashes (WB2-050, 052) | **Met in tests; not on real billing** | Engine and billing tests; a 187 s load run replaced a worker mid-run: 6,587 charges for 6,587 distinct cells, reconciliation 0 findings. All against the non-production credit stand-in, see B8. |
-| B4 | Misses, errors, skipped rows and cached reuse cost zero | **Met in tests** | Engine tests and reconciliation checks (`charge_for_unbillable_outcome`, `charge_for_cached_value`) find none. |
-| B5 | Cost preview maximum equals the amount reserved | **Not met on real billing** | Test "reserves, chunk by chunk, exactly the maximum the preview showed" passes, but only against the stand-in holds. See B8. |
-| B6 | 100k-row grid, import and export meet PRD targets (WB2-110) | **Not met** | Single user: all met. Under three columns plus five users on a production-sized database (2 CPUs): window p95 457–926 ms (target 300), sort/filter/search 2.2–9.9 s (1.5), largest request 3.5–6.7 s (1.5). 60 FPS not measured. `docs/reports/workbooks-v2-performance.md`. Export start (5 s) is not shown to be met either: the report first marked it a pass from rows produced inside the server; the whole file was ready 7.5–17 s after the click under load (4.9–5.6 s in a later quiet check), before email. |
-| B7 | Formula sandbox and CSV injection protections tested (WB2-061, 091) | **Met** | `workbook-security-findings` (formula limits), exports tests (formula-leading values written as text). |
-| B8 | Enrichment runs possible in production | **Not met** | `workbookCreditHolds` returns nothing in production until the shared billing team's reservation system supports workbooks; runs cannot start there (`RUNS_UNAVAILABLE`). Needs the shared billing team. Not something to replace here. |
+| # | Gate | Status | Evidence (date) | Owner | Signed off |
+|---|---|---|---|---|---|
+| B1 | Tenant isolation suite green (WB2-015) | **Met** in tests and locally | 904 isolation tests; live: another workspace gets 404 (3 Dec) | | |
+| B2 | No Skout-managed provider names reach the browser (WB2-045) | **Met** in tests | route scan, findings, waterfall tests; frontend `provider-names.test.ts` (3 Dec) | | |
+| B3 | No double charges, including after worker crashes | **Not met on real billing** (met on the stand-in) | engine tests; load runs: one charge per cell; live duplicates and retries (3 Dec) | SahilPreet (shared billing) | |
+| B4 | Misses, errors, skips and reuse cost zero | **Met** in tests and locally | engine tests; live: 0 charged for 60 misses, 30 errors, a run finding nothing (3 Dec) | | |
+| B5 | Preview maximum equals the amount reserved | **Not met on real billing** | stand-in only | SahilPreet; interface review Sahil Sawal (pending) | |
+| B6 | 100k grid, import and export meet PRD targets | **Not met** | one 2-CPU run met the five latency targets, others did not: with an import running, window 342, search 1,863, largest 2,131 ms; 8 CPUs largest 1,907; export-start meaning undecided; 60 FPS scrolling met on a fast laptop, one user (3 Dec) | | |
+| B7 | Formula sandbox and CSV injection protections tested | **Met** | findings, export and formula tests (3 Dec) | | |
+| B8 | Enrichment runs possible in production | **Not met** | `RUNS_UNAVAILABLE`; `credit_holds.api_key_id` still `NOT NULL` (3 Dec) | SahilPreet | |
 
-### Before GA: every gate must pass
+### Before GA: every gate must pass (G1 to G3 are the PRD's Beta exit gates)
 
-| # | Gate | Status | Evidence |
-|---|---|---|---|
-| G1 | Nightly reconciliation clean for 7 consecutive beta days (WB2-111) | **Not met** | Beta has not started. Read `workbook_reconciliation_open` daily; record each day below. |
-| G2 | New waterfall find rate at least the old one, per field (WB2-113) | **Not met** | Real comparison not run. A simulated run showed email 2 points lower (pattern-guess fallback absent). `docs/reports/workbooks-v2-find-rate.md`. |
-| G3 | Usability: 4 of 5 new users finish unaided within 5 minutes (WB2-114) | **Not met** | Not run. `docs/reports/workbooks-v2-usability-test.md`. |
-| G4 | No open high or critical security finding (WB2-112) | **Met once #343 merges** | All High and Critical fixed with regression tests; Medium M4–M6 documented and open. `docs/security/workbooks-v2-security-review.md`. |
-| G5 | Old workbooks archived and conversion works (WB2-100, 101) | **Met in tests** | `workbook-v2-archive.routes.test.ts`, legacy conversion tests. Needs a run on real archived data before GA. |
+| # | Gate | Status | Evidence (date) | Owner | Signed off |
+|---|---|---|---|---|---|
+| G1 | Nightly reconciliation clean for 7 consecutive beta days | **Not met, not started** | stand-in holds don't count; on the configured server schedule the nightly run is dropped (3 Dec) | | |
+| G2 | New waterfall find rate at least the old one, per field | **Not met** | no real comparison (WB2-113) | | |
+| G3 | 4 of 5 new users finish unaided within 5 minutes | **Not met** | 0 of 5 sessions (WB2-114) | | |
+| G4 | No open high or critical security finding | **Not met** without a decision | review findings: none open High or Critical; dependency audit: frontend 3 critical and 9 high, backend 6 high; no penetration test (3 Dec) | | |
+| G5 | Old workbooks archived and conversion works | **Not met on real data** | tests; 2,000 synthetic records converted, 15 of 15 checks (3 Dec) | | |
+
+### What has to happen, in order
+
+1. Send the billing request; the shared system gains workbook holds; replace the stand-in and run the engine scenarios against it.
+2. Decide where V2 runs: an environment that is always on, and not the public app address by accident.
+3. Close B6 (capacity, text index, export-start definition), then run the internal stage.
+4. WB2-113, WB2-114, security decisions, a real archived-data run.
+5. Beta, then seven clean days.
 
 ## Internal stage (Skout team only)
 
@@ -81,7 +101,7 @@ Enable one at a time, a day or more apart, checking the metrics and reconciliati
 
 ## Monitoring
 
-Dashboards: the CustomerOps operations report and monitors (`docs/ops/gcp-monitoring.md`); metrics and responses in `docs/runbooks/workbooks-v2-operations.md`. Alert owner: ____________ (the on-call for CustomerOps unless named otherwise). Support issues and feedback: log each in the table above or the support tracker, tagged "workbooks-v2".
+Dashboards: the CustomerOps operations report and monitors (`docs/ops/gcp-monitoring.md`); metrics, proposed thresholds and responses in `docs/runbooks/workbooks-v2-operations.md`. Before any stage: confirm on the server that metrics arrive and an alert reaches someone (not yet verified). Alert owner: ____________. Threshold approval: ____________. Support issues and feedback: log each in the table above or the support tracker, tagged "workbooks-v2".
 
 ## Rollback
 
@@ -92,7 +112,7 @@ Dashboards: the CustomerOps operations report and monitors (`docs/ops/gcp-monito
 - A serious data-loss risk.
 - Run failure rate critical (25%) or the queue stuck (30 minutes) with no cause found within an hour.
 
-**Action:** `PUT …/features { "workbooks_v2": false }` per workspace (no deploy needed; effective within 30 seconds). Data is untouched and the old workbooks keep working. Tell the affected customers. Re-enable only with the fix verified and an approval recorded here. The switch stays available after GA.
+**Action:** `PUT …/features { "workbooks_v2": false }` per workspace (no deploy needed; working runs stop at once, other API processes refuse requests within 30 seconds). Afterwards check that the workspace's `workbook.*` ledger entries stop and its runs show `paused`. Data is untouched and the old workbooks work again. Tell the affected customers. Re-enable only with the fix verified and an approval recorded here. The switch stays available after GA.
 
 ## Customer communication and release notes
 

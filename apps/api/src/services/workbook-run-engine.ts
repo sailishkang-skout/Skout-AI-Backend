@@ -508,10 +508,25 @@ interface Chunk {
   action?: Action;
 }
 
+const SWITCHED_OFF = "Workbooks V2 is switched off for this workspace.";
+
+async function switchedOn(db: Db, workspaceId: string): Promise<boolean> {
+  const [feature] = await db.select({ value: entitlements.value }).from(entitlements).where(and(eq(entitlements.workspaceId, workspaceId), eq(entitlements.key, "feature.workbooks_v2"))).limit(1);
+  return feature?.value === true;
+}
+
+/**
+ * Switching V2 off is the rollback (WB2-116): it stops a working run at once, not at the end of its block of rows. No
+ * further row is started and no further value charged; an answer already paid for is kept on its row, and delivered
+ * and charged if the switch goes back on and a person resumes the run.
+ */
+async function assertSwitchedOn(db: Db, workspaceId: string) {
+  if (!(await switchedOn(db, workspaceId))) throw new Standstill(SWITCHED_OFF);
+}
+
 /** Why the person who started the run may no longer run it, or null. */
 async function refusal(db: Db, workspaceId: string, userId: string | null, also?: string): Promise<string | null> {
-  const [feature] = await db.select({ value: entitlements.value }).from(entitlements).where(and(eq(entitlements.workspaceId, workspaceId), eq(entitlements.key, "feature.workbooks_v2"))).limit(1);
-  if (feature?.value !== true) return "Workbooks V2 is switched off for this workspace.";
+  if (!(await switchedOn(db, workspaceId))) return SWITCHED_OFF;
   const [member] = userId
     ? await db.select({ id: workspaceMembers.userId }).from(workspaceMembers).where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId))).limit(1)
     : [];
@@ -746,6 +761,7 @@ async function processRow(chunk: Chunk, row: RunRow, suppressed: boolean): Promi
   const { db } = deps;
   const kind = kindOf(settings);
   await assertOurs(db, chunk);
+  await assertSwitchedOn(db, workspaceId);
   if (suppressed) return deliver(chunk, row, { kind: "skip", code: "suppressed" });
   if (row.attempts >= MAX_ATTEMPTS) {
     if (kind !== "enrichment") return deliver(chunk, row, { kind: "output", output: { outcome: "error", code: kind === "ai" ? "ai_failed" : "action_failed" } });
@@ -1025,6 +1041,7 @@ async function deliver(chunk: Chunk, row: RunRow, toDeliver: Delivery | ((tx: Db
         if (!nothingNew) {
           if (present && result.status === "found" && result.credits > 0) {
             if (!chunk.holdId) throw new WorkbookV2Error("CHARGE_OVER_HOLD", 409, "Nothing was reserved for this value.");
+            await assertSwitchedOn(tx, chunk.workspaceId);
             const charge = await deps.holds!.commit(chunk.holdId, { rowId: row.rowId, result }, tx);
             // `replayed`: this run's charge for the cell is already in the ledger.
             charged = charge.replayed ? result.credits : charge.charged;
