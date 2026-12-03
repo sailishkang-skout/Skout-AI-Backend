@@ -9,6 +9,17 @@
  *   - Review date: revisit once apps/crm's internal API surface fully shipped (Wave 2)
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+// Records which captured people each capture sends to Search & Discover, without a search index.
+const indexed = vi.hoisted(() => ({ calls: [] as Array<{ workspaceId: string; prospectIds: string[] }> }));
+vi.mock("../services/enrichment/capture-search-index.js", async (orig) => ({
+  ...(await orig<typeof import("../services/enrichment/capture-search-index.js")>()),
+  indexCapturesForSearch: async (_db: unknown, _env: unknown, workspaceId: string, prospectIds: string[]) => {
+    indexed.calls.push({ workspaceId, prospectIds });
+  },
+}));
+const indexedSince = (from: number) => indexed.calls.slice(from).flatMap((call) => call.prospectIds);
+
 import { runAutoCapturePass, startAutoCapture } from "../services/enrichment/capture-auto.service.js";
 import { recoverStaleCaptureJobs } from "../services/enrichment/capture-queue.service.js";
 import { schema } from "@skout/db";
@@ -121,12 +132,16 @@ describe("ENR-02 capture ingest", () => {
   });
 
   it("accepts the eight-page, 183-lead Sales search and records a terminal run", async () => {
+    const indexedBefore = indexed.calls.length;
     const res = await post("/enrichment/ingest/sales-search", salesPayload(183));
     expect(res.statusCode).toBe(201);
     const body = res.json();
     expect(body.run).toMatchObject({ kind: "sales_search", status: "completed", terminal: true, pagesRead: 8, leadsReceived: 183, leadsCreated: 183 });
     expect(body.run.completedAt).toBeTruthy();
+    expect(body).not.toHaveProperty("prospectIds");
     expect(await contactCount()).toBe(183);
+    // Every saved lead is offered to Search & Discover.
+    expect(new Set(indexedSince(indexedBefore)).size).toBe(183);
   });
 
   it("merges a repeated department search by identity instead of adding duplicate people", async () => {
@@ -323,6 +338,7 @@ describe("ENR-02 capture ingest", () => {
   });
 
   it("captures a company into the placeholder its employee created and keeps people as candidates", async () => {
+    const indexedBefore = indexed.calls.length;
     const res = await post("/enrichment/ingest/company", {
       publicId: "acme-robotics",
       memberId: "424242",
@@ -365,6 +381,17 @@ describe("ENR-02 capture ingest", () => {
     expect(jane.title).toBe("CRO");
     expect(jane.employmentStatus).toBe("verified_employment");
     expect(sam.employmentStatus).toBe("discovery_candidate");
+    expect(body).not.toHaveProperty("prospectIds");
+
+    // Both people are sent to Search & Discover, not only saved as CRM contacts.
+    expect(indexed.calls.slice(indexedBefore).every((call) => call.workspaceId === WORKSPACE)).toBe(true);
+    const prospects = await app.db!
+      .select({ prospectId: schema.prospectActivations.prospectId, snapshot: schema.prospectActivations.snapshot })
+      .from(schema.prospectActivations)
+      .where(eq(schema.prospectActivations.workspaceId, WORKSPACE));
+    const prospectOf = (publicId: string) =>
+      prospects.find((row) => (row.snapshot as { linkedinPublicId?: string } | null)?.linkedinPublicId === publicId)?.prospectId;
+    expect(indexedSince(indexedBefore).sort()).toEqual([prospectOf("jane-doe-3b2a1"), prospectOf("sam-lee")].sort());
 
     const ids = await get("/enrichment/ingest/company/acme-robotics/captured-profile-ids");
     expect(ids.json().publicIds.sort()).toEqual(["jane-doe-3b2a1", "sam-lee"]);
@@ -564,7 +591,10 @@ describe("ENR-02 automatic people capture (Unipile)", () => {
     // Batch 1: five pages of 50 -> 250 people, more remain.
     const calls = fakeUnipile([1, 2, 3, 4, 5].map((page) => ({ items: Array.from({ length: 50 }, (_, i) => person(page * 100 + i)), cursor: `c${page}` })));
     const now = new Date();
+    const indexedBefore = indexed.calls.length;
     expect(await runAutoCapturePass(app.db!, config(), now)).toBe(1);
+    // The automatic queue makes its people searchable too, not only the extension's captures.
+    expect(new Set(indexedSince(indexedBefore)).size).toBe(250);
     // The company id comes from the capture (member id 424242), and every search is filtered to it.
     expect(calls.every((call) => (call.body as { company: string[] }).company[0] === "424242")).toBe(true);
     expect(calls[1]!.url).toContain("cursor=c1");

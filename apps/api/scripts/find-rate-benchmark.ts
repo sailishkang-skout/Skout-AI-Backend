@@ -2,33 +2,50 @@
  * WB2-113: find rate of the old fixed waterfall against the new default waterfall, on the same rows.
  *
  *   tsx scripts/find-rate-benchmark.ts generate --rows 1000 --seed 1 --out sample.csv
+ *   tsx scripts/find-rate-benchmark.ts plan --sample real.csv [--fields company,email,phone]       # no lookups
  *   tsx scripts/find-rate-benchmark.ts run --sample sample.csv --mode simulated --repeats 3 --out ./find-rate-results
- *   tsx scripts/find-rate-benchmark.ts run --sample sample.csv --mode live --repeats 3 --out ./find-rate-results
+ *   tsx scripts/find-rate-benchmark.ts run --sample real.csv --mode live --approved-by "<name>" --max-calls <n> --out <dir>
  *
+ * `plan` checks the sample, lists the configured providers and bounds the lookups, without making any.
  * `simulated` uses deterministic fake providers: it checks the harness and the accounting, and says nothing about real
  * find rates. `live` calls the real providers with the keys in the environment (the server's own configuration), so use
  * a test account: every lookup is charged by the provider. Both modes give each engine the providers in its own order:
  * the old engine's registry as the server builds it, and the new waterfall in the managed default order.
  *
+ * A live run is refused for a sample that is not what it should be (reserved domains, repeats, ids that say who someone
+ * is, a file kept in this repository) and for a field either engine has no real provider for: without a key the server's
+ * registry puts in a stub that invents answers. Every lookup is written to the output folder as it happens, no more are
+ * started than --max-calls allows, and --resume carries a stopped run on without asking again.
+ *
  * CSV columns: id, full_name, company_domain, company_name, linkedin_url.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import {
+  boundCalls,
+  checkSample,
   compareWaterfalls,
+  counted,
   createRegistryFromConfig,
+  diagnoseEmail,
+  liveProviders,
   meetsGoal,
+  runFingerprint,
   summarize,
   type BenchProviders,
   type BenchRow,
+  type ComparedField,
+  type EmailDiagnosis,
   type EmailFinder,
   type EmailVerifier,
   type FieldComparison,
   type FirmographicsProvider,
+  type Lookup,
   type PhoneProvider,
   type ProviderRegistry,
+  type RowResult,
 } from "@skout/pal";
 import { WORKBOOK_PROVIDERS_BY_OPERATION } from "@skout/shared";
 
@@ -160,10 +177,97 @@ function table(comparison: FieldComparison[]): string {
   return [head, ...rows].join("\n");
 }
 
+// ---- lookups and cost ----------------------------------------------------------------------------------------------------
+
+const jsonLines = <T>(file: string): T[] => (existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as T) : []);
+
+interface LookupLine {
+  engine: string;
+  operation: string;
+  provider: string;
+  calls: number;
+  answered: number;
+  empty: number;
+  errors: number;
+  /** From the rates given with --unit-costs; null where there is none for this provider and operation. */
+  estimatedCost: number | null;
+}
+
+function tallyLookups(lookups: Lookup[], rates: Record<string, number>): LookupLine[] {
+  const lines = new Map<string, LookupLine>();
+  for (const l of lookups) {
+    const key = `${l.engine}|${l.operation}|${l.provider}`;
+    const line = lines.get(key) ?? { engine: l.engine, operation: l.operation, provider: l.provider, calls: 0, answered: 0, empty: 0, errors: 0, estimatedCost: null };
+    line.calls += 1;
+    line[l.outcome === "error" ? "errors" : l.outcome] += 1;
+    lines.set(key, line);
+  }
+  return [...lines.values()]
+    .map((line) => {
+      const rate = rates[`${line.provider}:${line.operation}`];
+      return { ...line, estimatedCost: rate === undefined ? null : Math.round(rate * line.calls * 100) / 100 };
+    })
+    .sort((a, z) => `${a.operation}${a.provider}${a.engine}`.localeCompare(`${z.operation}${z.provider}${z.engine}`));
+}
+
+function lookupTable(lines: LookupLine[]): string {
+  const head = "| Operation | Provider | Engine | Calls | Answered | Empty | Errors | Estimated cost |\n|---|---|---|--:|--:|--:|--:|--:|";
+  return [head, ...lines.map((l) => `| ${l.operation} | ${l.provider} | ${l.engine} | ${l.calls} | ${l.answered} | ${l.empty} | ${l.errors} | ${l.estimatedCost ?? "no rate given"} |`)].join("\n");
+}
+
+const emailWhy = (d: EmailDiagnosis) =>
+  [
+    "| Email difference | Rows |",
+    "|---|--:|",
+    `| Found by the old engine only | ${d.onlyOld.total} |`,
+    `| … by its pattern guess | ${d.onlyOld.patternGuess} |`,
+    ...Object.entries(d.onlyOld.byProvider).map(([provider, n]) => `| … by ${provider} | ${n} |`),
+    ...Object.entries(d.onlyOld.newOutcome).map(([outcome, n]) => `| … where the new engine said ${outcome} | ${n} |`),
+    `| Found by the new engine only | ${d.onlyNew.total} |`,
+    `| … after turning down an earlier address | ${d.onlyNew.afterTurnedDown} |`,
+    `| … otherwise (another verifier, or a different answer) | ${d.onlyNew.other} |`,
+  ].join("\n");
+
+function fieldList(value: string | undefined): ComparedField[] {
+  const all: ComparedField[] = ["company", "email", "phone"];
+  const asked = value ? value.split(",").map((f) => f.trim()) : all;
+  const unknown = asked.filter((f) => !all.includes(f as ComparedField));
+  if (unknown.length) throw new Error(`Unknown field: ${unknown.join(", ")}. Use company, email, phone.`);
+  return all.filter((f) => asked.includes(f));
+}
+
+/** What would stop a live run, and what it could cost in calls. */
+async function prepareLive(sample: string, rows: BenchRow[], fields: ComparedField[]) {
+  const configured = await live();
+  const ready = liveProviders(configured.providers);
+  const check = checkSample(rows);
+  const eligible = Object.fromEntries((["company", "email", "phone"] as const).map((f) => [f, fields.includes(f) ? check.eligible[f] : 0])) as Record<ComparedField, number>;
+  const blockers = [
+    ...check.problems.map((p) => `sample: ${p}`),
+    ...fields.flatMap((f) => (ready.missing[f] ?? []).map((m) => `${f}: ${m}`)),
+    ...(path.resolve(sample).startsWith(path.resolve(import.meta.dirname, "../../..") + path.sep) ? ["sample: keep a file of real people outside the repository"] : []),
+  ];
+  const names = (list: Array<{ name: string }>) => list.map((p) => p.name);
+  const used: Record<string, string[]> = {
+    old_company_data: names(ready.providers.old.firmographics),
+    new_company_data: names(ready.providers.new.companyData),
+    old_find_email: names(ready.providers.old.emailFinders),
+    new_find_email: names(ready.providers.new.findEmail),
+    old_verify_email: names(ready.providers.old.emailVerifiers),
+    new_verify_email: names(ready.providers.new.verifyEmail),
+    old_find_phone: names(ready.providers.old.phone),
+    new_find_phone: names(ready.providers.new.findPhone),
+  };
+  return { providers: ready.providers, used, differences: ready.differences, check, blockers, bound: boundCalls(ready.providers, eligible) };
+}
+
 async function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
-    options: { rows: { type: "string" }, seed: { type: "string" }, out: { type: "string" }, sample: { type: "string" }, mode: { type: "string" }, repeats: { type: "string" }, concurrency: { type: "string" } },
+    options: {
+      rows: { type: "string" }, seed: { type: "string" }, out: { type: "string" }, sample: { type: "string" }, mode: { type: "string" }, repeats: { type: "string" }, concurrency: { type: "string" },
+      fields: { type: "string" }, "max-calls": { type: "string" }, "approved-by": { type: "string" }, "unit-costs": { type: "string" }, resume: { type: "boolean" },
+    },
   });
   const command = positionals[0];
   if (command === "generate") {
@@ -172,33 +276,115 @@ async function main() {
     console.log(`wrote ${file}`);
     return;
   }
-  if (command !== "run" || !values.sample) throw new Error("usage: find-rate-benchmark.ts generate|run --sample <csv> --mode simulated|live [--repeats 3] [--out dir]");
-  const mode = values.mode === "live" ? "live" : "simulated";
+  if ((command !== "run" && command !== "plan") || !values.sample) throw new Error("usage: find-rate-benchmark.ts generate | plan --sample <csv> | run --sample <csv> --mode simulated|live [...]");
   const rows = readSample(values.sample);
-  const repeats = Number(values.repeats ?? 3);
+  const fields = fieldList(values.fields);
+
+  if (command === "plan") {
+    const plan = await prepareLive(values.sample, rows, fields);
+    console.log(JSON.stringify({ lookupsMade: 0, sample: plan.check, fields, providers: plan.used, differencesBetweenEngines: plan.differences, callsForOneRun: plan.bound, blockers: plan.blockers }, null, 2));
+    return;
+  }
+
+  const mode = values.mode === "live" ? "live" : "simulated";
+  const repeats = Number(values.repeats ?? (mode === "live" ? 1 : 3));
+  const concurrency = Math.max(1, Number(values.concurrency ?? 4));
   const outDir = values.out ?? "find-rate-results";
-  mkdirSync(outDir, { recursive: true });
+  const sampleBytes = readFileSync(values.sample);
+  const rates = values["unit-costs"] ? (JSON.parse(readFileSync(values["unit-costs"], "utf8")) as Record<string, number>) : {};
 
   let providers: BenchProviders;
   let used: Record<string, string[]> = {};
-  if (mode === "live") ({ providers, used } = await live());
-  else {
+  let differences: string[] = [];
+  let maxCalls = Number.POSITIVE_INFINITY;
+  let mostPerRow = 0;
+  if (mode === "live") {
+    const plan = await prepareLive(values.sample, rows, fields);
+    maxCalls = Number(values["max-calls"]);
+    if (!values["approved-by"]?.trim()) plan.blockers.push("approval: say who approved these paid lookups with --approved-by");
+    if (!Number.isInteger(maxCalls) || maxCalls <= 0) plan.blockers.push("approval: give the most lookups approved with --max-calls");
+    if (plan.blockers.length) throw new Error(`A live run can't start:\n- ${plan.blockers.join("\n- ")}`);
+    ({ providers, used, differences } = plan);
+    mostPerRow = plan.bound.mostPerRow;
+  } else {
     const s = simulated(rows);
     providers = { old: s.old, new: s.sim };
     used = { all: ["simulated providers (deterministic, no network)"] };
+    if (values["max-calls"]) maxCalls = Number(values["max-calls"]);
+    mostPerRow = boundCalls(providers, checkSample(rows).eligible).mostPerRow;
   }
 
-  const runs: Array<{ run: number; startedAt: string; comparison: FieldComparison[]; regressions: string[] }> = [];
+  mkdirSync(outDir, { recursive: true });
+  const fingerprint = runFingerprint(`${mode}|${fields.join(",")}|${sampleBytes.toString("utf8")}`, providers);
+  const marker = path.join(outDir, "run.json");
+  if (existsSync(marker)) {
+    if (!values.resume) throw new Error(`${outDir} already holds a run. Add --resume to carry it on, or choose another --out; saved lookups were paid for.`);
+    if ((JSON.parse(readFileSync(marker, "utf8")) as { fingerprint: string }).fingerprint !== fingerprint) throw new Error(`${outDir} holds a run of another sample, mode, fields or providers.`);
+  } else writeFileSync(marker, JSON.stringify({ fingerprint, createdAt: new Date().toISOString() }));
+
+  const lookupsFile = (run: number) => path.join(outDir, `lookups-run${run}.jsonl`);
+  let calls = Array.from({ length: repeats }, (_, i) => jsonLines<Lookup>(lookupsFile(i + 1)).length).reduce((a, z) => a + z, 0);
+  // Rows already under way may each still cost the most a row can, so no new one starts once that would not fit.
+  const full = () => calls + mostPerRow * concurrency > maxCalls;
+
+  const runs: Array<{ run: number; startedAt: string; finishedAt: string; rowsMeasured: number; complete: boolean; comparison: FieldComparison[]; emailDiagnosis: EmailDiagnosis; lookups: LookupLine[]; regressions: string[] }> = [];
   for (let run = 1; run <= repeats; run++) {
     const startedAt = new Date().toISOString();
-    const results = await compareWaterfalls(rows, providers, { concurrency: Number(values.concurrency ?? 4), onRow: (n, total) => n % 100 === 0 && console.log(`run ${run}: ${n}/${total}`) });
-    const comparison = summarize(results);
-    runs.push({ run, startedAt, comparison, regressions: comparison.filter((c) => c.diffPoints < 0).map((c) => c.field) });
-    writeFileSync(path.join(outDir, `rows-run${run}.json`), JSON.stringify(results, null, 1));
+    const rowsFile = path.join(outDir, `rows-run${run}.jsonl`);
+    const completed = new Map(jsonLines<RowResult>(rowsFile).map((r) => [r.id, r]));
+    const watched = counted(providers, (lookup) => {
+      calls += 1;
+      appendFileSync(lookupsFile(run), `${JSON.stringify(lookup)}\n`);
+    });
+    const results = await compareWaterfalls(rows, watched, {
+      concurrency,
+      fields,
+      completed,
+      stop: full,
+      onResult: (r) => appendFileSync(rowsFile, `${JSON.stringify(r)}\n`),
+      onRow: (n, total) => n % 100 === 0 && console.log(`run ${run}: ${n}/${total} rows, ${calls} lookups`),
+    });
+    const comparison = summarize(results).filter((c) => fields.includes(c.field));
+    runs.push({ run, startedAt, finishedAt: new Date().toISOString(), rowsMeasured: results.length, complete: results.length === rows.length, comparison, emailDiagnosis: diagnoseEmail(results), lookups: tallyLookups(jsonLines<Lookup>(lookupsFile(run)), rates), regressions: comparison.filter((c) => c.diffPoints < 0).map((c) => c.field) });
+    if (results.length < rows.length) break;
   }
-  const report = { mode, rows: rows.length, repeats, sampleSha256: createHash("sha256").update(readFileSync(values.sample)).digest("hex"), providers: used, runs, meetsGoalEveryRun: runs.every((r) => meetsGoal(r.comparison)) };
+  const complete = runs.length === repeats && runs.every((r) => r.complete);
+  const report = {
+    mode,
+    environment: { node: process.version, platform: process.platform, executedAt: new Date().toISOString() },
+    approvedBy: mode === "live" ? values["approved-by"] : null,
+    maxCalls: Number.isFinite(maxCalls) ? maxCalls : null,
+    lookupsMade: calls,
+    rows: rows.length,
+    fields,
+    repeats,
+    complete,
+    sample: checkSample(rows),
+    sampleSha256: createHash("sha256").update(sampleBytes).digest("hex"),
+    providers: used,
+    differencesBetweenEngines: differences,
+    unitCostsGiven: Boolean(values["unit-costs"]),
+    runs,
+    // Only a finished run can say the goal is met.
+    meetsGoalEveryRun: complete && runs.every((r) => meetsGoal(r.comparison)),
+  };
   writeFileSync(path.join(outDir, "summary.json"), JSON.stringify(report, null, 2));
-  const md = [`# Find-rate run (${mode})`, "", `Rows: ${rows.length}; sample sha256 ${report.sampleSha256}`, "", ...runs.flatMap((r) => [`## Run ${r.run}`, "", table(r.comparison), ""]), `Meets goal in every run: ${report.meetsGoalEveryRun}`].join("\n");
+  const md = [
+    `# Find-rate run (${mode})${mode === "simulated" ? " — checks the tool only; not real find rates" : ""}`,
+    "",
+    `Executed ${report.environment.executedAt}, Node ${process.version}. Rows: ${rows.length}; sample sha256 ${report.sampleSha256}. Lookups: ${calls}.${complete ? "" : " **Incomplete: stopped at the lookup limit; do not read as a result.**"}`,
+    "",
+    ...runs.flatMap((r) => [
+      `## Run ${r.run} (${r.rowsMeasured} of ${rows.length} rows)`,
+      "",
+      table(r.comparison),
+      "",
+      ...(fields.includes("email") ? [emailWhy(r.emailDiagnosis), ""] : []),
+      lookupTable(r.lookups),
+      "",
+    ]),
+    `Meets goal in every run: ${report.meetsGoalEveryRun}`,
+  ].join("\n");
   writeFileSync(path.join(outDir, "summary.md"), md);
   console.log(md);
 }

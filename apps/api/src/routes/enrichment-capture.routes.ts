@@ -53,7 +53,7 @@ import {
 } from "../services/enrichment/capture-auto.service.js";
 import { companyIdForPublicId, knownCompanyJobs, listRequestedJobScans, recordJobScan, startJobScan } from "../services/enrichment/company-jobs.service.js";
 import { jobScanSchema } from "../services/enrichment/capture-schemas.js";
-import { indexCapturedPeople } from "../services/enrichment/capture-search-index.js";
+import { indexCapturedPeople, indexCapturesForSearch } from "../services/enrichment/capture-search-index.js";
 import { openSearchConfigFromEnv } from "../lib/opensearch-config.js";
 
 const uuidSchema = z.string().uuid();
@@ -95,6 +95,10 @@ export async function enrichmentCaptureRoutes(app: FastifyInstance) {
     await assertPermission(app.db, workspaceId, request.userId, permission);
     return { db: app.db, actor: { workspaceId, userId: request.userId } };
   }
+
+  /** Logs a failed Search & Discover indexing; it never fails the capture. */
+  const indexFailed = (request: FastifyRequest) => (error: unknown) =>
+    request.log.warn({ err: error }, "indexing captured people for search failed");
 
   /** Capture failures always name a stable code and, when one exists, the run's recorded state. */
   function sendCaptureError(reply: FastifyReply, error: unknown) {
@@ -174,12 +178,9 @@ export async function enrichmentCaptureRoutes(app: FastifyInstance) {
         request.log.warn({ err: error }, "job-change suggestion failed")
       );
       // Make the person findable in Search & Discover. A failure never fails the capture.
-      const searchIndex = openSearchConfigFromEnv(app.config);
-      if (searchIndex && person) {
+      if (person) {
         const { prospectId } = person as { prospectId: string };
-        await indexCapturedPeople(db, searchIndex, actor.workspaceId, [prospectId]).catch((error: unknown) =>
-          request.log.warn({ err: error }, "indexing captured person for search failed")
-        );
+        await indexCapturesForSearch(db, app.config, actor.workspaceId, [prospectId], indexFailed(request));
       }
       return reply.status(201).send({ run: runDto(run), person, ...counts });
     } catch (error) {
@@ -191,7 +192,9 @@ export async function enrichmentCaptureRoutes(app: FastifyInstance) {
     const { db, actor } = await authorize(request, "enrichment:capture");
     const body = companyIngestSchema.parse(request.body ?? {});
     try {
-      const { run, company, jobScan, ...counts } = await ingestCompanyCapture(db, actor, body);
+      const { run, company, jobScan, prospectIds, ...counts } = await ingestCompanyCapture(db, actor, body);
+      // The company's people go to Search & Discover too, not only to CRM Contacts.
+      await indexCapturesForSearch(db, app.config, actor.workspaceId, prospectIds, indexFailed(request));
       return reply.status(201).send({ run: runDto(run), company, jobScan: jobScan?.scan ?? null, ...counts });
     } catch (error) {
       return sendCaptureError(reply, error);
@@ -204,7 +207,8 @@ export async function enrichmentCaptureRoutes(app: FastifyInstance) {
     const { db, actor } = await authorize(request, "enrichment:capture");
     const body = salesSearchIngestSchema.parse(request.body ?? {});
     try {
-      const { run, ...counts } = await ingestSalesSearchCapture(db, actor, body);
+      const { run, prospectIds, ...counts } = await ingestSalesSearchCapture(db, actor, body);
+      await indexCapturesForSearch(db, app.config, actor.workspaceId, prospectIds, indexFailed(request));
       return reply.status(201).send({ run: runDto(run), ...counts });
     } catch (error) {
       return sendCaptureError(reply, error);

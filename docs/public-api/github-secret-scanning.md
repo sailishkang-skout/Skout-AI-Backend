@@ -1,7 +1,10 @@
 # GitHub secret scanning partner application (PAPI-110)
 
-**Not sent.** Send it to `secret-scanning@github.com` once the endpoint is live. GitHub asks for agreement to its terms
-of participation first, so someone who can sign for the company must send it.
+**Not sent.** Send it once the endpoint is live in production. Sailish or Aditya sends it, because it accepts GitHub's
+terms of participation for the company (decided in review, 2026-12-02).
+
+Checked on 2026-12-03: the endpoint is live on staging. `POST https://stg.skoutai.io/api/v1/integrations/github/secret-scanning`
+with no signature answers `401 invalid_signature`.
 
 ## Application text
 
@@ -10,13 +13,19 @@ of participation first, so someone who can sign for the company must send it.
 > - Secret type name: `skout_api_key`
 > - Live keys: `sk_live_[0-9a-f]{12}_[A-Za-z0-9_-]{43}`
 > - Test keys (optional): `sk_test_[0-9a-f]{12}_[A-Za-z0-9_-]{43}`
-> - Endpoint: `https://<API host>/api/v1/integrations/github/secret-scanning`
-> - Test account: `<to be created>`
-> - Contact: `<name and address to be filled in>`
+> - Endpoint: `https://<production host>/api/v1/integrations/github/secret-scanning`
+> - Staging endpoint, for your tests: `https://stg.skoutai.io/api/v1/integrations/github/secret-scanning`
+> - Test account: `<GitHub account to be created>`
+> - Contact: `<name and shared address>`
 >
 > The secret part is 32 random bytes. The keys have no checksum.
 
-Fill in before sending: the public API host, a test account (GitHub asks for one), and the contact.
+Fill in before sending:
+
+- **Production host:** the `PUBLIC_HOST` the production stack is deployed with. Only staging is deployed today. The path is
+  the same as on staging, and the route goes to the API (Caddy `handle /api/*`), not through the website's proxy.
+- **Test account:** a GitHub account owned by Skout, so GitHub can send test reports. A shared address, not a person's.
+- **Contact:** who GitHub writes to about the integration.
 
 ## How the endpoint behaves
 

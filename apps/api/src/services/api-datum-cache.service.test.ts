@@ -5,6 +5,7 @@ import { DsarService } from "./dsar.service.js";
 import { createDb, maintainPublicApiTables, postCreditTransaction, schema } from "@skout/db";
 import { availableCredits } from "./api-credits.service.js";
 import { cachedDatumCount, deliverBillableDatum, eraseFromApiRecords, forgetSubject } from "./api-datum-cache.service.js";
+import { createPublicIdCodec } from "../public-api/ids.js";
 
 /** PAPI-034 against a real, migrated Postgres: the 30-day "same datum, no charge" rule. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -116,7 +117,11 @@ maybe("30-day cache-hit rule (PAPI-034, CRED-4)", () => {
     expect(await cachedDatumCount(db, a.ws)).toBe(0);
   });
 
-  it("completing an erasure request removes the person from this workspace's API cache and saved responses (PRD §9.6)", async () => {
+  it("completing an erasure request removes the person from every workspace's API cache and saved responses (PRD §9.6)", async () => {
+    const secret = randomBytes(32).toString("base64");
+    const before = process.env.PUBLIC_API_ID_SECRET;
+    process.env.PUBLIC_API_ID_SECRET = secret;
+    const personId = createPublicIdCodec(secret).encode("person", "p-dsar");
     const a = await setup();
     const b = await setup();
     const email = `dsar-${randomUUID().slice(0, 8)}@acme.test`;
@@ -128,16 +133,41 @@ maybe("30-day cache-hit rule (PAPI-034, CRED-4)", () => {
       await put(w.ws, "person:p-dsar", "phone", { phone: "+10000000000" });
       await put(w.ws, "person:p-other", "email", { email: other });
       await put(w.ws, "search:abc:1", "search_page", { people: [] });
+      await put(w.ws, "search:named:1", "search_page", { people: [{ id: personId, full_name: "Dee Ess" }] });
       await put(w.ws, "company:acme.test", "company", { name: "Acme" });
       for (const [key, e] of [["named", email], ["unrelated", other]] as const)
         await db.insert(schema.apiIdempotency).values({ workspaceId: w.ws, key, requestHash: "h", response: { data: { email: e } }, statusCode: 200 });
     }
+    // Batch jobs in the other workspace: a finished one naming the person among others, and one still running.
+    const job = (status: string) =>
+      db
+        .insert(schema.apiJobs)
+        .values({
+          workspaceId: b.ws,
+          requestId: randomUUID(),
+          operation: "emails.verify",
+          status,
+          totalItems: 2,
+          input: { items: [email, other], pricePerItem: 1 },
+          results: [
+            { email, status: "valid" },
+            { email: other, status: "valid" },
+          ],
+        })
+        .returning({ id: schema.apiJobs.id });
+    const [finished] = await job("completed");
+    const [running] = await job("running");
     const [user] = await db.insert(schema.users).values({ email: `actor-${randomUUID()}@test.com` }).returning();
     const [request] = await db
       .insert(schema.dataSubjectRequests)
       .values({ workspaceId: a.ws, requestType: "erasure", subjectEmail: email, subjectType: "contact", subjectId: "p-dsar", status: "received", fulfillmentMode: "manual" })
       .returning();
-    await new DsarService(db).updateStatus(a.ws, request!.id, "completed", undefined, { userId: user!.id, requestId: randomUUID(), storage: null });
+    try {
+      await new DsarService(db).updateStatus(a.ws, request!.id, "completed", undefined, { userId: user!.id, requestId: randomUUID(), storage: null });
+    } finally {
+      if (before === undefined) delete process.env.PUBLIC_API_ID_SECRET;
+      else process.env.PUBLIC_API_ID_SECRET = before;
+    }
 
     const left = async (ws: string) => {
       const cache = await db.select({ k: schema.apiDatumCache.subjectKey }).from(schema.apiDatumCache).where(eq(schema.apiDatumCache.workspaceId, ws));
@@ -145,10 +175,34 @@ maybe("30-day cache-hit rule (PAPI-034, CRED-4)", () => {
       return [...cache, ...saved].map((r) => r.k).sort();
     };
     expect(await left(a.ws)).toEqual(["company:acme.test", "person:p-other", "unrelated"]);
-    // Another customer's records aren't this workspace's to erase.
-    expect(await left(b.ws)).toHaveLength(7);
+    // The request covers the person, so another customer's copies go too. Their unrelated search pages stay.
+    expect(await left(b.ws)).toEqual(["company:acme.test", "person:p-other", "search:abc:1", "unrelated"]);
+    const jobRow = async (id: string) => (await db.select().from(schema.apiJobs).where(eq(schema.apiJobs.id, id)))[0]!;
+    const done = await jobRow(finished!.id);
+    expect(done.input).toEqual({ items: [null, other], pricePerItem: 1 });
+    expect(done.results).toEqual([
+      { email: null, status: null, error: "erased" },
+      { email: other, status: "valid" },
+    ]);
+    // A running job writes its results again on its next step, so it is left alone.
+    expect((await jobRow(running!.id)).input).toEqual({ items: [email, other], pricePerItem: 1 });
     await db.delete(schema.workspaces).where(eq(schema.workspaces.id, a.ws));
     await db.delete(schema.users).where(eq(schema.users.id, user!.id));
+  });
+
+  it("deleting a person from one workspace leaves other workspaces' records alone", async () => {
+    const a = await setup();
+    const b = await setup();
+    const email = `del-${randomUUID().slice(0, 8)}@acme.test`;
+    for (const w of [a, b]) {
+      await db.insert(schema.apiDatumCache).values({ workspaceId: w.ws, subjectKey: "person:p-del", datumType: "email", value: { email } });
+      await db.insert(schema.apiIdempotency).values({ workspaceId: w.ws, key: "named", requestHash: "h", response: { data: { email } }, statusCode: 200 });
+    }
+    expect(await eraseFromApiRecords(db, a.ws, { emails: [email], prospectIds: ["p-del"], linkedinKeys: [] }, { ids: null })).toBe(2);
+    expect(await cachedDatumCount(db, a.ws)).toBe(0);
+    expect(await cachedDatumCount(db, b.ws)).toBe(1);
+    const saved = await db.select().from(schema.apiIdempotency).where(eq(schema.apiIdempotency.workspaceId, b.ws));
+    expect(saved).toHaveLength(1);
   });
 
   it("does nothing for a person nothing is known about", async () => {
