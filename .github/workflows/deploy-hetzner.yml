@@ -19,6 +19,8 @@ on:
 permissions:
   contents: read
   packages: write
+  # Google sign-in for the IAP tunnel (PT-5): GitHub's OIDC token, no stored key.
+  id-token: write
 
 concurrency:
   group: deploy-hetzner-staging
@@ -177,6 +179,36 @@ jobs:
           write warmup-tool-classification "$ENV_WARMUP_TOOL_CLASSIFICATION"
           write warmup-tool-policy "$ENV_WARMUP_TOOL_POLICY"
 
+      # Pen test PT-5: with GCP_WORKLOAD_IDENTITY_PROVIDER set, SSH goes through an IAP tunnel
+      # (deploy/gcp/terraform/ssh-iap.tf), so port 22 needn't be open to GitHub's runners. Without it the
+      # runner connects to MANAGER_IP directly, as before.
+      - name: Sign in to Google Cloud for the IAP tunnel
+        if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Open the IAP tunnel to the Swarm manager
+        if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        env:
+          GCP_INSTANCE: ${{ vars.GCP_INSTANCE }}
+          GCP_ZONE: ${{ vars.GCP_ZONE }}
+        run: |
+          set -euo pipefail
+          # Stays up for the rest of the job; GitHub stops it when the job ends.
+          nohup gcloud compute start-iap-tunnel "$GCP_INSTANCE" 22 --zone "$GCP_ZONE" --local-host-port=localhost:2222 > "$RUNNER_TEMP/iap.log" 2>&1 &
+          for _ in $(seq 1 30); do
+            if (exec 3<>/dev/tcp/127.0.0.1/2222) 2>/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/iap.log" >&2
+          echo "The IAP tunnel did not open. Is the VM running (staging hours)?" >&2
+          exit 1
+
       - name: Configure SSH to the Swarm manager
         env:
           SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
@@ -184,13 +216,21 @@ jobs:
           MANAGER_IP: ${{ vars.MANAGER_IP }}
           # Hetzner logs in as root; GCP does not allow root SSH, so set the variable SSH_USER=deploy there.
           SSH_USER: ${{ vars.SSH_USER || 'root' }}
+          VIA_IAP: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
         run: |
           set -euo pipefail
           install -m 700 -d ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-          echo "DOCKER_HOST=ssh://${SSH_USER}@${MANAGER_IP}" >> "$GITHUB_ENV"
+          if [ "$VIA_IAP" = "true" ]; then
+            # The host key is still checked, against MANAGER_IP's entry in known_hosts.
+            printf 'Host swarm-manager\n  HostName 127.0.0.1\n  Port 2222\n  HostKeyAlias %s\n' "$MANAGER_IP" > ~/.ssh/config
+            chmod 600 ~/.ssh/config
+            echo "DOCKER_HOST=ssh://${SSH_USER}@swarm-manager" >> "$GITHUB_ENV"
+          else
+            echo "DOCKER_HOST=ssh://${SSH_USER}@${MANAGER_IP}" >> "$GITHUB_ENV"
+          fi
 
       # --with-registry-auth forwards this login to the cluster, so it must outlive the job: GITHUB_TOKEN
       # expires when the run ends and nodes would then fail to pull images after a reschedule or reboot.

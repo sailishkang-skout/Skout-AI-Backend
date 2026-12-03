@@ -9,12 +9,15 @@ import { ipAllowed, registerPublicApiAuth } from "./public-api-auth.js";
 import { createMemoryFailedAuthLimiter, createRedisFailedAuthLimiter } from "../lib/failed-auth-limiter.js";
 import { createPublicApiKey, generatePublicApiKey, revokePublicApiKey } from "../services/public-api-keys.service.js";
 import { generateApiKey } from "../services/cops-api-credentials.service.js";
+import { TEST_IP_ALLOWLIST, signLiveRequests } from "../test/sign-live-requests.js";
+import { createMemoryNonceStore } from "../lib/signature-nonce-store.js";
+import { CONTENT_SHA256_HEADER, sha256Hex, signedRequestHeaders } from "../public-api/signing.js";
 
 const PEPPER = randomBytes(32).toString("base64");
 
 describe("IP allowlist matching (KEY-6)", () => {
-  it("matches addresses and CIDR blocks for IPv4 and IPv6, and allows any IP when empty", () => {
-    expect(ipAllowed("203.0.113.7", [])).toBe(true);
+  it("matches addresses and CIDR blocks for IPv4 and IPv6, and allows no IP when empty (F-6)", () => {
+    expect(ipAllowed("203.0.113.7", [])).toBe(false);
     expect(ipAllowed("203.0.113.7", ["203.0.113.0/24"])).toBe(true);
     expect(ipAllowed("::ffff:203.0.113.7", ["203.0.113.0/24"])).toBe(true);
     expect(ipAllowed("198.51.100.1", ["203.0.113.0/24", "10.0.0.1"])).toBe(false);
@@ -66,6 +69,26 @@ maybe("a public key gets 401 on every internal route (PAPI-024, PRD §9.1)", () 
     const res = await app.inject({ method: "GET", url: "/api/public/v1/health" });
     expect(res.statusCode).toBe(200);
   });
+
+  it("answers every method under the public prefix in the public format, never the internal 404 (PT-3)", async () => {
+    const cases: [string, string, number][] = [
+      ["OPTIONS", "/api/public/v1/health", 405],
+      ["OPTIONS", "/api/public/v1/nope", 404],
+      ["OPTIONS", "/api/public/v1", 404],
+      ["DELETE", "/api/public/v1/health", 405],
+      ["PUT", "/api/public/v1/health", 405],
+    ];
+    for (const [method, path, status] of cases) {
+      const res = await app.inject({ method: method as "GET", url: path, headers: { origin: "https://evil.example", "access-control-request-method": "POST" } });
+      const label = `${method} ${path}`;
+      expect(res.statusCode, label).toBe(status);
+      expect(res.json().error, label).toMatchObject({ code: status === 405 ? "method_not_allowed" : "not_found", request_id: res.headers["x-request-id"] });
+      expect(res.headers["strict-transport-security"], label).toBe("max-age=63072000; includeSubDomains");
+      expect(Object.keys(res.headers).filter((h) => h.startsWith("access-control-")), label).toEqual([]);
+      expect(res.body, label).not.toContain("Route ");
+      if (status === 405) expect(res.headers.allow, label).toBe("GET, HEAD");
+    }
+  });
 });
 
 maybe("public prefix authentication (PAPI-024)", () => {
@@ -76,7 +99,7 @@ maybe("public prefix authentication (PAPI-024)", () => {
   const actor = () => ({ workspaceId: ws, userId });
   const cfg = { pepper: PEPPER, maxActiveKeys: 10 };
   const newKey = (over: Record<string, unknown> = {}) =>
-    createPublicApiKey(db, cfg, actor(), { name: "k", type: "live", scopes: ["search:read"], ...over });
+    createPublicApiKey(db, cfg, actor(), { ipAllowlist: TEST_IP_ALLOWLIST, name: "k", type: "live", scopes: ["search:read"], ...over });
   const call = (headers: Record<string, string> = {}, path = "/api/public/v1/echo", remoteAddress = "203.0.113.7") =>
     app.inject({ method: "GET", url: path, headers, remoteAddress });
 
@@ -93,6 +116,7 @@ maybe("public prefix authentication (PAPI-024)", () => {
     app.decorate("db", db);
     app.decorate("publicKeyCache", null);
     registerPublicApiAuth(app);
+    signLiveRequests(app);
     app.get("/api/public/v1/echo", async (req) => ({ key: req.publicApiKey, workspace: req.workspaceId }));
     app.get("/api/public/v1/health", async () => ({ ok: true }));
     await app.ready();
@@ -142,7 +166,7 @@ maybe("public prefix authentication (PAPI-024)", () => {
     await revokePublicApiKey(db, actor(), revoked.id, "test");
     expect((await call({ authorization: `Bearer ${revoked.key}` })).json().error.code).toBe("key_revoked");
 
-    const old = await createPublicApiKey(db, cfg, actor(), { name: "old", type: "live", scopes: ["search:read"], expiresInDays: 1 }, new Date(Date.now() - 2 * 86_400_000));
+    const old = await createPublicApiKey(db, cfg, actor(), { ipAllowlist: TEST_IP_ALLOWLIST, name: "old", type: "live", scopes: ["search:read"], expiresInDays: 1 }, new Date(Date.now() - 2 * 86_400_000));
     const res = await call({ authorization: `Bearer ${old.key}` });
     expect(res.statusCode).toBe(401);
     expect(res.json().error.code).toBe("key_expired");
@@ -206,13 +230,14 @@ maybe("failed-authentication limit per IP (PAPI-025, RL-3)", () => {
     userId = u!.id;
     await db.insert(schema.workspaceMembers).values({ workspaceId: ws, userId, role: "owner" });
     await db.insert(schema.workspaceApiSettings).values({ workspaceId: ws, addonEnabled: true });
-    validKey = (await createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId }, { name: "k", type: "live", scopes: ["search:read"] })).key;
+    validKey = (await createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId }, { ipAllowlist: TEST_IP_ALLOWLIST, name: "k", type: "live", scopes: ["search:read"] })).key;
 
     app = Fastify();
     app.decorate("config", { API_KEY_PEPPER: PEPPER, PUBLIC_API_MAX_ACTIVE_KEYS: 10 } as never);
     app.decorate("db", db);
     app.decorate("publicKeyCache", null);
     registerPublicApiAuth(app, { limiter });
+    signLiveRequests(app);
     app.get("/api/public/v1/echo", async (req) => ({ workspace: req.workspaceId }));
     app.get("/", async () => "website");
     app.get("/api/v1/me", async () => ({ ok: true }));
@@ -284,5 +309,176 @@ describe("Redis failed-auth limiter (shared across instances)", async () => {
     expect(await a.blockedFor(ip)).toBeGreaterThan(890);
     expect(await b.blockedFor(ip)).toBeGreaterThan(890);
     await probe.del(`papi:authblock:${ip}`);
+  });
+});
+
+maybe("signed requests for live keys (security review F-6)", () => {
+  const { db, sql } = createDb(url as string);
+  let app: FastifyInstance;
+  let ws: string;
+  let userId: string;
+  let handled = 0;
+  const clock = Date.now();
+  let nonceStoreDown = false;
+  const memoryNonces = createMemoryNonceStore(() => clock);
+  const IP = "203.0.113.7";
+  const cfg = { pepper: PEPPER, maxActiveKeys: 20 };
+  const newKey = (over: Record<string, unknown> = {}) =>
+    createPublicApiKey(db, cfg, { workspaceId: ws, userId }, { ipAllowlist: [IP], name: "k", type: "live", scopes: ["search:read"], ...over });
+  const send = (method: "GET" | "POST", path: string, headers: Record<string, string>, payload?: string) =>
+    app.inject({ method, url: path, headers: payload === undefined ? headers : { "content-type": "application/json", ...headers }, payload, remoteAddress: IP });
+  const signed = (key: string, method: "GET" | "POST", path: string, body = "", at = clock) =>
+    send(method, path, signedRequestHeaders(key, method, path, body, at), body || undefined);
+
+  beforeAll(async () => {
+    ws = randomUUID();
+    await db.insert(schema.workspaces).values({ id: ws, name: "F-6", slug: `f6-${ws}` });
+    const [u] = await db.insert(schema.users).values({ email: `f6-${ws.slice(0, 8)}@test.com`, isActive: true }).returning();
+    userId = u!.id;
+    await db.insert(schema.workspaceMembers).values({ workspaceId: ws, userId, role: "owner" });
+    await db.insert(schema.workspaceApiSettings).values({ workspaceId: ws, addonEnabled: true });
+
+    app = Fastify();
+    app.decorate("config", { API_KEY_PEPPER: PEPPER, PUBLIC_API_MAX_ACTIVE_KEYS: 20 } as never);
+    app.decorate("db", db);
+    app.decorate("publicKeyCache", null);
+    // The public API's JSON parser keeps the exact body for the hash check; this one does the same.
+    app.removeContentTypeParser("application/json");
+    app.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {
+      (req as unknown as { rawBody: string }).rawBody = String(body);
+      done(null, body ? JSON.parse(String(body)) : undefined);
+    });
+    registerPublicApiAuth(app, {
+      limiter: createMemoryFailedAuthLimiter({ perMinute: 1000, blockMinutes: 15 }),
+      now: () => clock,
+      nonces: {
+        claim: async (...a) => {
+          if (nonceStoreDown) throw new Error("redis down");
+          return memoryNonces.claim(...a);
+        },
+      },
+    });
+    app.get("/api/public/v1/echo", async (req) => ({ key: req.publicApiKey?.id }));
+    app.post("/api/public/v1/echo", async (req) => {
+      handled++;
+      return { body: req.body };
+    });
+    await app.ready();
+  });
+
+  afterAll(async () => {
+    await app.close();
+    await db.delete(schema.workspaces).where(eq(schema.workspaces.id, ws));
+    await db.delete(schema.users).where(eq(schema.users.id, userId));
+    await sql.end();
+  });
+
+  it("accepts a signed live request, and refuses the same request sent again", async () => {
+    const k = await newKey();
+    const headers = signedRequestHeaders(k.key, "GET", "/api/public/v1/echo?q=1");
+    expect(headers.authorization).not.toContain(k.key);
+    const first = await send("GET", "/api/public/v1/echo?q=1", headers);
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({ key: k.id });
+    const replay = await send("GET", "/api/public/v1/echo?q=1", headers);
+    expect(replay.statusCode).toBe(401);
+    expect(replay.json().error.message).toContain("already received");
+  });
+
+  it("refuses a live key sent as Bearer, even a valid one", async () => {
+    const k = await newKey();
+    const res = await send("GET", "/api/public/v1/echo", { authorization: `Bearer ${k.key}` });
+    expect(res.statusCode).toBe(401);
+    expect(res.json().error).toMatchObject({ code: "authentication_failed", message: expect.stringContaining("sign each request") });
+  });
+
+  it("still takes test keys as Bearer (the docs' Try it), and signed", async () => {
+    const t = await newKey({ type: "test" });
+    expect((await send("GET", "/api/public/v1/echo", { authorization: `Bearer ${t.key}` })).statusCode).toBe(200);
+    expect((await signed(t.key, "GET", "/api/public/v1/echo")).statusCode).toBe(200);
+  });
+
+  it("refuses a timestamp more than 5 minutes off, either way", async () => {
+    const k = await newKey();
+    for (const skew of [-301_000, 301_000]) {
+      const res = await signed(k.key, "GET", "/api/public/v1/echo", "", clock + skew);
+      expect(res.statusCode).toBe(401);
+      expect(res.json().error.message).toContain("timestamp");
+    }
+    expect((await signed(k.key, "GET", "/api/public/v1/echo", "", clock - 290_000)).statusCode).toBe(200);
+  });
+
+  it("refuses a signature for another path, query, method or key", async () => {
+    const k = await newKey();
+    const other = await newKey();
+    const forQuery = signedRequestHeaders(k.key, "GET", "/api/public/v1/echo?q=1");
+    expect((await send("GET", "/api/public/v1/echo?q=2", forQuery)).statusCode).toBe(401);
+    const forPost = signedRequestHeaders(k.key, "POST", "/api/public/v1/echo");
+    expect((await send("GET", "/api/public/v1/echo", forPost)).statusCode).toBe(401);
+    const forged = signedRequestHeaders(other.key, "GET", "/api/public/v1/echo");
+    forged.authorization = forged.authorization.replace(/key=sk_live_[0-9a-f]{12}/, `key=sk_live_${k.key.slice(8, 20)}`);
+    const res = await send("GET", "/api/public/v1/echo", forged);
+    expect(res.statusCode).toBe(401);
+    expect(res.json().error.message).toContain("signature doesn't match");
+  });
+
+  it("refuses a body that isn't the one signed, before the handler runs", async () => {
+    const k = await newKey();
+    const ok = await signed(k.key, "POST", "/api/public/v1/echo", '{"a":1}');
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ body: { a: 1 } });
+    const before = handled;
+    const headers = signedRequestHeaders(k.key, "POST", "/api/public/v1/echo", '{"a":1}');
+    const swapped = await send("POST", "/api/public/v1/echo", headers, '{"a":2}');
+    expect(swapped.statusCode).toBe(401);
+    expect(swapped.json().error.message).toContain(CONTENT_SHA256_HEADER);
+    const lying = await send("POST", "/api/public/v1/echo", { ...signedRequestHeaders(k.key, "POST", "/api/public/v1/echo", '{"a":3}'), [CONTENT_SHA256_HEADER]: sha256Hex('{"a":3}') }, '{"a":4}');
+    expect(lying.statusCode).toBe(401);
+    expect(handled).toBe(before);
+  });
+
+  it("refuses malformed signature headers and a missing body hash", async () => {
+    const k = await newKey();
+    const good = signedRequestHeaders(k.key, "GET", "/api/public/v1/echo");
+    const bad = [
+      { ...good, authorization: good.authorization.replace(/, sig=[0-9a-f]+/, "") },
+      { ...good, authorization: good.authorization.replace(/nonce=[^,]+/, "nonce=short") },
+      { ...good, authorization: `${good.authorization}, extra=1` },
+      { authorization: good.authorization },
+    ];
+    for (const headers of bad) expect((await send("GET", "/api/public/v1/echo", headers)).statusCode).toBe(401);
+  });
+
+  it("refuses keys made before signing, which have no stored copy", async () => {
+    const k = await newKey();
+    await db.update(schema.apiKeys).set({ signingKeyEnc: null }).where(eq(schema.apiKeys.id, k.id));
+    expect((await signed(k.key, "GET", "/api/public/v1/echo")).statusCode).toBe(401);
+  });
+
+  it("refuses a key with no IP allowlist", async () => {
+    const t = await newKey({ type: "test" });
+    await db.update(schema.apiKeys).set({ ipAllowlist: [] }).where(eq(schema.apiKeys.id, t.id));
+    const res = await send("GET", "/api/public/v1/echo", { authorization: `Bearer ${t.key}` });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error).toMatchObject({ code: "ip_not_allowed", message: expect.stringContaining("no IP allowlist") });
+  });
+
+  it("refuses signed requests while the nonce store is down, rather than risk a replay", async () => {
+    const k = await newKey();
+    nonceStoreDown = true;
+    try {
+      const res = await signed(k.key, "GET", "/api/public/v1/echo");
+      expect(res.statusCode).toBe(503);
+      expect(res.json().error.code).toBe("upstream_unavailable");
+    } finally {
+      nonceStoreDown = false;
+    }
+  });
+
+  it("answers a malformed percent-encoding in the query with 400, not 500 (PT-2)", async () => {
+    const t = await newKey({ type: "test" });
+    const res = await send("GET", "/api/public/v1/echo?q=%E0%A4%A", { authorization: `Bearer ${t.key}` });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatchObject({ code: "invalid_request", message: expect.stringContaining("percent-encoding") });
   });
 });

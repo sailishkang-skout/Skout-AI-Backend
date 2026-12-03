@@ -55,6 +55,7 @@ What it breaks:
 - If `PUBLIC_API_ID_SECRET` is not set, every public id (`per_`, `com_`, `job_`, `whk_`) changes too, so ids customers
   saved stop working.
 - A leak report for an old key can no longer be matched.
+- The stored copies live keys sign with are encrypted with a key derived from the pepper, so they can't be read either.
 
 Steps:
 
@@ -120,6 +121,28 @@ Workspaces with their own override keep it. Prices that only Workbooks use can't
 **Check:** `GET /cops/api-prices` shows the new price and a history line with your name, the old value and the new value.
 **Undo:** repeat step 4 with the old value, or `null` for the built-in default.
 **Tell:** Product, Customer Success, and customers before a price rises. Update the pricing page in the docs.
+
+## 6. Keys without an IP allowlist, or made before signing (security review F-6)
+
+Since F-6 every key needs an IP allowlist, and live keys sign each request instead of sending the key. Keys made
+before that:
+
+- With no allowlist: refused with `ip_not_allowed` until an owner adds one (Settings → Developers, or `PATCH` on the key).
+  They can't be rotated until then.
+- Live keys with no stored copy (`can_sign: false`): refused with `authentication_failed`. Rotating gives a key that signs.
+- Test keys keep working as Bearer once they have an allowlist.
+
+To list them (read-only):
+
+```sql
+select k.workspace_id, k.type, 'sk_' || k.type || '_' || k.prefix as key_id, k.name,
+       jsonb_array_length(k.ip_allowlist) = 0 as no_allowlist, k.signing_key_enc is null as cannot_sign
+from api_keys k
+where k.revoked_at is null and k.expires_at > now()
+  and (jsonb_array_length(k.ip_allowlist) = 0 or (k.type = 'live' and k.signing_key_enc is null));
+```
+
+On staging, revoke them (runbook 1, step 3) or add an allowlist. Before any customer has a key, nothing else is needed.
 
 ## Before a release
 

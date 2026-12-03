@@ -4,10 +4,22 @@ import { and, eq } from "drizzle-orm";
 import { schema } from "@skout/db";
 import { isPublicApiPath, PUBLIC_API_PREFIX } from "../routes/public-api.routes.js";
 import { publicApiError, publicRequestId, type PublicApiErrorCode } from "../public-api/errors.js";
-import { verifyPublicApiKey, type ApiKeyType } from "../services/public-api-keys.service.js";
+import { verifyPublicApiKey, verifySignedPublicApiKey, type ApiKeyType, type VerifyResult } from "../services/public-api-keys.service.js";
 import { subscriptionAccessBlock } from "../services/cops-subscription-access.js";
 import { getRedis, isRedisAvailable } from "../lib/redis.js";
 import { createMemoryFailedAuthLimiter, createRedisFailedAuthLimiter, type FailedAuthLimiter } from "../lib/failed-auth-limiter.js";
+import { createMemoryNonceStore, createRedisNonceStore, type SignatureNonceStore } from "../lib/signature-nonce-store.js";
+import {
+  canonicalRequest,
+  CONTENT_SHA256_HEADER,
+  isContentSha256,
+  isSignedAuthorization,
+  NONCE_TTL_SECONDS,
+  parseSignedAuthorization,
+  sha256Hex,
+  SIGNATURE_SCHEME,
+  SIGNATURE_WINDOW_SECONDS,
+} from "../public-api/signing.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -20,6 +32,8 @@ declare module "fastify" {
       dailyCreditCap: number | null;
       monthlyCreditCap: number | null;
     };
+    /** The body hash a signed request was signed with; the body is checked against it once read (F-6). */
+    signedContentSha256?: string;
   }
 }
 
@@ -41,9 +55,12 @@ export function looksLikePublicKey(token: string | undefined): boolean {
   return Boolean(token && /^sk_(?:live|test)_/.test(token));
 }
 
-/** True when the client IP is in the key's allowlist (IPv4/IPv6 addresses and CIDR blocks). Empty = any IP. */
+/**
+ * True when the client IP is in the key's allowlist (IPv4/IPv6 addresses and CIDR blocks). An empty list
+ * allows no IP: every key needs one since security review F-6.
+ */
 export function ipAllowed(ip: string, allowlist: string[]): boolean {
-  if (allowlist.length === 0) return true;
+  if (allowlist.length === 0) return false;
   const addr = ip.startsWith("::ffff:") && isIP(ip.slice(7)) === 4 ? ip.slice(7) : ip;
   const family = isIP(addr);
   if (!family) return false;
@@ -61,15 +78,37 @@ export function ipAllowed(ip: string, allowlist: string[]): boolean {
   return list.check(addr, family === 6 ? "ipv6" : "ipv4");
 }
 
-function fail(reply: FastifyReply, request: FastifyRequest, code: PublicApiErrorCode, message: string) {
+function fail(reply: FastifyReply, request: FastifyRequest, code: PublicApiErrorCode, message: string, statusOverride?: number) {
   request.publicErrorCode = code;
   const { status, body } = publicApiError(code, message, publicRequestId(request.id));
-  return reply.code(status).header("cache-control", "no-store").send(body);
+  return reply.code(statusOverride ?? status).header("cache-control", "no-store").send(body);
 }
 
 export interface PublicApiAuthOptions {
   /** Failed-auth limiter (PAPI-025); by default Redis when reachable, else per-process memory. */
   limiter?: FailedAuthLimiter;
+  /** Nonces of signed requests (F-6); by default Redis when reachable, else per-process memory. */
+  nonces?: SignatureNonceStore;
+  /** The clock signed requests' timestamps are checked against; tests move it. */
+  now?: () => number;
+}
+
+const VERIFY_MESSAGES = {
+  authentication_failed: "The API key is not valid.",
+  key_revoked: "This API key has been revoked.",
+  key_expired: "This API key has expired. Rotate or create a new one.",
+  key_suspended: "This API key has been suspended by Skout. Contact support to restore it.",
+} as const;
+
+const SIGNING_DOCS = "https://www.skoutai.io/docs/api/authentication";
+
+function defaultNonces(app: FastifyInstance): () => Promise<SignatureNonceStore> {
+  let made: Promise<SignatureNonceStore> | null = null;
+  return () =>
+    (made ??= (async () => {
+      const redis = app.config.REDIS_URL && (await isRedisAvailable(app.config)) ? getRedis(app.config) : null;
+      return redis ? createRedisNonceStore(redis) : createMemoryNonceStore();
+    })());
 }
 
 function defaultLimiter(app: FastifyInstance): () => Promise<FailedAuthLimiter> {
@@ -96,10 +135,30 @@ function defaultLimiter(app: FastifyInstance): () => Promise<FailedAuthLimiter> 
  *   belong to the workspace.
  * The workspace comes only from the key (§9.2). Failed authentications are counted per IP and an IP
  * over the limit gets 429 on the public path for the block period (PAPI-025).
+ *
+ * Security review F-6: a live key is never sent. Live requests are signed (`Authorization: Skout-HMAC-SHA256
+ * ...`, see signing.ts): the timestamp must be within 5 minutes, the nonce new, and the body must match the
+ * signed hash (checked in preValidation, once the body is read). `Bearer sk_live_...` is refused. Test keys
+ * may sign or use Bearer, for the docs' "Try it". Every key needs an IP allowlist.
  */
 export function registerPublicApiAuth(app: FastifyInstance, opts: PublicApiAuthOptions = {}): void {
   const lastUsedWritten = new Map<string, number>();
   const getLimiter = opts.limiter ? async () => opts.limiter! : defaultLimiter(app);
+  const getNonces = opts.nonces ? async () => opts.nonces! : defaultNonces(app);
+  const clock = opts.now ?? Date.now;
+
+  // F-6: once the body is read, it must be the one that was signed. Runs before the handler, so nothing is
+  // charged for a request that fails here.
+  app.addHook("preValidation", async (request, reply) => {
+    const signed = request.signedContentSha256;
+    if (!signed) return;
+    const raw = (request as FastifyRequest & { rawBody?: string }).rawBody ?? "";
+    if (sha256Hex(raw) === signed) return;
+    const limiter = await getLimiter();
+    await limiter.recordFailure(request.ip).catch((err: unknown) => app.log.warn({ err }, "could not record failed authentication"));
+    request.publicApiKey = undefined;
+    return fail(reply, request, "authentication_failed", `The body doesn't match ${CONTENT_SHA256_HEADER}. Hash the exact bytes you send.`);
+  });
 
   // onRequest: before body parsing and schema validation, so no route can answer first.
   app.addHook("onRequest", async (request, reply) => {
@@ -138,35 +197,86 @@ export function registerPublicApiAuth(app: FastifyInstance, opts: PublicApiAuthO
     };
 
     const query = request.url.includes("?") ? request.url.slice(request.url.indexOf("?")) : "";
-    if (PUBLIC_KEY_PATTERN.test(decodeURIComponent(query))) {
+    let decodedQuery: string;
+    try {
+      decodedQuery = decodeURIComponent(query);
+    } catch {
+      // PT-2: a malformed escape such as %E0%A4%A is the client's mistake, not a 500.
+      return fail(reply, request, "invalid_request", "The query string has a malformed percent-encoding.", 400);
+    }
+    if (PUBLIC_KEY_PATTERN.test(decodedQuery)) {
       return deny("authentication_failed", "Send the API key in the Authorization header, never in the URL. Revoke this key.");
     }
-    if (!token || !looksLikePublicKey(token)) {
-      return deny("authentication_failed", "Send a public API key as: Authorization: Bearer sk_live_...");
+    const authorization = request.headers.authorization;
+    const signed = isSignedAuthorization(authorization) ? parseSignedAuthorization(authorization) : null;
+    if (isSignedAuthorization(authorization) && !signed) {
+      return deny("authentication_failed", `The Authorization header is not a valid ${SIGNATURE_SCHEME} signature. See ${SIGNING_DOCS}.`);
+    }
+    if (!signed) {
+      if (!token || !looksLikePublicKey(token)) {
+        return deny("authentication_failed", `Sign each request with your key (${SIGNATURE_SCHEME}), or send a test key as: Authorization: Bearer sk_test_...`);
+      }
+      if (token.startsWith("sk_live_")) {
+        return deny(
+          "authentication_failed",
+          `Live keys sign each request instead of sending the key (${SIGNING_DOCS}). If this key went over a network you don't trust, rotate it.`
+        );
+      }
+    }
+    const contentSha256 = request.headers[CONTENT_SHA256_HEADER];
+    if (signed) {
+      if (!isContentSha256(contentSha256)) {
+        return deny("authentication_failed", `Send ${CONTENT_SHA256_HEADER}: the hex SHA-256 of the body (of an empty string when there is none).`);
+      }
+      if (Math.abs(clock() / 1000 - signed.timestamp) > SIGNATURE_WINDOW_SECONDS) {
+        return deny("authentication_failed", "The request's timestamp is more than 5 minutes from Skout's clock. Check your clock and sign again.");
+      }
     }
     const db = app.db;
     if (!db) return deny("internal_error", "The API is not available.");
     if (!app.config.API_KEY_PEPPER) return deny("internal_error", "The API is not available.");
 
     const cache = app.publicKeyCache;
-    const verified = await verifyPublicApiKey(db, {
+    const keyCfg = {
       pepper: app.config.API_KEY_PEPPER,
       maxActiveKeys: app.config.PUBLIC_API_MAX_ACTIVE_KEYS,
-      lookup: cache ? (prefix) => cache.get(prefix) : undefined,
-    }, token);
+      lookup: cache ? (prefix: string) => cache.get(prefix) : undefined,
+    };
+    const verified: VerifyResult = signed
+      ? await verifySignedPublicApiKey(
+          db,
+          keyCfg,
+          signed,
+          canonicalRequest(request.method, request.url, signed.timestamp, signed.nonce, contentSha256 as string)
+        )
+      : await verifyPublicApiKey(db, keyCfg, token!);
     if (!verified.ok) {
-      const messages = {
-        authentication_failed: "The API key is not valid.",
-        key_revoked: "This API key has been revoked.",
-        key_expired: "This API key has expired. Rotate or create a new one.",
-        key_suspended: "This API key has been suspended by Skout. Contact support to restore it.",
-      } as const;
-      return deny(verified.error, messages[verified.error]);
+      const message =
+        signed && verified.error === "authentication_failed"
+          ? `The signature doesn't match. Sign the method, path and query exactly as sent (${SIGNING_DOCS}).`
+          : VERIFY_MESSAGES[verified.error];
+      return deny(verified.error, message);
     }
     const key = verified.key;
 
+    if (key.ipAllowlist.length === 0) {
+      return deny("ip_not_allowed", "This key has no IP allowlist, so it works from no address. Add one in Settings → Developers.");
+    }
     if (!ipAllowed(request.ip, key.ipAllowlist)) {
       return deny("ip_not_allowed", "Requests from this IP address are not allowed for this key.");
+    }
+
+    if (signed) {
+      let fresh: boolean;
+      try {
+        fresh = await (await getNonces()).claim(key.id, signed.nonce, NONCE_TTL_SECONDS);
+      } catch (err) {
+        // Without the nonce store a replay can't be told apart, so refuse rather than accept.
+        request.log.error({ err }, "signature nonce store unavailable");
+        return fail(reply, request, "upstream_unavailable", "The API can't check signed requests right now. Try again shortly.");
+      }
+      if (!fresh) return deny("authentication_failed", "This request was already received. Sign each request with a new nonce.");
+      request.signedContentSha256 = contentSha256 as string;
     }
 
     const addonEnabled =

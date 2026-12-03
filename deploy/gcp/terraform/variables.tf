@@ -36,7 +36,25 @@ variable "ssh_user" {
 
 variable "admin_cidrs" {
   type        = list(string)
-  description = "CIDRs allowed to SSH to the nodes."
+  default     = []
+  description = "CIDRs allowed to SSH to the nodes directly, besides IAP. Keep it empty or a few /32s; never 0.0.0.0/0 (pen test PT-5)."
+
+  validation {
+    condition     = !contains(var.admin_cidrs, "0.0.0.0/0") && !contains(var.admin_cidrs, "::/0")
+    error_message = "admin_cidrs must not open SSH to the whole internet (pen test PT-5). Deploy through IAP (ssh-iap.tf) instead."
+  }
+}
+
+variable "ssh_via_iap" {
+  type        = bool
+  default     = true
+  description = "Allow SSH from Google's IAP range, so deploys and people reach 22 through `gcloud compute start-iap-tunnel`."
+}
+
+variable "github_repository" {
+  type        = string
+  default     = "sailishkang-skout/Skout-AI-Backend"
+  description = "owner/name of the repository whose deploy workflow may open an IAP tunnel (ssh-iap.tf)."
 }
 
 variable "web_cidrs" {

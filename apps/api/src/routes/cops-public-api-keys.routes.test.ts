@@ -17,6 +17,7 @@ import {
   rotatePublicApiKey,
   verifyPublicApiKey,
 } from "../services/public-api-keys.service.js";
+import { TEST_IP_ALLOWLIST } from "../test/sign-live-requests.js";
 
 const sent = vi.hoisted(() => ({
   mails: [] as { to: string; subject: string; text: string }[],
@@ -147,13 +148,13 @@ maybe("PAPI-092 CustomerOps key oversight", () => {
       app.db!,
       cfg,
       { workspaceId: customerWs, userId: ownerId },
-      { name: "Prod", type: "live", scopes: ["people:read"] },
+      { ipAllowlist: TEST_IP_ALLOWLIST, name: "Prod", type: "live", scopes: ["people:read"] },
     );
     const test = await createPublicApiKey(
       app.db!,
       cfg,
       { workspaceId: customerWs, userId: ownerId },
-      { name: "Sandbox", type: "test", scopes: ["people:read"] },
+      { ipAllowlist: TEST_IP_ALLOWLIST, name: "Sandbox", type: "test", scopes: ["people:read"] },
     );
     liveKey = live.key;
     liveId = live.id;

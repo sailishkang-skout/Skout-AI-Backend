@@ -10,11 +10,14 @@ import {
   parsePublicApiKey,
   revokePublicApiKey,
   rotatePublicApiKey,
+  updatePublicApiKey,
   verifyPublicApiKey,
   type KeyServiceConfig,
 } from "./public-api-keys.service.js";
 import { generateApiKey, keyMatches } from "./cops-api-credentials.service.js";
 import { getAddonStatus } from "./public-api-addon.service.js";
+import { TEST_IP_ALLOWLIST } from "../test/sign-live-requests.js";
+import { decryptSigningKey } from "../public-api/signing.js";
 
 const PEPPER = randomBytes(32).toString("base64");
 const DAY = 86_400_000;
@@ -66,7 +69,7 @@ maybe("public API key service (Postgres)", () => {
   let userId: string;
   const actor = () => ({ workspaceId: ws, userId });
   const create = (over: Partial<Parameters<typeof createPublicApiKey>[3]> = {}, now?: Date) =>
-    createPublicApiKey(db, cfg, actor(), { name: "Server key", type: "live", scopes: ["search:read"], ...over }, now);
+    createPublicApiKey(db, cfg, actor(), { ipAllowlist: TEST_IP_ALLOWLIST, name: "Server key", type: "live", scopes: ["search:read"], ...over }, now);
 
   beforeAll(async () => {
     ws = randomUUID();
@@ -82,12 +85,16 @@ maybe("public API key service (Postgres)", () => {
     await sql.end();
   });
 
-  it("creates a key, returns it once, stores only its HMAC, and verifies it", async () => {
+  it("creates a key, returns it once, stores its HMAC and an encrypted copy for signatures, and verifies it", async () => {
     const created = await create({ scopes: ["search:read", "search:read", "people:read"], ipAllowlist: ["203.0.113.0/24", "2001:db8::1"] });
     expect(created.key).toMatch(/^sk_live_/);
-    expect(created).toMatchObject({ status: "active", scopes: ["search:read", "people:read"], masked_key: expect.stringMatching(/••••$/) });
+    expect(created).toMatchObject({ status: "active", can_sign: true, scopes: ["search:read", "people:read"], masked_key: expect.stringMatching(/••••$/) });
     const [row] = await db.select().from(schema.apiKeys).where(eq(schema.apiKeys.id, created.id));
     expect(JSON.stringify(row)).not.toContain(created.key);
+    expect(JSON.stringify(row)).not.toContain(created.key.slice(21));
+    // F-6: the copy opens only with this pepper.
+    expect(decryptSigningKey(row!.signingKeyEnc, PEPPER)).toBe(created.key);
+    expect(decryptSigningKey(row!.signingKeyEnc, randomBytes(32).toString("base64"))).toBeNull();
     const listed = await listPublicApiKeys(db, ws);
     expect(JSON.stringify(listed)).not.toContain(created.key);
     const ok = await verifyPublicApiKey(db, cfg, created.key);
@@ -176,6 +183,28 @@ maybe("public API key service (Postgres)", () => {
     await expect(create({ ipAllowlist: ["10.0.0.0/33"] })).rejects.toMatchObject({ statusCode: 422 });
     await expect(create({ ipAllowlist: ["example.com"] })).rejects.toMatchObject({ statusCode: 422 });
     await expect(create({ dailyCreditCap: -1 })).rejects.toMatchObject({ statusCode: 422 });
+  });
+
+  it("requires an IP allowlist on every key, no wider than /8 or /32 (F-6)", async () => {
+    for (const type of ["live", "test"] as const) {
+      await expect(create({ type, ipAllowlist: [] })).rejects.toMatchObject({ statusCode: 422 });
+      await expect(create({ type, ipAllowlist: undefined })).rejects.toMatchObject({ statusCode: 422 });
+    }
+    for (const wide of ["0.0.0.0/0", "10.0.0.0/7", "::/0", "2001:db8::/31"]) {
+      await expect(create({ ipAllowlist: [wide] })).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("too wide") });
+    }
+    const k = await create({ ipAllowlist: ["10.0.0.0/8", "2001:db8::/32"] });
+    await expect(updatePublicApiKey(db, actor(), k.id, { ipAllowlist: [] })).rejects.toMatchObject({ statusCode: 422 });
+    expect((await updatePublicApiKey(db, actor(), k.id, { ipAllowlist: ["198.51.100.4"] })).ip_allowlist).toEqual(["198.51.100.4"]);
+
+    // A key from before F-6 with no allowlist can be fixed with an update, but not rotated as it is.
+    await db.update(schema.apiKeys).set({ ipAllowlist: [], signingKeyEnc: null }).where(eq(schema.apiKeys.id, k.id));
+    expect((await listPublicApiKeys(db, ws)).find((x) => x.id === k.id)).toMatchObject({ can_sign: false, ip_allowlist: [] });
+    await expect(rotatePublicApiKey(db, cfg, actor(), k.id, 0)).rejects.toMatchObject({ statusCode: 409 });
+    await updatePublicApiKey(db, actor(), k.id, { ipAllowlist: ["198.51.100.4"] });
+    const rotated = await rotatePublicApiKey(db, cfg, actor(), k.id, 0);
+    expect(rotated.replacement).toMatchObject({ can_sign: true, ip_allowlist: ["198.51.100.4"] });
+    await revokePublicApiKey(db, actor(), rotated.replacement.id, "cleanup");
   });
 
   it("allows test keys only for a trial workspace, and nothing once the add-on is off (PAPI-020)", async () => {

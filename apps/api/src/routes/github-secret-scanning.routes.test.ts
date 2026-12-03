@@ -28,6 +28,7 @@ import {
   GITHUB_SECRET_SCANNING_PATH,
   githubSecretScanningRoutes,
 } from "./github-secret-scanning.routes.js";
+import { TEST_IP_ALLOWLIST } from "../test/sign-live-requests.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("ec", {
   namedCurve: "prime256v1",
@@ -108,7 +109,7 @@ maybe("GitHub secret scanning reports (PAPI-110)", () => {
       db,
       cfg,
       { workspaceId: ws, userId },
-      {
+      { ipAllowlist: TEST_IP_ALLOWLIST,
         name: "leaky",
         type,
         scopes: ["search:read"],

@@ -9,6 +9,7 @@ import { buildApp } from "../app.js";
 import { PublicKeyCache, createMemoryInvalidationBus, setPublicKeyInvalidator, clearPublicKeyInvalidator, type KeyInvalidation } from "./public-key-cache.js";
 import { createPublicApiKey, parsePublicApiKey, revokePublicApiKey, rotatePublicApiKey, verifyPublicApiKey, type KeyServiceConfig } from "../services/public-api-keys.service.js";
 import { disableAddon } from "../services/public-api-addon.service.js";
+import { TEST_IP_ALLOWLIST } from "../test/sign-live-requests.js";
 
 /** PAPI-023 (KEY-9): cached key lookups, and revocation reaching every instance within 5 seconds. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -59,7 +60,7 @@ maybe("public key cache with two instances on a shared bus", () => {
   });
 
   const newKey = () =>
-    createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: seed.ws, userId: seed.userId }, { name: "k", type: "live", scopes: ["search:read"] });
+    createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: seed.ws, userId: seed.userId }, { ipAllowlist: TEST_IP_ALLOWLIST, name: "k", type: "live", scopes: ["search:read"] });
 
   it("serves repeat lookups from memory: a database change alone isn't seen until the TTL or an invalidation", async () => {
     const created = await newKey();
@@ -152,7 +153,7 @@ withRedis("two app instances over Redis pub/sub", () => {
   });
 
   it("a key revoked through one instance fails on both within 5 seconds", async () => {
-    const created = await createPublicApiKey(app1.db!, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: seed.ws, userId: seed.userId }, { name: "k", type: "live", scopes: ["search:read"] });
+    const created = await createPublicApiKey(app1.db!, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: seed.ws, userId: seed.userId }, { ipAllowlist: TEST_IP_ALLOWLIST, name: "k", type: "live", scopes: ["search:read"] });
     const cfg = (app: FastifyInstance): KeyServiceConfig => ({ pepper: PEPPER, maxActiveKeys: 10, lookup: (p) => app.publicKeyCache!.get(p) });
     expect((await verifyPublicApiKey(app1.db!, cfg(app1), created.key)).ok).toBe(true);
     expect((await verifyPublicApiKey(app2.db!, cfg(app2), created.key)).ok).toBe(true);

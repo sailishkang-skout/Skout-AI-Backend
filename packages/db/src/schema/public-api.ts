@@ -45,8 +45,13 @@ export const apiKeys = pgTable(
     prefix: text("prefix").notNull(),
     /** HMAC-SHA256(key, API_KEY_PEPPER). The key itself is never stored (KEY-4). */
     keyHmac: text("key_hmac").notNull(),
+    /**
+     * The key, encrypted with a key derived from API_KEY_PEPPER, so the API can check request signatures
+     * (security review F-6). Null for keys created before signing; those can't sign and must be rotated.
+     */
+    signingKeyEnc: text("signing_key_enc"),
     scopes: jsonb("scopes").$type<string[]>().notNull().default([]),
-    /** CIDR list; empty means any IP. */
+    /** Addresses and CIDR blocks the key works from. Required since F-6; an empty list (older keys) allows no IP. */
     ipAllowlist: jsonb("ip_allowlist").$type<string[]>().notNull().default([]),
     dailyCreditCap: integer("daily_credit_cap"),
     monthlyCreditCap: integer("monthly_credit_cap"),

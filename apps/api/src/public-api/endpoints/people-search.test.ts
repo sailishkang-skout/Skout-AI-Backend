@@ -23,6 +23,7 @@ import { vendorProspectId } from "../../services/vendor-search.service.js";
 import { publicApiPlugin } from "../plugin.js";
 import { createPublicIdCodec } from "../ids.js";
 import { createPeopleSearchEndpoint } from "./people-search.js";
+import { TEST_IP_ALLOWLIST, signLiveRequests } from "../../test/sign-live-requests.js";
 
 /** PAPI-051: POST /people/search on real Postgres, with OpenSearch and the vendor mocked. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -65,7 +66,7 @@ maybe("POST /people/search (PAPI-051)", () => {
     for (const [op, v] of Object.entries(prices)) await db.insert(schema.entitlements).values({ workspaceId: ws, key: `api.price.${op}`, value: v, source: "test" });
     await postCreditTransaction(db, { workspaceId: ws, amount: 100, kind: "purchase", action: "test" });
     const mk = (type: "live" | "test") =>
-      createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId: u!.id }, { name: type, type, scopes: ["search:read"] });
+      createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId: u!.id }, { ipAllowlist: TEST_IP_ALLOWLIST, name: type, type, scopes: ["search:read"] });
     return { ws, key: (await mk("live")).key, testKey: (await mk("test")).key };
   }
   const search = (key: string, body: Record<string, unknown>) =>
@@ -85,6 +86,7 @@ maybe("POST /people/search (PAPI-051)", () => {
     app.decorate("db", db);
     app.decorate("publicKeyCache", null);
     registerPublicApiAuth(app, { limiter: createMemoryFailedAuthLimiter({ perMinute: 1000, blockMinutes: 15 }) });
+    signLiveRequests(app);
     await app.register(publicApiPlugin, {
       prefix: "/api/public/v1",
       deps: {

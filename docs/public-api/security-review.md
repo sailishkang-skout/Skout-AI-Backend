@@ -1,8 +1,9 @@
 # Public API security review (PAPI-115)
 
 **Not signed off.** Prepared 2026-12-01 from the code and its tests, updated 2026-12-03. The feature owner and Aditya sign it.
-The OWASP ZAP scan has **not been run** yet. Aditya approved staging for it; it needs a test workspace and a test key there.
-Beta is blocked until the scan is done and this is signed.
+The OWASP ZAP scan has **not been run** yet. Aditya approved it on a Vercel Preview deployment (pointed at staging), with
+a test workspace and short-lived test and live keys that are revoked afterwards. Beta is blocked until the scan is done and
+this is signed. Aditya ran an internal pen test on 2026-12-03 (no critical finding); its findings are PT-1 to PT-6 below.
 
 "Pass" means code and a test exist for it. "Not checked" needs a deployed environment or a decision.
 Test paths are under `apps/api/src/` unless noted. Threats: [threat-model.md](threat-model.md).
@@ -12,7 +13,9 @@ Test paths are under `apps/api/src/` unless noted. Threats: [threat-model.md](th
 | Requirement | Result | Evidence |
 |---|---|---|
 | Key only in the `Authorization` header | Pass | `plugins/public-api-auth.test.ts` |
-| TLS 1.2+; plain HTTP is an error, not a redirect | **Fail**, see F-6 | Checked 2026-12-03: `http://www.skoutai.io/api/public/v1/health` and `http://skoutai.io/...` answer `308` (Vercel), `http://stg.skoutai.io/...` answers `308` (Caddy) |
+| Live keys never sent: each request signed (HMAC over method, path and query, timestamp, nonce, body hash), 5-minute window, nonce used once | Pass | `plugins/public-api-auth.test.ts` ("signed requests for live keys"), `public-api/signing.ts` |
+| Every key has an IP allowlist, no wider than /8 (IPv4) or /32 (IPv6) | Pass | `services/public-api-keys.service.test.ts`, `routes/developer-api-keys.routes.test.ts` |
+| TLS 1.2+; plain HTTP is an error, not a redirect | **Fail, mitigated**, see F-6 | Checked 2026-12-03: `http://www.skoutai.io/api/public/v1/health` and `http://skoutai.io/...` answer `308` (Vercel), `http://stg.skoutai.io/...` answers `308` (Caddy). Signing and allowlists make a captured request useless |
 | Peppered HMAC, constant-time compare, never logged | Pass | `services/public-api-keys.service.test.ts`, `plugins/log-redaction.test.ts` |
 | A public key is refused on every internal route | Pass | `plugins/public-api-auth.test.ts` (full route table) |
 | Cookies and app JWTs are not accepted | Pass | `plugins/public-api-auth.test.ts`, `routes/public-api.routes.test.ts` |
@@ -90,12 +93,19 @@ Test paths are under `apps/api/src/` unless noted. Threats: [threat-model.md](th
 | F-3 | Medium | Reconciliation alerts logged `[object Object]`, so the workspace and problem were lost | Fixed, tested (#340) |
 | F-4 | Low | Batch job results that contain an erased person's email stay until they expire (7 days) | Fixed, tested (#355): their items in finished jobs are replaced, in every workspace. A job still running when the request completes keeps them, at most until it finishes and its 7 days pass |
 | F-5 | Medium | Outside the public API: about 58 `log.error("...", { ... })` calls pass fields where the logger expects an error, and lose them the same way as F-3. One is the CustomerOps "metric critical" line its alert matches on | Fixed, tested (#348) |
-| F-6 | Medium | Plain HTTP to `/api/public/*` is redirected (`308`) to HTTPS instead of refused. A client configured with `http://` keeps working, and sends its key unencrypted on every first request | **Open, needs a decision.** Vercel redirects before the request reaches the site and this can't be turned off there. Options: answer plain HTTP with an error on Caddy (staging and the API host), call the API from an HTTPS-only host, or accept with HSTS and the docs' `https://` examples |
+| F-6 | Medium | Plain HTTP to `/api/public/*` is redirected (`308`) to HTTPS instead of refused. A client configured with `http://` keeps working, and sends its key unencrypted on every first request | **Mitigated in the protocol**, as decided by Aditya (2026-12-03), since DNS can't change now. Live keys sign each request and are never sent, so a captured request holds nothing reusable, and a replay is refused (nonce, 5-minute window). Every key needs an IP allowlist. Test keys still go as Bearer, for the docs' "Try it"; they only return sample data. The redirect itself stays |
+| PT-1 | — | Internal pen test, 2026-12-03 (Aditya): edge-secret bypass, port exposure, TLS, auth, brute-force limiting, CORS, tenant isolation, credit locking and webhook SSRF | Passed. Authenticated checks (cross-workspace ids, scopes, caps, batch limits, live webhook SSRF) move to the ZAP pass, with keys |
+| PT-2 | Medium | A malformed `%` in the query (e.g. `?q=%E0%A4%A`) made `decodeURIComponent` throw in the auth hook: 500 | Fixed, tested: `400 invalid_request` in the public error format |
+| PT-3 | Low | `OPTIONS`, and any method without a route, under `/api/public/v1/*` went to the internal 404 handler: route text in the body, another HSTS value, request ids that didn't match | Fixed, tested: a public `404 not_found` or `405 method_not_allowed` (with `Allow`) for every method under the prefix |
+| PT-5 | High | SSH (22) on the staging VM was open to the whole internet | Fixed in code: deploys go through an IAP tunnel (`deploy/gcp/terraform/ssh-iap.tf`), and `admin_cidrs` refuses `0.0.0.0/0`. **Takes effect when Aditya applies Terraform** (steps in `docs/ops/ssh-via-iap.md`) |
+| PT-6 | Low | The failed-auth block is per IP, so customers behind one shared IP can lock each other out | Open, before GA: key the block by IP and key prefix |
 
 ## Before sign-off
 
-- [ ] ZAP baseline and API scan on staging, with a test workspace and test key, no high or critical result open
-- [ ] F-6 decided
+- [ ] ZAP baseline and API scan on a Preview deployment, with test and live keys, no high or critical result open
+- [x] F-6 decided (2026-12-03): mitigated with signed requests and mandatory allowlists
+- [ ] F-6, PT-2, PT-3 merged and deployed to staging; staging keys without an allowlist revoked or updated
+- [ ] PT-5 applied (Terraform)
 - [x] F-2 accepted for beta, with a ticket for the nonce-based CSP (website#31)
 
 ## Sign-off
