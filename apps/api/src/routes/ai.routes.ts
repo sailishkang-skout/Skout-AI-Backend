@@ -27,6 +27,8 @@ import { pinAiClaim } from "../services/ai-evidence.service.js";
 import { gateEnrollConsent } from "../services/consent-enroll.service.js";
 import { upsertActionMode } from "../services/policy-gateway.service.js";
 import { getLlmUsage } from "../services/llm-gateway.js";
+import { getAiOpsReport } from "../services/ai-ops.service.js";
+import { getAiDataProcessingDisclosure } from "../services/ai-data-processing.js";
 import { getPlanStatus, planFromObjective } from "../services/ai-planner.service.js";
 import { buildEntityContext, renderContext } from "../services/context.service.js";
 import { writeCopsAudit } from "../services/cops-platform.service.js";
@@ -225,6 +227,23 @@ export async function aiRoutes(app: FastifyInstance) {
     if (!app.db) return reply.code(503).send({ error: "database_unavailable" });
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     return reply.send({ data: { planId: id, steps: await getPlanStatus(app.db, workspaceId, id) } });
+  });
+
+  /** Phase F / review §10.3 — what each AI feature sends to the LLM provider (for DPA and trust pages). */
+  app.get("/ai/data-processing", async (request, reply) => {
+    requireWorkspaceId(request);
+    return reply.send({ data: getAiDataProcessingDisclosure() });
+  });
+
+  /** Phase F / review §12.3 — AI operations for this workspace: counts and timings, no payloads. Owners and admins. */
+  app.get("/ai/ops", async (request, reply) => {
+    const workspaceId = requireWorkspaceId(request);
+    if (!app.db) return reply.code(503).send({ error: "database_unavailable" });
+    if (request.role !== "owner" && request.role !== "admin") {
+      return reply.status(403).send({ error: "Only workspace owners and admins can see AI operations" });
+    }
+    const { days } = z.object({ days: z.coerce.number().int().min(1).max(90).default(7) }).parse(request.query ?? {});
+    return reply.send({ data: await getAiOpsReport(app.db, workspaceId, new Date(Date.now() - days * 24 * 60 * 60 * 1000)) });
   });
 
   /** R8 — what this workspace's AI features cost, by purpose. Owners and admins. */

@@ -69,10 +69,35 @@ services:
         mode: 0555
     entrypoint: ["/unescape-env.sh", "/app/docker-entrypoint.sh"]
     command: ["node", "dist/index.js"]
+    # R20: "all" keeps today's single process. Set API_PROCESS_ROLE=api together with
+    # WORKER_REPLICAS=1 to move the background workers into the worker service below.
+    environment:
+      SKOUT_PROCESS_ROLE: ${API_PROCESS_ROLE:-all}
     healthcheck: *node-health-3001
     deploy:
       update_config: { failure_action: rollback, order: start-first }
       replicas: 1
+      resources: { limits: { memory: 1024M } }
+
+  # R20 (F-23): the API image run as background workers only, so LLM and sweep jobs do not share a
+  # process with request handling. Off (0 replicas) until WORKER_REPLICAS is set.
+  worker:
+    <<: *app-defaults
+    image: ghcr.io/${GHCR_OWNER}/skout-api:${IMAGE_TAG}
+    env_file: ../env/api.env
+    configs:
+      - source: unescape
+        target: /unescape-env.sh
+        mode: 0555
+    entrypoint: ["/unescape-env.sh", "/app/docker-entrypoint.sh"]
+    command: ["node", "dist/index.js"]
+    environment:
+      SKOUT_PROCESS_ROLE: workers
+      SKIP_MIGRATIONS: "1"
+    healthcheck: *node-health-3001
+    deploy:
+      update_config: { failure_action: rollback, order: start-first }
+      replicas: ${WORKER_REPLICAS:-0}
       resources: { limits: { memory: 1024M } }
 
   crm:
