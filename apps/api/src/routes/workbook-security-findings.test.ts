@@ -104,8 +104,11 @@ describe.skipIf(!hasDatabase)("Workbooks security review findings", () => {
       [`/workbooks/${f.id}/runs/${run!.id}/resume`, {}],
       [`/workbooks/${f.id}/runs/${run!.id}/rerun-failed`, {}],
     ] as const) expect((await call(u, "POST", url, body)).statusCode, url).toBe(403);
-    const tools = createWorkspaceToolRunner(db, config, u.workspaceId, false, "skout", u.userId, true);
-    expect(JSON.parse(await tools.run("start_enrichment_run", { workbookId: f.id, listId: f.listId, mode: "sample" }))).toMatchObject({ error: "permission_denied" });
+    // The assistant shows a preview first; confirmed, it still has only the person's permissions.
+    const tools = createWorkspaceToolRunner(db, config, u.workspaceId, false, "skout", u.userId);
+    expect(JSON.parse(await tools.run("start_enrichment_run", { workbookId: f.id, listId: f.listId, mode: "sample" }))).toMatchObject({ requiresConfirmation: true });
+    const confirmed = await tools.confirmPreview(tools.getPendingToolPreview()!.previewId!);
+    expect(confirmed.ok && JSON.parse(confirmed.output)).toMatchObject({ error: "permission_denied" });
     expect(await runs()).toEqual(before);
     expect(await db.select().from(schema.creditTransactions).where(and(eq(schema.creditTransactions.workspaceId, u.workspaceId), eq(schema.creditTransactions.kind, "consume")))).toEqual([]);
     // Stopping a run spends nothing, so it needs no more than before.
