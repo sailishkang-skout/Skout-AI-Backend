@@ -1,4 +1,12 @@
 /**
+ * Section 7.1 / Section 5 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
+ * docs/adr/0003-read-model-exceptions.md.
+ *   - Tables touched directly: contacts, activities, tasks
+ *   - Owning service: apps/crm
+ *   - Reason: Phase D test fixtures and assertions: a contact linked to a prospect; the timeline row and task the pipeline writes.
+ *   - Review date: 2027-03-03
+ */
+/**
  * Phase D (review §14) against Postgres: N1 conversation-to-pipeline, N2 attention queue
  * (dedupe, suppression, assignment), N3 signal re-prioritisation, N5 data-quality items.
  */

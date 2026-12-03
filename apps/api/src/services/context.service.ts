@@ -1,3 +1,11 @@
+/**
+ * Section 7.1 / Section 5 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
+ * docs/adr/0003-read-model-exceptions.md.
+ *   - Tables touched directly: companies, contacts, deals, activities, tasks, meetings (read only: the record, its people, open deals, recent activity, open tasks and the latest meeting, for AI context)
+ *   - Owning service: apps/crm
+ *   - Reason: R15 / Phase D Context Service: one tenant-scoped read path for AI features (NBA, Copilot, account briefs) instead of each feature querying its own subset.
+ *   - Review date: 2027-03-03
+ */
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, scopedById, scopedTo } from "@skout/db";

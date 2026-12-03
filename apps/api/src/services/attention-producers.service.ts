@@ -1,3 +1,11 @@
+/**
+ * Section 7.1 / Section 5 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
+ * docs/adr/0003-read-model-exceptions.md.
+ *   - Tables touched directly: contacts (read only: the CRM contact and owner linked to a prospect, to assign and title an attention item)
+ *   - Owning service: apps/crm
+ *   - Reason: Phase D / N2-N5 attention queue: assigns items about a prospect to the contact's owner.
+ *   - Review date: 2027-03-03
+ */
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, scopedById, scopedTo } from "@skout/db";

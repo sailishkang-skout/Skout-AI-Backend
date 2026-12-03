@@ -1,3 +1,11 @@
+/**
+ * Section 7.1 / Section 5 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
+ * docs/adr/0003-read-model-exceptions.md.
+ *   - Tables touched directly: companies, contacts, tasks
+ *   - Owning service: apps/crm
+ *   - Reason: Phase D route test fixtures: an account and contact to brief, and the task an approved reply creates.
+ *   - Review date: 2027-03-03
+ */
 /** Phase D — attention, account brief and reply-task approval through their routes, on Postgres. */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";

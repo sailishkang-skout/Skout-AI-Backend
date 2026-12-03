@@ -1,3 +1,11 @@
+/**
+ * Section 7.1 / Section 5 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
+ * docs/adr/0003-read-model-exceptions.md.
+ *   - Tables touched directly: contacts (read: the CRM contact linked to a replying prospect, by source_prospect_id), activities (insert: one email_reply timeline row per classified reply), tasks (insert: the follow-up task for a meeting request, after policy or a person's approval)
+ *   - Owning service: apps/crm
+ *   - Reason: Phase D / N1 conversation-to-pipeline: a reply must reach the CRM timeline and become a task within the same event consumer; a call through apps/crm per reply would add a network hop to the event bus with no change in ownership of the rows' shape.
+ *   - Review date: 2027-03-03
+ */
 import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, scopedTo } from "@skout/db";
