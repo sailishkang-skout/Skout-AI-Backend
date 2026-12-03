@@ -27,6 +27,7 @@ import { pinAiClaim } from "../services/ai-evidence.service.js";
 import { gateEnrollConsent } from "../services/consent-enroll.service.js";
 import { upsertActionMode } from "../services/policy-gateway.service.js";
 import { getLlmUsage } from "../services/llm-gateway.js";
+import { getPlanStatus, planFromObjective } from "../services/ai-planner.service.js";
 import { buildEntityContext, renderContext } from "../services/context.service.js";
 import { writeCopsAudit } from "../services/cops-platform.service.js";
 import { resolveCorrelationId } from "@skout/shared";
@@ -200,6 +201,30 @@ export async function aiRoutes(app: FastifyInstance) {
       sourceChannel: "api",
     });
     return reply.send({ data: settings });
+  });
+
+  /**
+   * Phase E / N6 — Copilot as planner. The plan's steps are approval requests reserved for the
+   * caller; nothing runs until each is approved in the inbox.
+   */
+  app.post("/ai/plans", async (request, reply) => {
+    const workspaceId = requireWorkspaceId(request);
+    if (!app.db || !request.userId) return reply.code(401).send({ error: "Unauthorized" });
+    const { objective } = z.object({ objective: z.string().trim().min(10).max(2000) }).parse(request.body ?? {});
+    const plan = await planFromObjective(app.db, app.config, {
+      workspaceId,
+      userId: request.userId,
+      isAdmin: request.role === "owner" || request.role === "admin",
+      objective,
+    });
+    return reply.code(201).send({ data: plan });
+  });
+
+  app.get("/ai/plans/:id", async (request, reply) => {
+    const workspaceId = requireWorkspaceId(request);
+    if (!app.db) return reply.code(503).send({ error: "database_unavailable" });
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    return reply.send({ data: { planId: id, steps: await getPlanStatus(app.db, workspaceId, id) } });
   });
 
   /** R8 — what this workspace's AI features cost, by purpose. Owners and admins. */
