@@ -12,7 +12,7 @@ function makeFakeDb(fixtures: {
   plan?: Record<string, unknown> | null;
   sequences?: { id: string }[];
   enrollments?: { id: string }[];
-  threads?: { enrollmentId: string | null; status: string }[];
+  threads?: { enrollmentId: string | null; status: string; replyTag?: string | null }[];
 }) {
   const { plan = null, sequences: seqRows = [], enrollments = [], threads = [] } = fixtures;
   return {
@@ -102,6 +102,20 @@ describe("computeDexterPlanMetrics", () => {
     expect(metrics?.enrollmentCount).toBe(4);
     expect(metrics?.replyRate).toBe(0.5); // enr-1 (replied) + enr-2 (meeting_booked) out of 4
     expect(metrics?.meetingRate).toBe(0.25); // enr-2 only
+  });
+
+  it("counts a meeting request as a meeting although the thread is only replied (U7)", async () => {
+    const db = makeFakeDb({
+      plan: basePlan({ status: "invoked" }),
+      sequences: [{ id: "seq-1" }],
+      enrollments: [{ id: "enr-1" }, { id: "enr-2" }],
+      threads: [
+        { enrollmentId: "enr-1", status: "replied", replyTag: "meeting_request" },
+        { enrollmentId: "enr-2", status: "replied", replyTag: "positive" },
+      ],
+    });
+    const metrics = await computeDexterPlanMetrics(db, WORKSPACE, PLAN_ID);
+    expect(metrics?.meetingRate).toBe(0.5);
   });
 
   it("does not double-count an enrollment with multiple threads", async () => {

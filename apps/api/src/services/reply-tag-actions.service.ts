@@ -325,14 +325,18 @@ export async function applyReplyTagActions(
     }
   }
 
-  if (tag === "meeting_request" && thread.status !== "meeting_booked" && thread.status !== "closed") {
+  // U7: a meeting *request* is not a booked meeting. The thread shows as replied (its reply_tag
+  // says meeting_request); the follow-up task comes from the conversation pipeline (N1), and a
+  // person marks the thread meeting_booked once the meeting is actually on the calendar.
+  if (tag === "meeting_request" && thread.status === "new") {
     await db
       .update(inboxThreads)
-      .set({ status: "meeting_booked", statusChangedAt: now, updatedAt: now })
+      .set({ status: "replied", statusChangedAt: now, updatedAt: now })
       .where(eq(inboxThreads.id, threadId));
-    log.info("reply-tag-actions: marked meeting_booked", { threadId, workspaceId });
+    log.info("reply-tag-actions: meeting requested", { threadId, workspaceId });
     return;
   }
+  if (tag === "meeting_request") return;
 
   if (tag === "unsubscribe") {
     await db

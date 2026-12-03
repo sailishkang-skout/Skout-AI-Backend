@@ -59,7 +59,7 @@ export async function computeOutcomeInsights(
     .select({ subject: inboxThreads.subject })
     .from(inboxThreads)
     .where(
-      scopedTo(inboxThreads, workspaceId, or(eq(inboxThreads.replyTag, "positive"), eq(inboxThreads.status, "meeting_booked")))
+      scopedTo(inboxThreads, workspaceId, or(inArray(inboxThreads.replyTag, ["positive", "meeting_request"]), eq(inboxThreads.status, "meeting_booked")))
     )
     .orderBy(desc(inboxThreads.lastMessageAt))
     .limit(MAX_WINNING_SUBJECTS);

@@ -85,7 +85,7 @@ export async function computeDexterPlanMetrics(
 
   const enrollmentIds = enrollments.map((e) => e.id);
   const threads = await db
-    .select({ enrollmentId: inboxThreads.enrollmentId, status: inboxThreads.status })
+    .select({ enrollmentId: inboxThreads.enrollmentId, status: inboxThreads.status, replyTag: inboxThreads.replyTag })
     .from(inboxThreads)
     .where(and(inArray(inboxThreads.enrollmentId, enrollmentIds), eq(inboxThreads.workspaceId, workspaceId)));
 
@@ -94,7 +94,9 @@ export async function computeDexterPlanMetrics(
   for (const t of threads) {
     if (!t.enrollmentId) continue;
     if ((REPLIED_THREAD_STATUSES as readonly string[]).includes(t.status)) repliedEnrollments.add(t.enrollmentId);
-    if (t.status === "meeting_booked") meetingEnrollments.add(t.enrollmentId);
+    // A meeting counts when booked or when the prospect asked for one (U7: a request no longer
+    // flips the thread to meeting_booked).
+    if (t.status === "meeting_booked" || t.replyTag === "meeting_request") meetingEnrollments.add(t.enrollmentId);
   }
 
   return {
