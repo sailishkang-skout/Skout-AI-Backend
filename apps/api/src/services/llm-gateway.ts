@@ -165,6 +165,39 @@ function record(row: typeof schema.llmCalls.$inferInsert): void {
     .catch((err: unknown) => log.warn("could not record llm call", { purpose: row.purpose, err: err instanceof Error ? err.message : String(err) }));
 }
 
+/**
+ * Phase F / review §10.3 PII minimisation — purposes that never need a person's email address or
+ * phone number to do their job. For these, both are replaced before the prompt leaves Skout.
+ * Purposes that do need them (extracting contacts from an imported file, Copilot answering about
+ * a record, drafting an email to someone) are not redacted.
+ */
+export const REDACTED_PURPOSES: ReadonlySet<LlmPurpose> = new Set<LlmPurpose>([
+  "reply_tag",
+  "ooo_detect",
+  "budget_freeze",
+  "next_best_action",
+  "account_brief",
+  "workflow_draft",
+  "copilot_plan",
+  "nl_search",
+  "regional_intel",
+  "enrichment_score",
+  "call_notes",
+  "cops_rationale",
+]);
+
+const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+// International or local phone numbers: 9+ digits with common separators; leaves years and ids alone.
+const PHONE_RE = /(?<![\w-])(?:\+?\(?\d[\d\s().-]{7,}\d)(?![\w-])/g;
+
+export function redactPii(text: string): string {
+  return text.replace(EMAIL_RE, "[email]").replace(PHONE_RE, (m) => (m.replace(/\D/g, "").length >= 9 ? "[phone]" : m));
+}
+
+function redactMessages(messages: LlmRequest["messages"]): LlmRequest["messages"] {
+  return messages.map((m) => (typeof m.content === "string" ? { ...m, content: redactPii(m.content) } : m)) as LlmRequest["messages"];
+}
+
 /** One chat completion through the gateway. Throws what the provider throws, and LlmBudgetExceededError. */
 export async function llmChat(ctx: LlmCallContext, request: LlmRequest): Promise<OpenAI.Chat.ChatCompletion> {
   const model = resolveModel(ctx.purpose, request.model);
@@ -181,8 +214,9 @@ export async function llmChat(ctx: LlmCallContext, request: LlmRequest): Promise
 
   const started = Date.now();
   try {
+    const messages = REDACTED_PURPOSES.has(ctx.purpose) ? redactMessages(request.messages) : request.messages;
     const completion = await (ctx.client ?? clientFor(ctx.apiKey)).chat.completions.create(
-      { ...request, model, stream: false },
+      { ...request, messages, model, stream: false },
       ctx.timeoutMs ? { timeout: ctx.timeoutMs } : undefined
     );
     const usage = completion.usage as (OpenAI.CompletionUsage & { cost?: number }) | undefined;

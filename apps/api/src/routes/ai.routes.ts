@@ -28,6 +28,7 @@ import { gateEnrollConsent } from "../services/consent-enroll.service.js";
 import { upsertActionMode } from "../services/policy-gateway.service.js";
 import { getLlmUsage } from "../services/llm-gateway.js";
 import { getAiOpsReport } from "../services/ai-ops.service.js";
+import { getAiDataProcessingDisclosure } from "../services/ai-data-processing.js";
 import { getPlanStatus, planFromObjective } from "../services/ai-planner.service.js";
 import { buildEntityContext, renderContext } from "../services/context.service.js";
 import { writeCopsAudit } from "../services/cops-platform.service.js";
@@ -226,6 +227,12 @@ export async function aiRoutes(app: FastifyInstance) {
     if (!app.db) return reply.code(503).send({ error: "database_unavailable" });
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     return reply.send({ data: { planId: id, steps: await getPlanStatus(app.db, workspaceId, id) } });
+  });
+
+  /** Phase F / review §10.3 — what each AI feature sends to the LLM provider (for DPA and trust pages). */
+  app.get("/ai/data-processing", async (request, reply) => {
+    requireWorkspaceId(request);
+    return reply.send({ data: getAiDataProcessingDisclosure() });
   });
 
   /** Phase F / review §12.3 — AI operations for this workspace: counts and timings, no payloads. Owners and admins. */
