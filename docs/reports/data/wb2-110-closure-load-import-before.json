@@ -1,0 +1,288 @@
+{
+  "environment": {
+    "postgres": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+    "shared_buffers": "512MB",
+    "work_mem": "4MB",
+    "rows": 100000,
+    "cells": 2000000,
+    "columns": 23,
+    "node": "v24.12.0",
+    "cpus": 8,
+    "users": 5,
+    "seconds": 180,
+    "providerLatencyMs": 100,
+    "providerPerMinute": 3000
+  },
+  "overhead": {
+    "rows": 1000,
+    "msPerRow": 13.3,
+    "targetMs": 50,
+    "pass": true
+  },
+  "runStartMs": {
+    "column1": 14129,
+    "column2": 16576,
+    "column3": 17212
+  },
+  "import": {
+    "status": "completed",
+    "rows": 100000,
+    "ms": 81591
+  },
+  "users": {
+    "latency": {
+      "window": {
+        "n": 390,
+        "p50": 156,
+        "p95": 894,
+        "p99": 1333,
+        "max": 2110
+      },
+      "sort": {
+        "n": 60,
+        "p50": 902,
+        "p95": 2117,
+        "p99": 3183,
+        "max": 3183
+      },
+      "filter": {
+        "n": 58,
+        "p50": 3622,
+        "p95": 7104,
+        "p99": 7565,
+        "max": 7565
+      },
+      "search": {
+        "n": 56,
+        "p50": 2278,
+        "p95": 4699,
+        "p99": 5375,
+        "max": 5375
+      },
+      "heavy": {
+        "n": 19,
+        "p50": 4427,
+        "p95": 6566,
+        "p99": 6566,
+        "max": 6566
+      }
+    },
+    "errors": 0,
+    "firstErrors": []
+  },
+  "live": {
+    "n": 3054,
+    "p50": 413,
+    "p95": 1610,
+    "p99": 2850,
+    "max": 5798,
+    "batches": 224,
+    "resyncs": 0
+  },
+  "export": {
+    "firstRowsMs": 766,
+    "acceptedMs": 304,
+    "fileReadyMs": 15423,
+    "downloadFirstByteMs": 46,
+    "megabytes": 7.9
+  },
+  "runs": {
+    "seconds": 186,
+    "rowsProcessed": 2791,
+    "perColumn": [
+      1146,
+      840,
+      805
+    ],
+    "rowsPerSecond": 15,
+    "providerCalls": 2049,
+    "peakCallsInACalendarMinute": 722,
+    "peakCallsInAny60Seconds": 791,
+    "providerLimitPerMinute": 3000,
+    "progress": [
+      {
+        "at": 174,
+        "done": [
+          518,
+          233,
+          0
+        ]
+      },
+      {
+        "at": 32961,
+        "done": [
+          600,
+          388,
+          100
+        ]
+      },
+      {
+        "at": 65542,
+        "done": [
+          765,
+          471,
+          200
+        ]
+      },
+      {
+        "at": 98939,
+        "done": [
+          900,
+          520,
+          319
+        ]
+      },
+      {
+        "at": 131867,
+        "done": [
+          995,
+          600,
+          500
+        ]
+      },
+      {
+        "at": 164585,
+        "done": [
+          1100,
+          730,
+          719
+        ]
+      }
+    ]
+  },
+  "integrity": {
+    "foundCellsChecked": 2791,
+    "wrongValues": 0,
+    "charges": 3791,
+    "chargedCells": 3791,
+    "reconciliationFindings": [],
+    "answeredLeft": 13
+  },
+  "topQueries": [
+    {
+      "total_ms": 1130615,
+      "calls": 7610,
+      "mean_ms": 148.6,
+      "query": "select \"status\", \"lease_owner\" from \"workbook_runs\" where \"workbook_runs\".\"id\" = $1 for update"
+    },
+    {
+      "total_ms": 210223,
+      "calls": 58,
+      "mean_ms": 3624.5,
+      "query": "SELECT r.id, count(*) OVER ()::int AS matched FROM workbook_rows r LEFT JOIN workbook_cells f0 ON f0.workbook_id = $1::uuid AND f0.row_id = r.id AND f0.column_id = $2::uuid LEFT JOIN workbook_cells s0 ON s0.workbook_id ="
+    },
+    {
+      "total_ms": 112519,
+      "calls": 56,
+      "mean_ms": 2009.3,
+      "query": "SELECT r.id, count(*) OVER ()::int AS matched FROM workbook_rows r WHERE r.workbook_id = $1::uuid AND r.id IN ( SELECT x.row_id FROM workbook_cells x WHERE x.workbook_id = $2::uuid AND jsonb_typeof(x.value) IN ($6, $7, $"
+    },
+    {
+      "total_ms": 69233,
+      "calls": 19,
+      "mean_ms": 3643.8,
+      "query": "SELECT r.id, count(*) OVER ()::int AS matched FROM workbook_rows r LEFT JOIN workbook_cells f0 ON f0.workbook_id = $1::uuid AND f0.row_id = r.id AND f0.column_id = $2::uuid LEFT JOIN workbook_cells f1 ON f1.workbook_id ="
+    },
+    {
+      "total_ms": 58742,
+      "calls": 3791,
+      "mean_ms": 15.5,
+      "query": "select \"workspace_id\" from \"credit_balances\" where \"credit_balances\".\"workspace_id\" = $1 for update"
+    },
+    {
+      "total_ms": 27860,
+      "calls": 36,
+      "mean_ms": 773.9,
+      "query": "SELECT r.id FROM workbook_rows r LEFT JOIN workbook_cells s0 ON s0.workbook_id = $1::uuid AND s0.row_id = r.id AND s0.column_id = $2::uuid WHERE r.workbook_id = $3::uuid ORDER BY (jsonb_typeof((CASE WHEN NOT (s0.value IS"
+    },
+    {
+      "total_ms": 22636,
+      "calls": 100,
+      "mean_ms": 226.4,
+      "query": "INSERT INTO workbook_cells (workbook_id, row_id, column_id, value, state) SELECT $1::uuid, x.r, x.c, x.v, $3 FROM jsonb_to_recordset($2::text::jsonb) AS x (r bigint, c uuid, v jsonb)"
+    },
+    {
+      "total_ms": 19132,
+      "calls": 100,
+      "mean_ms": 191.3,
+      "query": "select \"workbook_cells\".\"row_id\", \"workbook_cells\".\"value\", \"workbook_columns\".\"type\", \"workbook_columns\".\"operation\", \"workbook_columns\".\"config\" from \"workbook_cells\" inner join \"workbook_columns\" on (\"workbook_columns"
+    },
+    {
+      "total_ms": 18074,
+      "calls": 24,
+      "mean_ms": 753.1,
+      "query": "SELECT r.id FROM workbook_rows r LEFT JOIN workbook_cells s0 ON s0.workbook_id = $1::uuid AND s0.row_id = r.id AND s0.column_id = $2::uuid WHERE r.workbook_id = $3::uuid ORDER BY (jsonb_typeof((CASE WHEN NOT (s0.value IS"
+    },
+    {
+      "total_ms": 15784,
+      "calls": 393,
+      "mean_ms": 40.2,
+      "query": "SELECT r.id FROM workbook_rows r WHERE r.workbook_id = $1::uuid ORDER BY r.position ASC, r.id ASC LIMIT $2 OFFSET $3"
+    },
+    {
+      "total_ms": 13555,
+      "calls": 33,
+      "mean_ms": 410.7,
+      "query": "select run_id, count(*) filter (where status = $4)::int as n from workbook_run_rows where run_id in ($1,$2,$3) group by run_id"
+    },
+    {
+      "total_ms": 13254,
+      "calls": 3804,
+      "mean_ms": 3.5,
+      "query": "update \"workbook_run_rows\" set \"status\" = $1, \"result\" = $2, \"updated_at\" = $3 where (\"workbook_run_rows\".\"run_id\" = $4 and \"workbook_run_rows\".\"row_id\" = $5 and \"workbook_run_rows\".\"status\" <> $6)"
+    },
+    {
+      "total_ms": 12527,
+      "calls": 572,
+      "mean_ms": 21.9,
+      "query": "select \"workbook_id\", \"row_id\", \"column_id\", \"value\", \"state\", \"confidence\", \"credits_charged\", \"found_via\", \"verification\", \"error_code\", \"details\", \"updated_at\" from \"workbook_cells\" where (\"workbook_cells\".\"workbook_i"
+    },
+    {
+      "total_ms": 10870,
+      "calls": 886,
+      "mean_ms": 12.3,
+      "query": "insert into \"auth_identities\" (\"id\", \"user_id\", \"provider\", \"provider_subject\", \"email_at_link\", \"email_verified_at\", \"created_at\", \"last_used_at\") values (default, $1, $2, $3, $4, $5, default, $6) on conflict (\"provider"
+    },
+    {
+      "total_ms": 6545,
+      "calls": 1200,
+      "mean_ms": 5.5,
+      "query": "select \"workbook_cells\".\"row_id\", \"workbook_cells\".\"value\", \"workbook_columns\".\"type\", \"workbook_columns\".\"operation\", \"workbook_columns\".\"config\" from \"workbook_cells\" inner join \"workbook_columns\" on (\"workbook_columns"
+    }
+  ],
+  "memory": {
+    "peakRssMB": 766
+  },
+  "targets": {
+    "window200p95": {
+      "target": 300,
+      "measured": 894,
+      "pass": false
+    },
+    "sortFilterSearchP95": {
+      "target": 1500,
+      "measured": 7104,
+      "pass": false
+    },
+    "largestRequestP95": {
+      "target": 1500,
+      "measured": 6566,
+      "pass": false
+    },
+    "liveP95": {
+      "target": 2000,
+      "measured": 1610,
+      "pass": true
+    },
+    "exportStart": {
+      "target": 5000,
+      "measured": 766,
+      "pass": true
+    },
+    "importMs": {
+      "target": 120000,
+      "measured": 81591,
+      "pass": true
+    }
+  }
+}

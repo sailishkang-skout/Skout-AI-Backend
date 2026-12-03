@@ -1,0 +1,76 @@
+{
+ "openMs": 666,
+ "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+ "idle": {
+  "frames": 179,
+  "seconds": 3,
+  "fps": 60,
+  "p50ms": 16.7,
+  "p95ms": 18.5,
+  "p99ms": 18.6,
+  "maxMs": 19,
+  "over25ms": 0
+ },
+ "steady scroll": {
+  "frames": 884,
+  "seconds": 15,
+  "fps": 59,
+  "p50ms": 16.7,
+  "p95ms": 18.6,
+  "p99ms": 18.7,
+  "maxMs": 250,
+  "over25ms": 0.2,
+  "rowsScrolled": 1291,
+  "windowRequests": 10
+ },
+ "fast scroll": {
+  "frames": 1801,
+  "seconds": 30,
+  "fps": 60,
+  "p50ms": 16.7,
+  "p95ms": 18.5,
+  "p99ms": 18.7,
+  "maxMs": 19,
+  "over25ms": 0,
+  "rowsScrolled": 14965,
+  "windowRequests": 115
+ },
+ "fling": {
+  "frames": 1802,
+  "seconds": 30,
+  "fps": 60,
+  "p50ms": 16.7,
+  "p95ms": 18.4,
+  "p99ms": 18.6,
+  "maxMs": 19,
+  "over25ms": 0,
+  "rowsScrolled": 96353,
+  "windowRequests": 576
+ },
+ "sideways": {
+  "frames": 1403,
+  "seconds": 24,
+  "fps": 58.3,
+  "p50ms": 16.7,
+  "p95ms": 18.5,
+  "p99ms": 18.7,
+  "maxMs": 181,
+  "over25ms": 0.3,
+  "rowsScrolled": 0,
+  "windowRequests": 19
+ },
+ "jumpToRowsLoadedMs": [
+  null,
+  199,
+  83,
+  85,
+  65,
+  92
+ ],
+ "windowRequestMs": {
+  "n": 733,
+  "p50": 44,
+  "p95": 230
+ },
+ "pageErrors": []
+}

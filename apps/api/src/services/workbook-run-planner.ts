@@ -190,29 +190,58 @@ const filled = (columnId: string) =>
 const failed = (columnId: string) =>
   sql`EXISTS (SELECT 1 FROM workbook_cells c WHERE c.workbook_id = r.workbook_id AND c.row_id = r.id AND c.column_id = ${columnId}::uuid AND c.state = 'error')`;
 
-function scopeFilter(columnId: string, scope: RunScope, rowIds?: number[]): SQL {
-  if (scope === "empty") return sql`AND NOT ${filled(columnId)}`;
-  if (scope === "failed") return sql`AND ${failed(columnId)}`;
-  if (scope === "selected") return sql`AND r.id IN (SELECT x::bigint FROM jsonb_array_elements_text(${JSON.stringify(rowIds ?? [])}::text::jsonb) AS x)`;
-  return sql``;
-}
+/** Narrows a page of rows to the ones named; the other scopes are decided by each row's own cell, in `scopeRows`. */
+const namedRows = (scope: RunScope, rowIds?: number[]): SQL =>
+  scope === "selected" ? sql`AND r.id IN (SELECT x::bigint FROM jsonb_array_elements_text(${JSON.stringify(rowIds ?? [])}::text::jsonb) AS x)` : sql``;
 
-/** The scope's rows in workbook order, a window at a time. */
+/** What a row's cell in the column has to be for the scope; null where the cell doesn't decide it. */
+const cellScope = (scope: RunScope): { condition: SQL; wanted: boolean } | null => {
+  if (scope === "empty") return { condition: sql`c.value IS NOT NULL AND c.value <> 'null'::jsonb AND c.value <> '""'::jsonb`, wanted: false };
+  if (scope === "failed") return { condition: sql`c.state = 'error'`, wanted: true };
+  return null;
+};
+
+/**
+ * The scope's rows in workbook order, a window at a time.
+ *
+ * Rows are read a page at a time in workbook order, and each row's cell is then looked up by its key. Asked as one
+ * anti-join, the planner sometimes read the column's cells from the whole workbook once for every page (120–180 ms
+ * instead of about 2 ms), which made starting a run on 100,000 rows take minutes (WB2-110). The page is materialized and
+ * the lookup is a lateral join with a limit so that neither can be turned back into that.
+ */
 async function* scopeRows(db: Db, workbookId: string, columnId: string, scope: RunScope, rowIds?: number[]): AsyncGenerator<WindowRow[]> {
   let after = { position: -1, id: 0 };
   let left = scope === "first10" ? 10 : Number.POSITIVE_INFINITY;
+  const cell = cellScope(scope);
+  const lookup = cell
+    ? sql`LEFT JOIN LATERAL (SELECT 1 AS yes FROM workbook_cells c WHERE c.workbook_id = ${workbookId}::uuid AND c.row_id = p.id AND c.column_id = ${columnId}::uuid AND ${cell.condition} LIMIT 1) f ON true`
+    : sql``;
+  let window: WindowRow[] = [];
   while (left > 0) {
     const found = (await db.execute(sql`
-      SELECT r.id, r.position, r.prospect_id, r.crm_ref FROM workbook_rows r
-      WHERE r.workbook_id = ${workbookId}::uuid AND (r.position, r.id) > (${after.position}, ${after.id}) ${scopeFilter(columnId, scope, rowIds)}
-      ORDER BY r.position, r.id LIMIT ${Math.min(PLAN_WINDOW, left)}`)) as unknown as Array<{ id: string | number; position: number; prospect_id: string | null; crm_ref: Record<string, unknown> | null }>;
-    if (!found.length) return;
-    const last = found[found.length - 1]!;
-    after = { position: Number(last.position), id: Number(last.id) };
-    left -= found.length;
-    yield found.map((r) => ({ id: Number(r.id), prospectId: r.prospect_id, crmRef: r.crm_ref }));
-    if (found.length < PLAN_WINDOW) return;
+      WITH page AS MATERIALIZED (
+        SELECT r.id, r.position, r.prospect_id, r.crm_ref FROM workbook_rows r
+        WHERE r.workbook_id = ${workbookId}::uuid AND (r.position, r.id) > (${after.position}, ${after.id}) ${namedRows(scope, rowIds)}
+        ORDER BY r.position, r.id LIMIT ${PLAN_WINDOW}
+      )
+      SELECT p.id, p.position, p.prospect_id, p.crm_ref, ${cell ? sql`f.yes IS NOT NULL` : sql`false`} AS matches FROM page p ${lookup}
+      ORDER BY p.position, p.id`)) as unknown as Array<{ id: string | number; position: number; prospect_id: string | null; crm_ref: Record<string, unknown> | null; matches: boolean }>;
+    const last = found[found.length - 1];
+    if (last) after = { position: Number(last.position), id: Number(last.id) };
+    for (const r of found) {
+      if (left <= 0 || (cell && r.matches !== cell.wanted)) continue;
+      window.push({ id: Number(r.id), prospectId: r.prospect_id, crmRef: r.crm_ref });
+      left -= 1;
+    }
+    const more = found.length === PLAN_WINDOW && left > 0;
+    // Full windows, as the rows' neighbours are looked up a window at a time.
+    while (window.length >= PLAN_WINDOW) {
+      yield window.slice(0, PLAN_WINDOW);
+      window = window.slice(PLAN_WINDOW);
+    }
+    if (!more) break;
   }
+  if (window.length) yield window;
 }
 
 /** Rows the scope leaves out because they already hold a value. */
