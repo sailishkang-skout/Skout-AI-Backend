@@ -87,6 +87,27 @@ function equals(actual: unknown, wanted: unknown): boolean {
 }
 
 /**
+ * Seniority from lowest to highest, with the words a seniority column may hold for each, so that "Seniority is VP or
+ * above" (PRD D8) can be asked. Compared without case, spaces, hyphens or underscores.
+ */
+export const SENIORITY_LEVELS = [
+  { level: "entry", label: "Entry", words: ["entry", "intern", "junior", "associate", "individual contributor"] },
+  { level: "senior", label: "Senior", words: ["senior", "lead", "principal", "staff"] },
+  { level: "manager", label: "Manager", words: ["manager"] },
+  { level: "director", label: "Director", words: ["director", "head"] },
+  { level: "vp", label: "VP", words: ["vp", "vice president", "svp", "evp"] },
+  { level: "c_level", label: "C-level or owner", words: ["c level", "c suite", "cxo", "chief", "owner", "founder", "partner", "president"] },
+] as const;
+
+/** Where a seniority stands among SENIORITY_LEVELS, or null for one it doesn't know. */
+export function seniorityRank(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const text = value.toLowerCase().replace(/[-_\s]+/g, " ").trim();
+  const at = SENIORITY_LEVELS.findIndex((l) => l.level === text.replace(/ /g, "_") || (l.words as readonly string[]).includes(text));
+  return at < 0 ? null : at;
+}
+
+/**
  * Empty means no cell, null or blank text. As in the grid's filters, "is not", "does not contain" and "is not in" hold
  * for an empty cell; every other comparison does not. Text compares without regard to case; a number compares with
  * numbers, true or false with true or false, and dates as ISO text.
@@ -106,6 +127,12 @@ export function ruleHolds(rule: ConditionRule, cell: FormulaCell | undefined): b
     case "not_contains": {
       const contains = typeof actual === "string" && actual.toLowerCase().includes(String(rule.value).toLowerCase());
       return rule.op === "contains" ? contains : !contains;
+    }
+    case "seniority_at_least": {
+      // A seniority it doesn't know is not "at least" anything.
+      const mine = seniorityRank(actual);
+      const wanted = seniorityRank(rule.value);
+      return mine !== null && wanted !== null && mine >= wanted;
     }
     case "in":
     case "not_in": {

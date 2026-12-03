@@ -101,11 +101,18 @@ interface Settings {
   object?: "contact" | "company";
 }
 
-/** The person-identifying columns of an action: those chosen, else those whose names and types say what they hold. */
+/**
+ * The person-identifying columns of an action: those chosen, else those whose names and types say what they hold. With
+ * no email among the inputs, the workbook's own Find work email column, if it has exactly one, gives the email: the
+ * addresses a run found are what the action is usually for (WB2-074).
+ */
 export function personColumns(config: Record<string, unknown>, columns: ReadonlyArray<ColumnShape>): Mapping {
   const chosen = (config as Settings).inputs;
   if (chosen && Object.keys(chosen).length) return chosen;
-  return { ...suggestInputs("find_email", columns).inputs, ...suggestInputs("company_data", columns).inputs, ...suggestInputs("verify_email", columns).inputs, ...suggestInputs("linkedin_profile", columns).inputs };
+  const suggested: Mapping = { ...suggestInputs("find_email", columns).inputs, ...suggestInputs("company_data", columns).inputs, ...suggestInputs("verify_email", columns).inputs, ...suggestInputs("linkedin_profile", columns).inputs };
+  const found = columns.filter((c) => c.type === "enrichment" && c.operation === "find_email");
+  if (!suggested.email && found.length === 1) suggested.email = { columnId: found[0]!.id };
+  return suggested;
 }
 
 /** Every column an action reads. */

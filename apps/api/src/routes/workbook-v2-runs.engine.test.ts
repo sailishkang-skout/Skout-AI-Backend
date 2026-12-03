@@ -320,7 +320,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       const b = await book(u, [...names(15), ...Array.from({ length: 5 }, (_, i) => `Miss${i}`)]);
       const { runId } = await start(u, b);
       await work(u, runId);
-      const next = await preview(u, b);
+      // Other people: the same ones would now be copied free from what this run found (WB2-046).
+      const next = await preview(u, await book(u, Array.from({ length: 20 }, (_, i) => `Other${i}`)));
       expect(next.dataCredits).toMatchObject({ max: 200, hitRate: 0.75, typical: 150 });
     });
 
@@ -426,6 +427,26 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       await work(u, runId);
       expect((await cellsOf(b)).map((c) => [c!.state, c!.errorCode])).toEqual([["found", null], ["skipped", "condition"], ["skipped", "condition"], ["needs_input", "needs_company_domain"]]);
       expect(provider.calls.map((c) => c.name)).toEqual(["hi"]);
+      await expectChargedOnce(u, b);
+    });
+
+    it("runs only for people at or above a seniority, \"Seniority is VP or above\" (PRD D8)", async () => {
+      const u = await user();
+      const b = await book(u, ["Vee", "Chief", "Dee", "Nobody", "Odd"]);
+      const level = (await call(u, "POST", `/${b.id}/columns`, { name: "Seniority", type: "input" })).json().data.id as string;
+      for (const [i, value] of ["VP", "Founder", "Director", "", "Wizard"].entries()) if (value) await call(u, "PATCH", `/${b.id}/rows/${b.rows[i]}`, { cells: { [level]: value } });
+      const condition = { match: "all", rules: [{ columnId: level, op: "seniority_at_least", value: "vp" }] };
+      const inputs = { fullName: { columnId: b.name }, companyDomain: { columnId: b.domain } };
+      // Through the API, which checks it: a level it doesn't know, or a number column, is refused.
+      const set = (rule: Record<string, unknown>) => call(u, "PATCH", `/${b.id}/columns/${b.column}`, { config: { inputs, condition: { match: "all", rules: [rule] } } });
+      expect((await set({ columnId: level, op: "seniority_at_least", value: "wizard" })).statusCode).toBe(422);
+      expect((await set({ columnId: b.score, op: "seniority_at_least", value: "vp" })).statusCode).toBe(422);
+      const saved = await call(u, "PATCH", `/${b.id}/columns/${b.column}`, { config: { inputs, condition } });
+      expect(saved.statusCode, saved.body).toBe(200);
+      const { runId, preview: seen } = await start(u, b);
+      expect(seen.rows).toMatchObject({ toRun: 2, skipped: { condition: 3 } });
+      await work(u, runId);
+      expect(provider.calls.map((c) => c.name).sort()).toEqual(["chief", "vee"]);
       await expectChargedOnce(u, b);
     });
 
@@ -806,7 +827,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       expect((await cellsOf(b))[0]).toMatchObject({ state: "found" });
       await expectChargedOnce(u, b);
 
-      const never = await book(u, ["Busy"]);
+      // Someone not looked up before: "Busy" would now be copied free from the first workbook (WB2-046).
+      const never = await book(u, ["Busy Again"]);
       const again = await start(u, never);
       provider.busy = 99;
       for (let i = 0; i < 3; i += 1) {
@@ -888,6 +910,32 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       await db.update(workbookCells).set({ internalProvenance: { retrievedAt: daysAgo(31).toISOString() } }).where(eq(workbookCells.workbookId, first.id));
       const third = await book(u, [{ name: "Twice", domain: "acme.com", prospectId: id }]);
       expect((await preview(u, third)).rows).toMatchObject({ toRun: 1, fromCache: 0 });
+    });
+
+    it("copies what was paid for into rows typed or imported again for the same person, and only the same person", async () => {
+      const u = await user();
+      const first = await book(u, [{ name: "Ada Lovelace", domain: "acme.com" }, { name: "Alan Turing", domain: "acme.com" }]);
+      await work(u, (await start(u, first)).runId);
+      expect(provider.calls).toHaveLength(2);
+      // The same two people typed into another workbook, with the case and spacing a person might use, and two others.
+      const second = await book(u, [
+        { name: "ada  LOVELACE", domain: "ACME.com" },
+        { name: "Alan Turing", domain: "acme.com" },
+        { name: "Ada Lovelace", domain: "other.com" },
+        { name: "Grace Hopper", domain: "acme.com" },
+      ]);
+      const { runId, preview: seen } = await start(u, second);
+      expect(seen.rows).toMatchObject({ fromCache: 2, toRun: 2 });
+      await work(u, runId);
+      const cells = await cellsOf(second);
+      expect(cells.map((c) => [c!.foundVia, c!.creditsCharged])).toEqual([["cache", 0], ["cache", 0], ["skout", 10], ["skout", 10]]);
+      expect(cells[0]!.value).toBe(phoneFor("Ada"));
+      expect(provider.calls).toHaveLength(4);
+      expect(await ledger(u)).toHaveLength(4);
+      // Another workspace with the same people pays for its own.
+      const v = await user();
+      const theirs = await book(v, [{ name: "Ada Lovelace", domain: "acme.com" }]);
+      expect((await preview(v, theirs)).rows).toMatchObject({ fromCache: 0, toRun: 1 });
     });
 
     it("reuses a company's domain only for the company that was asked about", async () => {

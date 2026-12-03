@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { FORMULA_ERRORS, OWN_KEY_DATA_PROVIDERS, WORKBOOK_PROVIDERS_BY_OPERATION, compilePattern } from "@skout/shared";
+import { FORMULA_ERRORS, OWN_KEY_DATA_PROVIDERS, SENIORITY_LEVELS, WORKBOOK_PROVIDERS_BY_OPERATION, compilePattern } from "@skout/shared";
 import { schema } from "@skout/db";
 import { webhookUrlProblem } from "./webhook-url-guard.js";
 import { INPUT_DATA_TYPES, inputDataType, type InputDataType } from "./workbook-cell-values.js";
@@ -92,6 +92,8 @@ const conditionRule = z.union([
   rule(z.enum(["contains", "not_contains"]), { value: z.string().min(1).max(1_000) }),
   rule(z.enum(["gt", "gte", "lt", "lte"]), { value: z.union([z.number().finite(), z.string().regex(isoDate, "an ISO date")]) }),
   rule(z.enum(["in", "not_in"]), { value: z.array(scalar).min(1).max(100) }),
+  // "Seniority is VP or above" (PRD D8).
+  rule(z.literal("seniority_at_least"), { value: z.enum(SENIORITY_LEVELS.map((l) => l.level) as [string, ...string[]]) }),
 ]);
 const match = z.enum(["all", "any"]).default("all");
 /** A bracketed group inside a condition: "all" is AND, "any" is OR. Groups do not nest further. */
@@ -551,6 +553,7 @@ const NUMERIC_RULES = new Set(["gt", "gte", "lt", "lte"]);
 /** Whether a comparison makes sense for the kind of value it reads. */
 function ruleProblem(kind: InputDataType, { op, value }: { op: string; value?: unknown }): string | null {
   if (op === "is_empty" || op === "has_value") return null;
+  if (op === "seniority_at_least") return kind === "text" ? null : "A seniority compares only with a text column";
   if (op === "contains" || op === "not_contains") return ["number", "checkbox", "date"].includes(kind) ? `"${op}" needs a text column` : null;
   if (NUMERIC_RULES.has(op)) {
     if (kind === "number") return typeof value === "number" ? null : "Compare a number column with a number";
