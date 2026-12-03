@@ -5,7 +5,7 @@ import { SequenceService } from "./sequence.service.js";
 
 const log = createLogger("apollo-import.service");
 
-const APOLLO_BASE = "https://api.apollo.io/v1";
+const APOLLO_BASE = "https://api.apollo.io/api/v1";
 
 export interface ApolloSequenceSummary {
   id: string;
@@ -33,11 +33,13 @@ interface ApolloEmailerStep {
 }
 
 async function apolloFetch<T>(path: string, apiKey: string, init?: RequestInit): Promise<T> {
+  // Apollo takes the key in this header only; in a body or an address it is refused.
   const res = await fetch(`${APOLLO_BASE}${path}`, {
     ...init,
     method: init?.method ?? "POST",
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
-    body: init?.body ?? JSON.stringify({ api_key: apiKey }),
+    headers: { accept: "application/json", "content-type": "application/json", ...(init?.headers ?? {}), "x-api-key": apiKey },
+    // The key must not follow a redirect to somewhere else.
+    redirect: "error",
   });
   if (res.status === 401 || res.status === 403) {
     throw new HttpError("apollo_unauthorized", 401, { detail: "Apollo rejected the API key" });
@@ -61,7 +63,7 @@ export async function listApolloSequences(apiKey: string): Promise<ApolloSequenc
   const data = await apolloFetch<{ emailer_campaigns?: ApolloEmailerCampaign[] }>(
     "/emailer_campaigns/search",
     apiKey,
-    { body: JSON.stringify({ api_key: apiKey, page: 1, per_page: 100 }) }
+    { body: JSON.stringify({ page: 1, per_page: 100 }) }
   );
   const campaigns = data.emailer_campaigns ?? [];
   return campaigns.map((c) => ({
