@@ -1428,6 +1428,14 @@ export function createWorkspaceToolRunner(
         if (policy?.deniedBy === "role") {
           return serialize({ error: "not_allowed_for_your_role", actionKey });
         }
+        // Spending credits needs the same permissions as the run route; refuse before offering a
+        // Confirm button the person could never use (the handler checks again at confirm time).
+        if (name === "start_enrichment_run" && userId && persistsApprovals(db)) {
+          const held = await getMemberPermissions(db, workspaceId, userId);
+          if (!held.includes("enrichment:capture") || !held.includes("enrichment.run")) {
+            return serialize({ error: "permission_denied", message: "You need permission to run enrichment to start a run." });
+          }
+        }
         if (policy?.deniedBy) {
           return serialize({ error: `not_allowed_${policy.deniedBy}`, actionKey });
         }

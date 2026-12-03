@@ -18,6 +18,19 @@ Choices to confirm:
 - Only 5xx counts as an error. A customer sending bad requests must not page anyone.
 - The 20-request minimum is ours, not the PRD's: without it, one failure at night would be over 2%.
 - The spike alert repeats each hour while the key stays over the limit. The in-app notice is once per key per day.
-- Who receives these alerts: the channels in `monitoring.tf`. Confirm them before beta.
+- Who receives these alerts: decided in review (2026-12-02). Email to one address shared by the feature owner and
+  Aditya, plus the existing CustomerOps webhook. Slack or paging before GA.
+
+To apply (Aditya applies; never commit the values):
+
+```sh
+export TF_VAR_alert_email="<shared address>"
+export TF_VAR_ops_alert_webhook_secret="<same as OPS_ALERT_WEBHOOK_SECRET in the API env>"
+terraform plan    # check it adds the papi_* log metrics, the papi alert policies and the Public API dashboard
+terraform apply
+```
+
+Both channels go to every alert policy (`local.channels` in `monitoring.tf`). With neither set, the metrics and dashboard
+are created but no alert policy.
 
 The 5-minute numbers come from the database, so they need the worker and Redis. If they stop, the dashboard goes empty.

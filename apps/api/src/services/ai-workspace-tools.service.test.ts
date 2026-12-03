@@ -12,7 +12,7 @@ import { and, eq } from "drizzle-orm";
 
 vi.mock("@skout/auth", async () => {
   const actual = await vi.importActual<typeof import("@skout/auth")>("@skout/auth");
-  return { ...actual, getMemberPermissions: vi.fn().mockResolvedValue(["enrichment:capture"]) };
+  return { ...actual, getMemberPermissions: vi.fn().mockResolvedValue(["enrichment:capture", "enrichment.run"]) };
 });
 
 const classifyMock = vi.fn();
