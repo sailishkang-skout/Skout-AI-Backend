@@ -21,6 +21,8 @@ declare module "fastify" {
 import { loggingPlugin } from "./plugins/logging.js";
 import { securityPlugin } from "./plugins/security.js";
 import { registerRoutes } from "./routes/index.js";
+import { registerRoutePermissionGate } from "./services/route-permissions.js";
+import { setLlmGatewayDb } from "./services/llm-gateway.js";
 import { registerSubscriptionSuspensionGate } from "./services/cops-subscription-access.js";
 import {
   apiError,
@@ -198,11 +200,15 @@ export async function buildApp(config: Env, options: { onDbQuery?: (query: strin
   await app.register(configPlugin, config);
   app.decorate("onDbQuery", options.onDbQuery ?? null);
   await app.register(dbPlugin);
+  // R8 — the LLM gateway meters and budgets calls with the app's database.
+  setLlmGatewayDb(app.db ?? null);
   await app.register(publicKeyCachePlugin);
   await app.register(creditAlertsPlugin);
   await app.register(authPlugin);
   // COPS-08: a suspended or closed subscription closes product use; billing and sign-in stay open.
   registerSubscriptionSuspensionGate(app);
+  // R9 — fine-grained permissions for state-changing routes; shadow mode unless RBAC_ENFORCEMENT_ENABLED.
+  registerRoutePermissionGate(app);
 
   const allowedOrigins = config.CORS_ORIGIN.map((o) => o.toLowerCase());
 

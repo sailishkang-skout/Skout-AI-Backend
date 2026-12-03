@@ -1,4 +1,4 @@
-export { createDb, type Db } from "./client.js";
+export { createDb, sharedPoolStats, type Db } from "./client.js";
 export { resolveDatabaseUrl } from "./database-url.js";
 export { COPS_SYSTEM_ROLE_GRANTS } from "./cops-role-grants.js";
 export * as schema from "./schema/index.js";
@@ -33,6 +33,10 @@ export {
   reconcileWorkbookCredits,
   summariseWorkbooks,
   workbookFindingKey,
+  workbookCleanDays,
+  CLEAN_DAYS_REQUIRED,
+  type RecordedReconciliation,
+  type WorkbookCleanDays,
   STALLED_RUN_MS,
   WORKBOOK_PROBLEMS,
   type OpenWorkbookHold,

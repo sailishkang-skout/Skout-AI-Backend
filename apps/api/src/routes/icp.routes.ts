@@ -89,6 +89,7 @@ const icpSchema = z.object({
   productDescription: z.string().max(2000).optional(),
   customerPainPoints: z.array(z.string()).optional(),
   autoRescoreOnChange: z.boolean().optional(),
+  autoRescoreOnEnrichment: z.boolean().optional(),
   onboarding: onboardingSchema.optional(),
 });
 

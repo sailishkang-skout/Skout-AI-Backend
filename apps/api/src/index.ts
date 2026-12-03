@@ -22,6 +22,7 @@ import { startSignalAlertSweepWorker } from "./workers/signal-alert-sweep.worker
 import { startSignalActivationSweepWorker } from "./workers/signal-activation-sweep.worker.js";
 import { startAlertDigestSweepWorker } from "./workers/alert-digest-sweep.worker.js";
 import { startCopsOutboxRelayWorker } from "./workers/cops-outbox-relay.worker.js";
+import { startSkoutEventRelayWorker } from "./workers/skout-event-relay.worker.js";
 import { startRiskDecaySweepWorker } from "./workers/risk-decay-sweep.worker.js";
 import { startCreditReconciliationWorker } from "./workers/credit-reconciliation.worker.js";
 import { startPublicApiMaintenanceWorker } from "./workers/public-api-maintenance.worker.js";
@@ -107,6 +108,7 @@ async function main() {
   const stopIdentityMergeDiscoveryWorker = await startIdentityMergeDiscoveryWorker(config);
   const stopDexterEventWorker = await startDexterEventWorker(config);
   const stopCopsOutboxRelayWorker = await startCopsOutboxRelayWorker(config);
+  const stopSkoutEventRelayWorker = await startSkoutEventRelayWorker(config);
   const stopBounceAnomalySweepWorker = await startBounceAnomalySweepWorker(config);
   const stopCrmOutboundWriteWorker = await startCrmOutboundWriteWorker(config);
   const stopCrmSyncPollWorker = await startCrmSyncPollWorker(config);
@@ -163,6 +165,7 @@ async function main() {
     await stopIdentityMergeDiscoveryWorker();
     await stopDexterEventWorker();
     await stopCopsOutboxRelayWorker();
+    await stopSkoutEventRelayWorker();
     await stopRetentionSignalsSweepWorker();
     await stopEnrichmentEvidenceRetentionWorker();
     await stopEnrichmentProviderJobWorker();

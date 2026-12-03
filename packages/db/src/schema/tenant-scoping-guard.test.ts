@@ -58,7 +58,6 @@ const UNSCOPED: Record<string, string> = {
   credit_reconciliation_runs: "platform-wide daily reconciliation run (COPS-04)",
   cops_analytics_feed_checkpoints: "platform-wide warehouse feed cursor per sink, no tenant data (COPS-13)",
   scrape_jobs: "platform scraping queue",
-  signals: "corpus-level signals, joined to a workspace through the prospect",
   // Workbooks V2 (WB2-010): reached only through their workbook, which carries workspace_id. Composite
   // foreign keys stop a cell or run from joining the rows or columns of two different workbooks.
   workbook_columns: "child of workbooks",

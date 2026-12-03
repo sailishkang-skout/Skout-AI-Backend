@@ -39,13 +39,13 @@ const ROW = {
 describe("listSignalsForEntity", () => {
   it("returns [] when no rows match", async () => {
     const db = { select: vi.fn().mockReturnValue(selectChain([])) };
-    const result = await listSignalsForEntity(db as never, "company-hash-1");
+    const result = await listSignalsForEntity(db as never, "company-hash-1", { workspaceId: "ws-1" });
     expect(result).toEqual([]);
   });
 
   it("serializes rows with ISO date strings", async () => {
     const db = { select: vi.fn().mockReturnValue(selectChain([ROW])) };
-    const result = await listSignalsForEntity(db as never, "company-hash-1");
+    const result = await listSignalsForEntity(db as never, "company-hash-1", { workspaceId: "ws-1" });
     expect(result).toEqual([
       {
         id: "sig-1",
@@ -68,7 +68,7 @@ describe("listSignalsForEntity", () => {
   it("passes signalType/entityType filters and limit through to the query", async () => {
     const chain = selectChain([ROW]);
     const db = { select: vi.fn().mockReturnValue(chain) };
-    await listSignalsForEntity(db as never, "company-hash-1", {
+    await listSignalsForEntity(db as never, "company-hash-1", { workspaceId: "ws-1",
       entityType: "company",
       signalType: "recent_hiring",
       limit: 5,
@@ -79,7 +79,7 @@ describe("listSignalsForEntity", () => {
   it("defaults the limit to 100 when not provided", async () => {
     const chain = selectChain([]);
     const db = { select: vi.fn().mockReturnValue(chain) };
-    await listSignalsForEntity(db as never, "company-hash-1");
+    await listSignalsForEntity(db as never, "company-hash-1", { workspaceId: "ws-1" });
     expect((chain.limit as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith(100);
   });
 });
@@ -95,7 +95,7 @@ function selectOrderChain(result: unknown[]) {
 describe("listSignalsForEntities", () => {
   it("returns an empty map when no ids are given", async () => {
     const db = { select: vi.fn() };
-    const result = await listSignalsForEntities(db as never, []);
+    const result = await listSignalsForEntities(db as never, "ws-1", []);
     expect(result.size).toBe(0);
     expect(db.select).not.toHaveBeenCalled();
   });
@@ -104,7 +104,7 @@ describe("listSignalsForEntities", () => {
     const older = { ...ROW, id: "sig-old", detectedAt: new Date("2025-12-01T00:00:00.000Z") };
     const other = { ...ROW, id: "sig-2", entityId: "company-hash-2", signalType: "recent_funding" };
     const db = { select: vi.fn().mockReturnValue(selectOrderChain([ROW, older, other])) };
-    const result = await listSignalsForEntities(db as never, ["company-hash-1", "company-hash-2"]);
+    const result = await listSignalsForEntities(db as never, "ws-1", ["company-hash-1", "company-hash-2"]);
     expect(result.get("company-hash-1")?.map((s) => s.id)).toEqual(["sig-1", "sig-old"]);
     expect(result.get("company-hash-2")?.map((s) => s.signalType)).toEqual(["recent_funding"]);
   });
@@ -457,7 +457,7 @@ describe("recordSignal", () => {
       })),
     };
 
-    const result = await recordSignal(db as never, {
+    const result = await recordSignal(db as never, { workspaceId: "ws-1",
       entityId: "p-1",
       signalType: "recent_hiring",
       expiresAt: new Date("2026-05-01T00:00:00.000Z"),
@@ -497,7 +497,7 @@ describe("recordSignal", () => {
       })),
     };
 
-    await recordSignal(db as never, { entityId: "p-1", signalType: "recent_hiring" });
+    await recordSignal(db as never, { workspaceId: "ws-1", entityId: "p-1", signalType: "recent_hiring" });
 
     expect(inserted[0]).toMatchObject({ expiresAt: null, activationPaths: [] });
   });

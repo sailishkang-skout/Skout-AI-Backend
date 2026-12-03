@@ -4,6 +4,7 @@ import { count, desc, eq, inArray, max } from "drizzle-orm";
 import { schema, scopedTo, type Db } from "@skout/db";
 import { writeCopsAudit } from "./cops-platform.service.js";
 import { legacyWorkbooksArchived } from "./legacy-workbook-access.js";
+import { ERASED_TARGET } from "./legacy-workbook-erased.js";
 import { LEGACY_ENTITY, conversionDto, convertedWorkbookGone, type ConversionDto } from "./legacy-workbook-conversion.service.js";
 import { erasedPeople, findLegacyWorkbook, isErased, legacyColumns, legacyRuns, loadPeople, type LegacyWorkbook } from "./legacy-workbook-data.js";
 import type { LegacyPerson } from "./legacy-workbook-mapping.js";
@@ -124,7 +125,7 @@ export async function exportArchived(db: Db, actor: WorkbookActor, id: string): 
   async function* written() {
     yield csvLine([...HEADINGS, ...columns.map((c) => c.label)]);
     for (const [i, run] of runs.entries()) {
-      const targets = run.targetProspectIds as string[];
+      const targets = (run.targetProspectIds as string[]).filter((id) => id !== ERASED_TARGET);
       for (let at = 0; at < targets.length; at += CHUNK) {
         // This run's results only.
         const people = await loadPeople(db, actor.workspaceId, [run], columnIds, targets.slice(at, at + CHUNK));

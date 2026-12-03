@@ -23,7 +23,8 @@ const CRON = "15 3 * * *";
 const LOGGED = 100;
 
 export async function runCreditReconciliation(db: Db, triggeredBy = "schedule", config?: Env) {
-  const report = await reconcileCreditLedger(db, { record: true, triggeredBy, openWorkbookHolds: config ? openWorkbookHolds(config.NODE_ENV) : null });
+  // The only holds that can be listed today are the stand-in's, and the record says so.
+  const report = await reconcileCreditLedger(db, { record: true, triggeredBy, openWorkbookHolds: config ? openWorkbookHolds(config.NODE_ENV) : null, workbookHoldsFromStandIn: true });
   for (const m of report.mismatches) {
     log.error("credit ledger mismatch", undefined, alertFields("reconciliation_mismatch", { ...m, runId: report.runId }));
   }

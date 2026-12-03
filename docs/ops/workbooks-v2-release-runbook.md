@@ -22,8 +22,9 @@ Written for: the release owner, the engineers who enable workspaces, and whoever
   { "features": { "workbooks_v2": true } }      # false to switch off
   ```
 
+- In production, switching on is refused (409) for a workspace that has old workbooks, while new runs cannot start there (B8). `accept_old_workbooks_read_only: true` overrides it: for test workspaces only.
 - Effect: that process at once, others within 30 seconds. Customers cannot grant it to themselves; approving an early-access request never turns it on.
-- Off means: `/api/v1/workbooks-v2/*` answers `403 feature_disabled`, the sidebar entry is hidden, and the existing Workbooks, archive and conversion keep working. Off also deletes nothing: switching back on shows the same workbooks (tested: `workbooks-v2-flag.test.ts`, "rollback").
+- Off means: `/api/v1/workbooks-v2/*` answers `403 feature_disabled` (archive and conversion included), the sidebar entry is hidden, and the existing Workbooks are writable again. Off also deletes nothing: switching back on shows the same workbooks (tested: `workbooks-v2-flag.test.ts`, "rollback").
 - Allowlist (who has it now):
 
   ```sql

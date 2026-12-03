@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { llmChat, resolveModel } from "./llm-gateway.js";
 import { captureException, createLogger } from "@skout/observability";
 import type { WorkspaceToolRunner } from "./ai-workspace-tools.service.js";
 import { composeSystemPrompt, type CopilotPersona } from "./ai-copilot-personas.service.js";
@@ -255,13 +256,11 @@ TOOLS
   URLs or markdown download links).
 - To enroll a list into a sequence, call the enroll_list tool (listId, sequenceId) — do not return
   a "ui_action" for this, the tool itself handles it.
-- Some tools (create_outbound_sequence with multiple steps, enroll_list) return a "preview" object
-  instead of executing when the action is non-trivial. When that happens, relay the preview to the
-  user in your reply and STOP — nothing has happened yet. Once the user explicitly agrees in a
-  later message, call that EXACT SAME tool again with ONLY confirmed: true — you do NOT need to
-  resupply the name/steps/listId/sequenceId, the server remembers them from the preview. A reply
-  that says something was created/enrolled without actually making that second tool call is wrong —
-  never describe an action as done unless you just made the confirming tool call in this same turn.
+- Some tools (create_outbound_sequence with multiple steps, enroll_list, start_enrichment_run,
+  draft_content) return a "preview" object instead of executing. When that happens, relay the
+  preview to the user in your reply and STOP — nothing has happened yet. The user confirms it with
+  the Confirm button the app shows under your reply; you cannot confirm it, and calling the tool
+  again only makes a new preview. Never describe a previewed action as done.
 - If a tool errors or returns empty, say so — do not fabricate.
 
 CHARTS
@@ -343,12 +342,8 @@ BEHAVIOR
 - If a tool call returns a "preview" instead of a result (create_outbound_sequence, enroll_list),
   tell the user what it would do in your own words and stop there — nothing has happened yet, no
   matter how confidently you describe it.
-- CRITICAL — when the user then confirms ("yes", "go ahead", "do it"), you MUST call that exact
-  same tool again with ONLY confirmed: true added — you do NOT need to resupply the name, steps,
-  listId, or sequenceId, the server already remembers them from the preview. This is a real second
-  tool call every time, never something you skip because you already described the plan. A reply
-  that says something was created/enrolled without actually making that confirming tool call first
-  is a hallucination — never do this, even if it feels redundant to call the tool again.
+- If the user says "yes" or "go ahead" in chat, tell them to press Confirm on the preview card —
+  only that button runs the action. Do not call the tool again and never say it is done.
 
 YOUR CAPABILITIES
 1) Live workspace Q&A via TOOLS (credits, lists, sequences, inbox, deliverability, TAM, regional brief).
@@ -362,11 +357,8 @@ YOUR CAPABILITIES
    nested steps. End the sequence with a "goal" step. Keep each email short so long sequences
    fit. If the tool returns an error asking you to fix the sequence, fix it and call it again.
    If the result has a "preview" (more than one step),
-   describe it and stop — do NOT say it's created yet. Step B: when the user then confirms in a
-   later message, CALL create_outbound_sequence AGAIN with ONLY confirmed: true (see BEHAVIOR above)
-   — this is a real second tool call, not something you skip. Only once THIS second call succeeds
-   (result has no "preview" field) do you return a natural confirmation and a navigate action to the
-   new sequence (path: "/sequences/<created_id>").
+   describe it and stop — do NOT say it's created yet. Step B: the user presses Confirm on the
+   preview card; the app creates the sequence and opens it. You do not call the tool again.
 3) Enroll a list into a sequence — CALL the enroll_list tool (listId, sequenceId) directly. Do not
    return a "ui_action" for this — the tool itself handles it and will show a preview first if the
    list is non-trivial.
@@ -528,19 +520,10 @@ export class AiService {
       });
     }
 
-    const client = new OpenAI({
-      apiKey,
-      baseURL: "https://openrouter.ai/api/v1",
-      defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-      // Without this, the SDK's 10-minute default means a stalled OpenRouter connection hangs
-      // the whole request (and the chat UI's "thinking…" spinner) with no user-facing recovery.
-      timeout: 60_000,
-    });
 
     let raw: string;
     try {
-      const result = await client.chat.completions.create({
-        model: process.env.AI_MODEL ?? "openai/gpt-4o-mini",
+      const result = await llmChat({ purpose: "email_generate", apiKey, timeoutMs: 60_000 }, {
         max_tokens: 1200,
         temperature: 0.7,
         response_format: { type: "json_object" },
@@ -605,6 +588,8 @@ export class AiService {
        * Strategy) composed on top of the agent's own system prompt. See
        * ai-copilot-personas.service.ts's doc comment for the persona-model decision. */
       persona?: CopilotPersona;
+      /** R8 — meters and budgets the chat's LLM calls against this workspace. */
+      workspaceId?: string;
     },
     apiKey: string | undefined
   ): Promise<{ reply: string; action: ChatAction; scoreBreakdown?: ScoreBreakdown }> {
@@ -614,14 +599,6 @@ export class AiService {
       });
     }
 
-    const client = new OpenAI({
-      apiKey,
-      baseURL: "https://openrouter.ai/api/v1",
-      defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-      // See the ai-draft client above — a stalled provider connection must not hang the
-      // request indefinitely (this call is also the one that runs the tool-calling loop below).
-      timeout: 60_000,
-    });
 
     const contextLines: string[] = [];
     if (input.context?.kind) contextLines.push(`The user is working on: ${input.context.kind}.`);
@@ -661,7 +638,7 @@ export class AiService {
     ];
 
     const toolRunner = input.toolRunner ?? null;
-    const model = process.env.AI_MODEL ?? "openai/gpt-4o-mini";
+    const model = resolveModel("copilot_chat");
     // Cap tool-calling rounds so a misbehaving model can't loop forever.
     const MAX_TOOL_ROUNDS = 6;
 
@@ -701,7 +678,7 @@ export class AiService {
         const allowTools = toolsEnabled && round < MAX_TOOL_ROUNDS;
         let result;
         try {
-          result = await client.chat.completions.create({
+          result = await llmChat({ purpose: "copilot_chat", apiKey, timeoutMs: 60_000, workspaceId: input.workspaceId }, {
             model,
             // A long sequence (e.g. 14 steps with HTML bodies) is sent as one tool-call argument;
             // 3500 truncated it, so the model learned to trim the cadence instead.
@@ -797,12 +774,6 @@ export class AiService {
       });
     }
 
-    const client = new OpenAI({
-      apiKey,
-      baseURL: "https://openrouter.ai/api/v1",
-      defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-      timeout: 60_000,
-    });
 
     const channels = input.channels?.length ? input.channels : ["email"];
     const userContent = [
@@ -823,7 +794,7 @@ export class AiService {
     const wantedSteps = requestedStepCount(input.goal);
     // Sequence structure is the hardest output we ask a model for; a stronger model can be set for
     // this task alone without changing every other AI call.
-    const model = process.env.AI_SEQUENCE_MODEL ?? process.env.AI_MODEL ?? "openai/gpt-4o-mini";
+    const model = process.env.AI_SEQUENCE_MODEL ?? resolveModel("sequence_generate");
 
     const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
       { role: "system", content: SEQUENCE_SYSTEM_PROMPT },
@@ -839,7 +810,7 @@ export class AiService {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       let raw: string;
       try {
-        const result = await client.chat.completions.create({
+        const result = await llmChat({ purpose: "sequence_generate", apiKey, timeoutMs: 60_000 }, {
           model,
           max_tokens: 8000,
           temperature: 0.4,
@@ -920,18 +891,11 @@ export class AiService {
       });
     }
 
-    const client = new OpenAI({
-      apiKey,
-      baseURL: "https://openrouter.ai/api/v1",
-      defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-      timeout: 60_000,
-    });
 
     const { system, user } = buildStepSuggestionPrompt(ctx);
     let raw: string;
     try {
-      const result = await client.chat.completions.create({
-        model: process.env.AI_MODEL ?? "openai/gpt-4o-mini",
+      const result = await llmChat({ purpose: "step_suggest", apiKey, timeoutMs: 60_000 }, {
         max_tokens: 2000,
         temperature: 0.8,
         response_format: { type: "json_object" },

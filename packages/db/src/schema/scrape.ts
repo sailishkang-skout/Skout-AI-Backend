@@ -66,6 +66,12 @@ export const signals = pgTable(
   "signals",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    /**
+     * R1 (AI-native review F-01/F-02) — the workspace that owns this signal. Every signal written
+     * today is workspace-private (reply snippets, manual tags, engagement decay), so reads filter
+     * on it. Null only for legacy rows whose owner could not be determined; those are never read.
+     */
+    workspaceId: uuid("workspace_id").references(() => workspaces.id, { onDelete: "cascade" }),
     entityType: text("entity_type").notNull().default("company"),
     entityId: text("entity_id").notNull(),
     /** recent_hiring | recent_funding | leadership_change | tech_adoption | headcount_growth | ... */
@@ -105,6 +111,7 @@ export const signals = pgTable(
   },
   (table) => [
     index("signals_entity_idx").on(table.entityType, table.entityId, table.detectedAt),
+    index("signals_workspace_entity_idx").on(table.workspaceId, table.entityId, table.detectedAt),
     index("signals_type_idx").on(table.signalType),
     index("signals_unalerted_idx").on(table.alertedAt, table.createdAt),
     index("signals_unactivation_checked_idx").on(table.activationCheckedAt, table.createdAt),

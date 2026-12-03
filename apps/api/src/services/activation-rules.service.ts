@@ -1,4 +1,4 @@
-import { count, eq, isNull } from "drizzle-orm";
+import { and, count, eq, isNull } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, scopedTo, scopedById } from "@skout/db";
 import { getProspectById, type OpenSearchConfig } from "@skout/opensearch";
@@ -13,6 +13,8 @@ import { buildSequenceService } from "./sequence.service.js";
 import { personalizeProspect } from "./personalize.service.js";
 import { listSignalsForEntity } from "./signal.service.js";
 import { applyPolicy } from "./intelligence-layer.service.js";
+import { classifyAndRecord, getActionMode, type AutomationMode } from "./policy-gateway.service.js";
+import { createApprovalRequest, settleApprovalByPayload } from "./approval-requests.service.js";
 
 const { activationRules, activationRuleRuns, prospectActivations } = schema;
 const log = createLogger("activation-rules.service");
@@ -202,6 +204,16 @@ export async function reverseRuleRun(
     .limit(1);
   if (!run) return null;
   if (run.reversedAt) return { reversed: true, undone: false };
+  // A held proposal never ran, so dismissing it has nothing to undo.
+  if (isHeldAction(run.actionTaken)) {
+    const [dismissed] = await db
+      .update(activationRuleRuns)
+      .set({ reversedAt: new Date() })
+      .where(scopedById(activationRuleRuns, workspaceId, runId))
+      .returning();
+    await settleApprovalByPayload(db, workspaceId, ACTIVATION_RULE_RUN_ACTION, { runId }, { status: "rejected" }).catch(() => undefined);
+    return dismissed ? { reversed: true, undone: false } : null;
+  }
 
   const [rule] = await db.select().from(activationRules).where(eq(activationRules.id, run.ruleId)).limit(1);
 
@@ -322,6 +334,7 @@ async function executeRuleAction(
       if (rule.signalType) {
         try {
           const signalRecords = await listSignalsForEntity(db, prospectId, {
+            workspaceId,
             entityType: "prospect",
             signalType: rule.signalType,
             limit: 1,
@@ -375,12 +388,33 @@ export async function executeActivationRules(
   prospectScore: number,
   activeSignalTypes: string[] = [],
   signalStrengthByType: Record<string, number> = {}
-): Promise<{ matched: number; executed: number; failed: number }> {
+): Promise<{ matched: number; executed: number; failed: number; held: number }> {
   const matches = await matchActivationRules(db, workspaceId, prospectScore, activeSignalTypes, signalStrengthByType);
   let executed = 0;
   let failed = 0;
+  let held = 0;
+  // R3 — the workspace's Policy Gateway mode for automated rule firing decides what runs unattended.
+  const mode = matches.length > 0 ? await getActionMode(db, workspaceId, ACTIVATION_RULE_ACTION_KEY) : "auto";
   for (const rule of matches) {
     try {
+      let decision = ruleFiringDecision(mode, rule.targetAction);
+      if (decision === "skip") continue;
+      if (decision === "execute" && mode === "auto") {
+        // Phase C — an unattended firing still answers to the kill switch and the daily cap.
+        const policy = await classifyAndRecord(db, {
+          workspaceId,
+          actionKey: ACTIVATION_RULE_ACTION_KEY,
+          actorType: "system",
+          entityType: "prospect",
+          entityId: prospectId,
+          detail: { ruleId: rule.id, targetAction: rule.targetAction },
+        });
+        if (policy.outcome !== "allowed") decision = "hold";
+      }
+      if (decision === "hold") {
+        if (await holdRuleRun(db, workspaceId, rule, prospectId)) held++;
+        continue;
+      }
       await executeRuleAction(db, config, workspaceId, rule, prospectId);
       await recordRuleRun(db, workspaceId, rule.id, prospectId, rule.targetAction);
       executed++;
@@ -394,5 +428,126 @@ export async function executeActivationRules(
       });
     }
   }
-  return { matched: matches.length, executed, failed };
+  return { matched: matches.length, executed, failed, held };
+}
+
+export const ACTIVATION_RULE_ACTION_KEY = "activation_rule.fire";
+const HELD_PREFIX = "proposed:";
+
+export function isHeldAction(actionTaken: string): boolean {
+  return actionTaken.startsWith(HELD_PREFIX);
+}
+
+/**
+ * R3 — what an automated rule firing may do under each Policy Gateway mode:
+ *  - off (autonomy Level 0): nothing runs and nothing is held.
+ *  - auto: every target action runs.
+ *  - draft (the default): internal, reversible actions (activate, add to list) run; enrolling into
+ *    outreach is held for a person to approve, because it leads to emails going out.
+ *  - ask / approve: nothing runs; every firing is held for approval.
+ */
+export function ruleFiringDecision(mode: AutomationMode, targetAction: TargetAction): "execute" | "hold" | "skip" {
+  if (mode === "off") return "skip";
+  if (mode === "auto") return "execute";
+  if (mode === "draft") return targetAction === "enroll_sequence" ? "hold" : "execute";
+  return "hold";
+}
+
+/** Records a held firing once per (rule, prospect) while it is pending. Returns true when a new one was recorded. */
+async function holdRuleRun(db: Db, workspaceId: string, rule: ActivationRuleDto, prospectId: string): Promise<boolean> {
+  const heldAction = `${HELD_PREFIX}${rule.targetAction}`;
+  const [pending] = await db
+    .select({ id: activationRuleRuns.id })
+    .from(activationRuleRuns)
+    .where(
+      scopedTo(
+        activationRuleRuns,
+        workspaceId,
+        and(
+          eq(activationRuleRuns.ruleId, rule.id),
+          eq(activationRuleRuns.prospectId, prospectId),
+          eq(activationRuleRuns.actionTaken, heldAction),
+          isNull(activationRuleRuns.reversedAt)
+        )
+      )
+    )
+    .limit(1);
+  if (pending) return false;
+  const [run] = await db
+    .insert(activationRuleRuns)
+    .values({ workspaceId, ruleId: rule.id, prospectId, actionTaken: heldAction })
+    .returning({ id: activationRuleRuns.id });
+  // Phase C — the held firing also waits in the approvals inbox. Best-effort: the held run on the
+  // rules page is the record of truth, so an inbox failure never loses the hold.
+  await createApprovalRequest(db, {
+    workspaceId,
+    kind: rule.targetAction === "enroll_sequence" ? "enroll" : "crm_change",
+    actionKey: ACTIVATION_RULE_RUN_ACTION,
+    policyKey: ACTIVATION_RULE_ACTION_KEY,
+    requestedBy: { type: "system", id: `activation_rule:${rule.id}` },
+    payload: { runId: run!.id, ruleId: rule.id, prospectId, targetAction: rule.targetAction, targetId: rule.targetId ?? null },
+    preview: {
+      scope: `Rule "${rule.name}" wants to ${RULE_ACTION_LABEL[rule.targetAction]} prospect ${prospectId}.`,
+      affectedRecordCount: 1,
+      externalSideEffects: rule.targetAction === "enroll_sequence" ? ["Sends the sequence's emails on its schedule"] : [],
+      reversible: rule.targetAction !== "activate",
+    },
+    requiredPermission: rule.targetAction === "enroll_sequence" ? "sequences:send" : "automation:manage",
+  }).catch((err: unknown) => log.warn("could not add held rule firing to the approvals inbox", { runId: run!.id, err: String(err) }));
+  return true;
+}
+
+export const ACTIVATION_RULE_RUN_ACTION = "activation_rule.run";
+const RULE_ACTION_LABEL: Record<TargetAction, string> = {
+  activate: "activate",
+  add_to_list: "add to a list",
+  enroll_sequence: "enroll into a sequence",
+};
+
+/**
+ * R3 — a person approves a held firing: claim it (so two clicks cannot run it twice), run the
+ * action, and record it as an ordinary run that can be reversed. On failure the hold is restored.
+ */
+export async function approveHeldRuleRun(
+  db: Db,
+  config: Env,
+  workspaceId: string,
+  runId: string,
+  approverUserId?: string
+): Promise<{ status: "approved" } | { status: "not_found" | "not_pending" }> {
+  const [run] = await db
+    .select()
+    .from(activationRuleRuns)
+    .where(scopedById(activationRuleRuns, workspaceId, runId))
+    .limit(1);
+  if (!run) return { status: "not_found" };
+  if (!isHeldAction(run.actionTaken) || run.reversedAt) return { status: "not_pending" };
+  const action = run.actionTaken.slice(HELD_PREFIX.length) as TargetAction;
+
+  const [claimed] = await db
+    .update(activationRuleRuns)
+    .set({ actionTaken: `approving:${action}` })
+    .where(and(scopedById(activationRuleRuns, workspaceId, runId), eq(activationRuleRuns.actionTaken, run.actionTaken)))
+    .returning();
+  if (!claimed) return { status: "not_pending" };
+
+  try {
+    const rule = (await listActivationRules(db, workspaceId)).find((r) => r.id === run.ruleId);
+    if (!rule) throw new HttpError("rule_not_found", 404);
+    await executeRuleAction(db, config, workspaceId, rule, run.prospectId);
+  } catch (err) {
+    await db
+      .update(activationRuleRuns)
+      .set({ actionTaken: run.actionTaken })
+      .where(scopedById(activationRuleRuns, workspaceId, runId));
+    throw err;
+  }
+  await db
+    .update(activationRuleRuns)
+    .set({ actionTaken: action })
+    .where(scopedById(activationRuleRuns, workspaceId, runId));
+  await settleApprovalByPayload(db, workspaceId, ACTIVATION_RULE_RUN_ACTION, { runId }, { status: "executed", userId: approverUserId ?? null }).catch(
+    () => undefined
+  );
+  return { status: "approved" };
 }

@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { llmChat, resolveModel } from "./llm-gateway.js";
 
 export interface RegionalBriefInput {
   location: string;
@@ -32,11 +33,7 @@ export async function generateRegionalBrief(
     return heuristicBrief(input);
   }
 
-  const model = process.env.AI_MODEL ?? "openai/gpt-4o-mini";
-  const client = new OpenAI({
-    apiKey: openRouterApiKey,
-    baseURL: "https://openrouter.ai/api/v1",
-  });
+  const model = resolveModel("regional_intel");
 
   const prompt = `You are a B2B GTM analyst. Given seller location "${input.location}" (locale: ${input.locale ?? "n/a"}), purpose=${input.purpose}, industry=${input.companyIndustry ?? "n/a"}, product=${input.productDescription ?? "n/a"}.
 Return ONLY JSON with keys:
@@ -47,7 +44,7 @@ Return ONLY JSON with keys:
   territoryHints (string[] max 5 — for sales territory / comp planning).
 Do not invent specific customer names or fake deal outcomes.`;
 
-  const completion = await client.chat.completions.create({
+  const completion = await llmChat({ purpose: "regional_intel", apiKey: openRouterApiKey }, {
     model,
     temperature: 0.3,
     messages: [

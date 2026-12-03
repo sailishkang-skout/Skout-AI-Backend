@@ -1,4 +1,5 @@
 import type { OpenAI } from "openai";
+import { resolveModel } from "./llm-gateway.js";
 import { and, count, eq } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { recordEvidence, schema, scopedTo } from "@skout/db";
@@ -38,8 +39,24 @@ import {
 import { computeCroSummary } from "./cro-summary.service.js";
 import { createRegionalBriefService } from "./regional-brief.service.js";
 import { createCountryIndustryTamService } from "./country-industry-tam.service.js";
-import { classifyAndRecord } from "./policy-gateway.service.js";
-import { type ToolActionPreview } from "./intelligence-layer.service.js";
+import { classifyAndRecord, copilotToolActionKey, type ClassifyResult } from "./policy-gateway.service.js";
+import { MUTATING_TOOL_NAMES, type ToolActionPreview } from "./intelligence-layer.service.js";
+import { consumeToolPreview, issueToolPreview } from "./tool-preview-store.js";
+import { claimApproval, completeApproval, COPILOT_APPROVAL_TTL_MS, createApprovalRequest, type ApprovalKind } from "./approval-requests.service.js";
+
+/** Phase C — how each Copilot action appears in the approvals inbox. */
+const COPILOT_APPROVAL_META: Record<string, { kind: ApprovalKind; requiredPermission: string | null }> = {
+  enroll_list: { kind: "enroll", requiredPermission: "sequences:send" },
+  create_outbound_sequence: { kind: "content", requiredPermission: "sequences:manage" },
+  draft_content: { kind: "content", requiredPermission: null },
+  start_enrichment_run: { kind: "enrichment_spend", requiredPermission: "enrichment.run" },
+};
+
+/** A real database (approvals are stored in Postgres) vs. a test double or none (in-memory fallback). */
+function persistsApprovals(db: Db | null): db is Db {
+  const d = db as unknown as { insert?: unknown; update?: unknown } | null;
+  return Boolean(d && typeof d.insert === "function" && typeof d.update === "function");
+}
 
 export interface ActionPreview {
   toolName: string;
@@ -122,9 +139,18 @@ export interface WorkspaceToolRunner {
   getCreatedExports(): ExportArtifact[];
   /** Sequences created during this chat turn. */
   getCreatedSequenceIds(): string[];
-  /** §8.13 — last mutating tool preview awaiting user confirmation. */
+  /** §8.13 — last mutating tool preview awaiting user confirmation (carries a server-issued previewId). */
   getPendingToolPreview(): ToolActionPreview | null;
+  /**
+   * Run a previewed action after a person confirmed it. The stored arguments run verbatim; the
+   * preview must belong to this workspace and this user, and can be confirmed once.
+   */
+  confirmPreview(previewId: string): Promise<ConfirmPreviewResult>;
 }
+
+export type ConfirmPreviewResult =
+  | { ok: true; toolName: string; output: string; decisionId?: string }
+  | { ok: false; status: 403 | 404 | 410 | 503; error: string };
 
 /** Caps to keep tool payloads (and therefore token cost) bounded. */
 const MAX_ROWS = 50;
@@ -149,27 +175,6 @@ function serialize(value: unknown): string {
   return out;
 }
 
-/**
- * §8.13 — server-side cache of the exact args a preview was computed from, keyed by
- * (workspaceId, toolName). A confirm call executes these cached args verbatim, never whatever the
- * model resupplies on the second call — this is a correctness property (the confirmed action must
- * be exactly what was previewed, not something the model could quietly drift on) as much as a
- * convenience: the model doesn't need to recall/resupply the full original arguments (a sequence's
- * complete multi-step copy, for example) to confirm — it only needs to call the tool again with
- * confirmed: true. In-memory and process-local by design: losing a pending preview across a
- * restart just means the user re-states their request, which is an acceptable, low-frequency cost
- * for this slice — not a data-safety issue, since nothing executes without an explicit confirm.
- */
-interface PendingPreview {
-  args: Record<string, unknown>;
-  expiresAt: number;
-}
-const pendingPreviews = new Map<string, PendingPreview>();
-const PENDING_PREVIEW_TTL_MS = 10 * 60 * 1000;
-
-function pendingPreviewKey(workspaceId: string, toolName: string): string {
-  return `${workspaceId}:${toolName}`;
-}
 
 /**
  * The catalog of read-only tools. Keeping this as a plain list keeps the JSON schema (sent to the
@@ -609,11 +614,6 @@ export const WORKSPACE_TOOL_DEFS: ToolDef[] = [
               required: ["stepType", "delayDays"],
             },
           },
-          confirmed: {
-            type: "boolean",
-            description:
-              "Set to true only after the user has explicitly confirmed they want to proceed, having seen the preview shown in your previous response. Never set this on the first call for a multi-step sequence.",
-          },
         },
         required: ["name", "steps"],
       },
@@ -630,11 +630,6 @@ export const WORKSPACE_TOOL_DEFS: ToolDef[] = [
         properties: {
           listId: { type: "string", description: "The list's ID." },
           sequenceId: { type: "string", description: "The sequence's ID." },
-          confirmed: {
-            type: "boolean",
-            description:
-              "Set to true only after the user has explicitly confirmed they want to proceed, having seen the preview shown in your previous response. Never set this on the first call.",
-          },
         },
         required: ["listId", "sequenceId"],
       },
@@ -662,11 +657,6 @@ export const WORKSPACE_TOOL_DEFS: ToolDef[] = [
             items: { type: "string" },
             description: "Required when mode is 'selected' — the exact prospect IDs to run.",
           },
-          confirmed: {
-            type: "boolean",
-            description:
-              "Set to true only after the user has explicitly confirmed they want to proceed, having seen the preview shown in your previous response. Never set this on the first call.",
-          },
         },
         required: ["workbookId", "listId", "mode"],
       },
@@ -685,11 +675,6 @@ export const WORKSPACE_TOOL_DEFS: ToolDef[] = [
           prompt: {
             type: "string",
             description: "What the email should say — tone, angle, offer, or context to reference.",
-          },
-          confirmed: {
-            type: "boolean",
-            description:
-              "Set to true only after the user has explicitly confirmed they want to proceed, having seen the preview shown in your previous response. Never set this on the first call.",
           },
         },
         required: ["prospectId", "prompt"],
@@ -739,8 +724,12 @@ export function createWorkspaceToolRunner(
   agent: "skout" | "dexter" | "cro" = "skout",
   /** §8.13 — actor for the tool-call audit trail (policy_decisions.detail). Optional: audit is best-effort. */
   userId?: string,
-  /** §8.13 — when true, mutating tools execute directly instead of returning a preview (autonomous "auto" mode, or a caller that already confirmed via /ai/execute-tool). */
-  confirmMutations = false,
+  /**
+   * §8.13 — the chat's "Auto" toggle. It is a request, not a grant: a mutating tool runs without a
+   * confirm only when the workspace's Policy Gateway mode for that action is "auto" (set by an
+   * owner/admin). Otherwise the tool returns a preview exactly as in Ask mode.
+   */
+  autoModeRequested = false,
   /** §8.13 SP-06 — orthogonal to `agent`: when a persona declares `allowedToolNames`, tool
    * visibility/dispatch is narrowed the same way CRO_AGENT_TOOLS narrows the "cro" agent —
    * composes with (never loosens) any agent-level restriction already in effect. */
@@ -972,7 +961,7 @@ export function createWorkspaceToolRunner(
     get_prospect: async (args) => {
       const prospectId = String(args.prospectId ?? "").trim();
       if (!prospectId) throw new Error("prospectId is required");
-      const detail = await search.getProspectById(prospectId);
+      const detail = await search.getProspectById(prospectId, workspaceId);
       if (!detail) return null;
       return {
         prospectId: detail.prospectId,
@@ -1096,8 +1085,11 @@ export function createWorkspaceToolRunner(
         ? (args.selectedProspectIds as unknown[]).map(String)
         : undefined;
       // The same permission as the route that starts a run: the assistant gives nobody more than they have.
-      if (userId && !(await getMemberPermissions(db, workspaceId, userId)).includes("enrichment:capture")) {
-        return { error: "permission_denied", message: "You need permission to manage enrichment to start a run." };
+      if (userId) {
+        const held = await getMemberPermissions(db, workspaceId, userId);
+        if (!held.includes("enrichment:capture") || !held.includes("enrichment.run")) {
+          return { error: "permission_denied", message: "You need permission to run enrichment to start a run." };
+        }
       }
       try {
         const run = await startWorkbookRun(db, config, workspaceId, workbookId, {
@@ -1134,7 +1126,7 @@ export function createWorkspaceToolRunner(
         prospectId,
         subject: generated.subject,
         body: generated.html,
-        model: process.env.AI_MODEL ?? "openai/gpt-4o-mini",
+        model: resolveModel("email_generate"),
       });
 
       return {
@@ -1152,7 +1144,7 @@ export function createWorkspaceToolRunner(
       const prospectId = String(args.prospectId ?? "").trim();
       if (!prospectId) return { error: "prospectId is required" };
 
-      const prospect = await search.getProspectById(prospectId);
+      const prospect = await search.getProspectById(prospectId, workspaceId);
       if (!prospect) return { error: "prospect_not_found" };
 
       const icp = await getWorkspaceIcp(db, workspaceId);
@@ -1173,7 +1165,7 @@ export function createWorkspaceToolRunner(
       // for a read-only "explain" tool that shouldn't itself cost credits or call an external model.
       const icpBreakdown = scoreIcpFitLocally(scoreInput, icp);
 
-      const signalRows = await listSignalsForEntity(db, prospectId, { entityType: "prospect" });
+      const signalRows = await listSignalsForEntity(db, prospectId, { workspaceId, entityType: "prospect" });
       const weights = signalStackWeightsFromEnv(config);
       const signalStack = computeSignalStackScore(signalRows, { weights });
 
@@ -1316,6 +1308,81 @@ export function createWorkspaceToolRunner(
     getCreatedExports: () => createdExports,
     getCreatedSequenceIds: () => createdSequenceIds,
     getPendingToolPreview: () => pendingToolPreview,
+    async confirmPreview(previewId) {
+      if (!userId) return { ok: false, status: 403, error: "actor_unknown" };
+      let toolName: string;
+      let storedArgs: Record<string, unknown>;
+      let payloadHash: string;
+      let approvalId: string | null = null;
+      if (persistsApprovals(db)) {
+        // Phase C — the preview is an approval request: one-shot, owner-only, payload-hash bound.
+        const claimed = await claimApproval(db, { workspaceId, approvalId: previewId, userId });
+        if (!claimed.ok) {
+          const map = {
+            not_found: [404, "preview_not_found"],
+            not_yours: [404, "preview_not_yours"],
+            not_pending: [404, "preview_not_found"],
+            expired: [410, "preview_expired"],
+            payload_changed: [409, "preview_changed"],
+          } as const;
+          const [status, error] = map[claimed.error];
+          return { ok: false, status: status as 404 | 410, error };
+        }
+        if (!claimed.approval.actionKey.startsWith("copilot.")) return { ok: false, status: 404, error: "preview_not_found" };
+        toolName = claimed.approval.actionKey.slice("copilot.".length);
+        storedArgs = claimed.approval.payload as Record<string, unknown>;
+        payloadHash = claimed.approval.payloadHash;
+        approvalId = claimed.approval.id;
+      } else {
+        const taken = consumeToolPreview({ previewId, workspaceId, userId });
+        if (!taken.ok) {
+          return { ok: false, status: taken.error === "preview_expired" ? 410 : 404, error: taken.error };
+        }
+        ({ toolName, args: storedArgs, payloadHash } = taken.preview);
+      }
+      const settle = async (status: "executed" | "failed", result: unknown) => {
+        if (approvalId && persistsApprovals(db)) await completeApproval(db, approvalId, { status, result }).catch(() => undefined);
+      };
+      const handler = handlers[toolName];
+      if (!handler || !MUTATING_TOOL_NAMES.has(toolName)) return { ok: false, status: 404, error: "unknown_tool" };
+      if (agent === "cro" && !CRO_AGENT_TOOLS.has(toolName)) return { ok: false, status: 403, error: "tool_not_available_for_agent" };
+
+      let decisionId: string | undefined;
+      if (db) {
+        // A person clicked Confirm on this exact payload: that is the approval. Role limits still apply.
+        let policy: ClassifyResult;
+        try {
+          policy = await classifyAndRecord(db, {
+            workspaceId,
+            actionKey: copilotToolActionKey(toolName),
+            actorUserId: userId,
+            priorApproval: true,
+            detail: { tool: toolName, stage: "confirm", previewId, payloadHash },
+          });
+        } catch (err) {
+          // Fail closed: no policy record, no side effect.
+          const message = err instanceof Error ? err.message : String(err);
+          log.warn("policy check failed at confirm", { tool: toolName, workspaceId, err: message });
+          await settle("failed", { error: "policy_unavailable" });
+          return { ok: false, status: 503, error: "policy_unavailable" };
+        }
+        if (policy.deniedBy) {
+          await settle("failed", { error: policy.deniedBy });
+          return { ok: false, status: 403, error: policy.deniedBy === "role" ? "not_allowed_for_your_role" : `refused_${policy.deniedBy}` };
+        }
+        decisionId = policy.decisionId;
+      }
+      try {
+        const result = await handler(storedArgs);
+        await settle("executed", { output: result });
+        return { ok: true, toolName, output: serialize(result), decisionId };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        log.warn("confirmed workspace tool failed", { tool: toolName, workspaceId, err: message });
+        await settle("failed", { error: message });
+        return { ok: true, toolName, output: serialize({ error: message }), decisionId };
+      }
+    },
     async run(name, args) {
       if (agent === "cro" && !CRO_AGENT_TOOLS.has(name)) {
         log.warn("cro agent attempted a non-allowlisted tool call", { tool: name, workspaceId });
@@ -1329,50 +1396,73 @@ export function createWorkspaceToolRunner(
       if (!handler) return serialize({ error: `unknown_tool:${name}` });
 
       const previewBuilder = previewBuilders[name];
-      let execArgs = args ?? {};
+      // Strip any model-supplied confirmation: the model can never confirm its own action.
+      const { confirmed: _modelConfirm, ...execArgs } = args ?? {};
       if (previewBuilder) {
-        const key = pendingPreviewKey(workspaceId, name);
-        if (execArgs.confirmed === true || confirmMutations) {
-          // Confirming: execute the EXACT args the preview was computed from, never whatever the
-          // model resupplied — see the pendingPreviews doc comment for why. Fall back to the
-          // model-supplied args only if there's no matching cached preview (e.g. it expired, or
-          // the model confirmed something it never actually previewed) — this preserves today's
-          // behavior for that edge case rather than hard-failing it.
-          const cached = pendingPreviews.get(key);
-          if (cached && cached.expiresAt > Date.now()) {
-            execArgs = { ...cached.args, confirmed: true };
-          }
-          pendingPreviews.delete(key);
-        } else {
+        const actionKey = copilotToolActionKey(name);
+        let preview: ActionPreview;
+        try {
+          preview = await previewBuilder(execArgs);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          log.warn("preview builder failed", { tool: name, workspaceId, err: message });
+          return serialize({ error: message });
+        }
+
+        let policy: ClassifyResult | null = null;
+        if (db) {
           try {
-            const preview = await previewBuilder(execArgs);
-            if (db) {
-              try {
-                await classifyAndRecord(db, {
-                  workspaceId,
-                  actionKey: `tool:${name}`,
-                  actorUserId: userId,
-                  detail: preview as unknown as Record<string, unknown>,
-                });
-              } catch (err) {
-                const message = err instanceof Error ? err.message : String(err);
-                log.warn("failed to record tool-call audit decision", { tool: name, workspaceId, err: message });
-              }
-            }
-            if (requiresConfirmation(preview)) {
-              pendingPreviews.set(key, { args: execArgs, expiresAt: Date.now() + PENDING_PREVIEW_TTL_MS });
-              return serialize({
-                preview,
-                requiresConfirmation: true,
-                nextStep:
-                  "Relay this preview to the user in your reply and stop. Do not call this tool again in this same turn. Once the user explicitly agrees in a later message, call this exact tool again with ONLY confirmed: true — you do not need to resupply the other arguments, the server remembers them from this preview.",
-              });
-            }
+            policy = await classifyAndRecord(db, {
+              workspaceId,
+              actionKey,
+              actorUserId: userId,
+              // The model is acting for the user: an agent actor, refused the §8.3 namespaces.
+              actorType: "agent",
+              detail: { tool: name, stage: "preview", preview: preview as unknown as Record<string, unknown> },
+            });
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
-            log.warn("preview builder failed", { tool: name, workspaceId, err: message });
-            return serialize({ error: message });
+            log.warn("failed to record tool-call policy decision", { tool: name, workspaceId, err: message });
           }
+        }
+        if (policy?.deniedBy === "role") {
+          return serialize({ error: "not_allowed_for_your_role", actionKey });
+        }
+        if (policy?.deniedBy) {
+          return serialize({ error: `not_allowed_${policy.deniedBy}`, actionKey });
+        }
+
+        const needsConfirm = requiresConfirmation(preview);
+        // Auto mode runs without a confirm only when an admin set this action to "auto".
+        const autoAllowed = autoModeRequested && policy?.outcome === "allowed";
+        if (needsConfirm && !autoAllowed) {
+          // Without a known user the preview is shown but cannot be confirmed (no previewId).
+          if (userId && persistsApprovals(db)) {
+            const meta = COPILOT_APPROVAL_META[name] ?? { kind: "content" as const, requiredPermission: null };
+            const approval = await createApprovalRequest(db, {
+              workspaceId,
+              kind: meta.kind,
+              actionKey: `copilot.${name}`,
+              policyKey: actionKey,
+              requestedBy: { type: "agent", id: `copilot:${agent}` },
+              decidableByUserId: userId,
+              payload: execArgs,
+              preview: preview as unknown as Record<string, unknown>,
+              policyDecisionId: policy?.decisionId ?? null,
+              requiredPermission: meta.requiredPermission,
+              ttlMs: COPILOT_APPROVAL_TTL_MS,
+            });
+            pendingToolPreview = { ...preview, args: approval.payload as Record<string, unknown>, previewId: approval.id };
+          } else if (userId) {
+            const stored = issueToolPreview({ workspaceId, userId, toolName: name, args: execArgs });
+            pendingToolPreview = { ...preview, args: stored.args, previewId: stored.previewId };
+          }
+          return serialize({
+            preview,
+            requiresConfirmation: true,
+            nextStep:
+              "Nothing has happened yet. Describe this preview to the user in your reply and stop. The user confirms it with the Confirm button shown under your reply; you cannot confirm it yourself, and calling this tool again will only make a new preview.",
+          });
         }
       }
 

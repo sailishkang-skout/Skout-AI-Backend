@@ -15,6 +15,9 @@ out="$here/perf-results"
 mkdir -p "$out"
 base=${PGADMIN_URL%/*}
 psql "$PGADMIN_URL" -qc "drop database if exists wb_perf with (force)" -c "create database wb_perf"
+# Statement statistics, so the report can say where the database's time went. Needs pg_stat_statements preloaded; without
+# it the run goes on and the report's list is empty.
+psql "$base/wb_perf" -qc "create extension if not exists pg_stat_statements" || true
 export CI=true DATABASE_URL="$base/wb_perf" REDIS_URL
 cd "$here"
 pnpm --filter '@skout/api^...' build

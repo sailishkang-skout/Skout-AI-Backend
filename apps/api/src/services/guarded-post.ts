@@ -13,6 +13,8 @@ import { assertPublicAddress, guardedLookup, type LookupAllFn } from "./webhook-
  *  - connecting and answering each have a time limit, and only a limited part of the answer is read.
  */
 export interface GuardedPostOptions {
+  /** HTTP method; POST by default. GET/HEAD/DELETE send no body. */
+  method?: string;
   /** DNS resolver (all addresses). For tests. */
   resolve?: LookupAllFn;
   /** Which addresses are refused; defaults to `isPrivateAddress`. For tests. */
@@ -52,6 +54,7 @@ export function guardedPost(url: URL, body: string, headers: Record<string, stri
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const limit = options.maxResponseBytes ?? DEFAULT_RESPONSE_BYTES;
   const send = url.protocol === "https:" ? httpsRequest : httpRequest;
+  const bodyless = ["GET", "HEAD", "DELETE"].includes((options.method ?? "POST").toUpperCase());
 
   return new Promise<GuardedPostResult>((resolve, reject) => {
     // Set once the connection is up: from then on the request may have reached the other side.
@@ -59,10 +62,10 @@ export function guardedPost(url: URL, body: string, headers: Record<string, stri
     const req = send(
       url,
       {
-        method: "POST",
+        method: options.method ?? "POST",
         agent: false,
         lookup: guardedLookup(options.resolve, options.isBlocked) as never,
-        headers: { ...headers, "content-length": String(Buffer.byteLength(body)) },
+        headers: bodyless ? headers : { ...headers, "content-length": String(Buffer.byteLength(body)) },
         ...(options.ca ? { ca: options.ca } : {}),
       },
       (res) => {
@@ -106,6 +109,7 @@ export function guardedPost(url: URL, body: string, headers: Record<string, stri
       });
     });
     req.on("error", fail);
-    req.end(body);
+    if (bodyless) req.end();
+    else req.end(body);
   });
 }

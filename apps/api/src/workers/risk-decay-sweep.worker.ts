@@ -100,6 +100,7 @@ export async function sweepWorkspaceForDecay(
       .from(signals)
       .where(
         and(
+          eq(signals.workspaceId, workspaceId),
           eq(signals.entityType, "prospect"),
           eq(signals.entityId, activation.prospectId),
           eq(signals.signalType, "engagement_decay")
@@ -115,6 +116,7 @@ export async function sweepWorkspaceForDecay(
     const score = Math.min(1, daysInactive / (inactivityDays * 3));
 
     const signal = await recordSignal(db, {
+      workspaceId,
       entityType: "prospect",
       entityId: activation.prospectId,
       signalType: "engagement_decay",

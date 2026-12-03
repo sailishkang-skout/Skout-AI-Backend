@@ -1,4 +1,5 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { attentionFromBounce } from "./attention-producers.service.js";
 import { createDb, schema, scopedTo } from "@skout/db";
 import { createLogger } from "@skout/observability";
 import type { Env } from "../config/env.js";
@@ -488,6 +489,13 @@ export async function ingestInboundMessage(
       }
     }
   });
+
+  // Phase D / N5 — a confirmed (hard) bounce means the address on file is wrong; ask a person to fix it.
+  if (classification === "bounce" && suppressForBounce && prospectId && threadId) {
+    await attentionFromBounce(db, workspaceId, prospectId, threadId).catch((err: unknown) =>
+      log.warn("could not raise bounce attention item", { threadId, err })
+    );
+  }
 
   // Enqueue async AI tagging for human replies (fire-and-forget; graceful when no key)
   if (

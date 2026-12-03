@@ -807,6 +807,59 @@ describe.skipIf(!hasDatabase)("Workbooks V2 rows routes", () => {
       expect(await labels({ filters: [value("employees", "gt", 9), value("employees", "lt", 1000)], sort: [{ columnId: b.col.employees }] })).toEqual(["echo", "alpha"]);
     });
 
+    /** One filter is answered by joining its column; several are answered together. Both must find the same rows. */
+    it("finds with several filters exactly the rows each of them finds on its own", async () => {
+      const filters = [
+        value("name", "has_value"),
+        value("name", "contains", "a"),
+        value("name", "starts_with", "BR"),
+        value("name", "equals", "alpha"),
+        value("name", "not_contains", "zz"),
+        value("employees", "has_value"),
+        value("employees", "gt", 9),
+        value("employees", "lt", 1000),
+        value("employees", "in", [9, 50, 1000]),
+        value("employees", "is_empty"),
+        value("founded", "gte", "2019-05-01"),
+        value("active", "equals", true),
+        value("email", "not_equals", "alpha@acme.io"),
+        value("work", "has_value"),
+        { type: "state", columnId: b.col.work, states: ["queued", "not_found"] },
+        { type: "state", columnId: b.col.ai, states: ["running", "found"] },
+        { type: "state", states: ["error"] },
+        { type: "source", sources: ["csv", "hubspot"] },
+      ];
+      const alone: string[][] = [];
+      for (const filter of filters) alone.push(await where(filter));
+      const intersection = (...sets: string[][]) => sets[0]!.filter((label) => sets.every((set) => set.includes(label)));
+      let found = 0;
+      for (let i = 0; i < filters.length; i++) {
+        for (let j = i + 1; j < filters.length; j++) {
+          const both = await where(filters[i], filters[j]);
+          expect(both, JSON.stringify([filters[i], filters[j]])).toEqual(intersection(alone[i]!, alone[j]!));
+          if (both.length) found += 1;
+        }
+      }
+      expect(found).toBeGreaterThan(30);
+      const three = [0, 6, 7];
+      expect(await where(...three.map((i) => filters[i]))).toEqual(intersection(...three.map((i) => alone[i]!)));
+      // Asking only among named rows takes the other path.
+      expect((await labels({ filters: [filters[0], filters[5]], rowIds: [id.alpha, id.delta, id.foxtrot] })).sort()).toEqual(["alpha", "delta"]);
+      expect((await query(u, b, { filters: [filters[0], filters[5]], limit: 1, offset: 50 })).window).toMatchObject({ matched: 4, returned: 0 });
+    });
+
+    it("ignores case in other alphabets too", async () => {
+      const other = await user();
+      const book2 = await book(other);
+      await add(other, book2, [{ name: "ÉCOLE Müller" }, { name: "ecole muller" }, { name: "ΑΘΗΝΑ" }]);
+      const count = async (body: Record<string, unknown>) => (await query(other, book2, body)).window.matched;
+      const contains = (text: string) => ({ filters: [{ type: "value", columnId: book2.col.name, op: "contains", value: text }] });
+      for (const [text, matched] of [["école", 1], ["MÜLLER", 1], ["αθην", 1], ["ECOLE", 1], ["ller", 2]] as const) {
+        expect(await count({ search: text }), `search ${text}`).toBe(matched);
+        expect(await count(contains(text)), `contains ${text}`).toBe(matched);
+      }
+    });
+
     it("searches every column's text and numbers, ignoring case, but not structured values", async () => {
       expect(await labels({ search: "ACME.IO" })).toEqual(["alpha"]);
       expect(await labels({ search: "work.com" })).toEqual(["alpha"]);

@@ -34,4 +34,6 @@ These are expectations for context, not alerts. Wait for real data before settin
 
 ## Billing mismatch
 
+The seven-clean-day beta gate is counted by `pnpm --filter @skout/api workbooks:reconciliation-gate`; it stays blocked until real holds are checked (`docs/api/workbooks-v2-billing-holds-request.md`).
+
 `workbook_reconciliation_open` at 1 or more means a charge does not match its run. **Pause new V2 enablement and follow the rollback trigger** in the release runbook. Investigate with the reconciliation run's findings (`docs/reports/workbooks-v2-credit-reconciliation.md`). Nothing is changed automatically: correct with compensating ledger entries, never by editing the ledger.

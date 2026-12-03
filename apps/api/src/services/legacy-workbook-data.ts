@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { schema, scopedById, scopedTo, type Db } from "@skout/db";
+import { ERASED_TARGET } from "./legacy-workbook-erased.js";
 import { erasureSubject } from "./workbook-erasure.service.js";
 import type { LegacyPerson } from "./legacy-workbook-mapping.js";
 import { WorkbookV2Error } from "./workbook-v2.service.js";
@@ -53,6 +54,7 @@ export async function legacyProspectIds(db: Db, workspaceId: string, runs: Legac
       .orderBy(asc(listMembers.addedAt), asc(listMembers.prospectId));
     for (const member of members) ids.add(member.prospectId);
   }
+  ids.delete(ERASED_TARGET);
   return [...ids];
 }
 

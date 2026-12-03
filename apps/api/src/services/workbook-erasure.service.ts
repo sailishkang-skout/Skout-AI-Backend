@@ -8,13 +8,15 @@
  *   - Review date: 2026-11-27
  */
 import { open } from "node:fs/promises";
-import { and, asc, eq, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { writeCopsAudit } from "./cops-platform.service.js";
 import { recordWorkbookActivity, type ActivityActor } from "./workbook-activity-log.js";
 import { csvLine, csvRecords, type CsvDelimiter } from "./workbook-import-csv.js";
 import { saveStream, withTempFile, type ImportStorage } from "./workbook-import-storage.js";
-import { stopExportsBeingWritten } from "./workbook-exports.service.js";
+import { lockAgainstErasure } from "./legacy-workbook-access.js";
+import { ERASED_TARGET } from "./legacy-workbook-erased.js";
+import { ERASED_AFTER_WRITING, stopExportsBeingWritten } from "./workbook-exports.service.js";
 import { cancelImport } from "./workbook-imports.service.js";
 import { linkedinKey } from "./workbook-suppression.service.js";
 import { refreshFormulas } from "./workbook-formulas.service.js";
@@ -64,7 +66,15 @@ export async function erasureSubject(db: Db, workspaceId: string, known: { email
         .from(prospectActivations)
         .where(and(eq(prospectActivations.workspaceId, workspaceId), or(...activationMatch)))
     : [];
-  const prospects = unique([known.prospectId, ...activations.map((a) => a.prospectId)]);
+  // Someone an old workbook's run found by this address may be known by it nowhere else.
+  const found = email
+    ? ((await db.execute(sql`
+        SELECT DISTINCT r.prospect_id FROM enrichment_results r
+        JOIN enrichment_jobs j ON j.id = r.enrichment_job_id AND j.workspace_id = r.workspace_id
+        WHERE r.workspace_id = ${workspaceId}::uuid AND r.field_name = 'email' AND lower(btrim(r.field_value)) = ${email}
+          AND j.batch_id IN (SELECT batch_id FROM enrichment_workbook_runs WHERE workspace_id = ${workspaceId}::uuid AND batch_id IS NOT NULL)`)) as unknown as Array<{ prospect_id: string }>)
+    : [];
+  const prospects = unique([known.prospectId, ...activations.map((a) => a.prospectId), ...found.map((f) => f.prospect_id)]);
 
   const contactMatch: SQL[] = [];
   if (email) contactMatch.push(sql`lower(btrim(${contacts.email})) = ${email}`);
@@ -203,7 +213,16 @@ async function scrubRunRows(tx: Db, workbookId: string, rowIds: number[], subjec
     WHERE r.id = x.run_id AND r.workbook_id = ${workbookId}::uuid AND x.result IS NOT NULL AND (${sql.join(mentions, sql` OR `)})`);
 }
 
-/** The person's results in old workbooks: their place in each run's targets, what each run found, and the extra columns. */
+/** A JSON list of prospect ids with the erased ones blanked in place. */
+const blanked = (column: SQL, ids: string[]) =>
+  sql`(SELECT coalesce(jsonb_agg(CASE WHEN t.id IN ${list(ids)} THEN ${ERASED_TARGET}::text ELSE t.id END ORDER BY t.at), '[]'::jsonb) FROM jsonb_array_elements_text(${column}) WITH ORDINALITY AS t (id, at))`;
+const mentionsAny = (column: SQL, ids: string[]) => sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(${column}) AS t (id) WHERE t.id IN ${list(ids)})`;
+
+/**
+ * The person's data in old workbooks: their place in each run's targets, what each run found, the extra columns, the
+ * evidence AI columns recorded, their membership of the lists old runs used (a conversion takes its rows from those),
+ * and their place in conversion plans.
+ */
 async function eraseFromLegacyWorkbooks(tx: Db, workspaceId: string, subject: ErasureSubject): Promise<number> {
   let removed = 0;
   const ids = subject.prospectIds;
@@ -220,10 +239,17 @@ async function eraseFromLegacyWorkbooks(tx: Db, workspaceId: string, subject: Er
     WHERE j.workspace_id = ${workspaceId}::uuid AND j.prospect_id IN ${list(ids)}
       AND j.batch_id IN (SELECT batch_id FROM enrichment_workbook_runs WHERE workspace_id = ${workspaceId}::uuid AND batch_id IS NOT NULL)
     RETURNING j.id`);
+  await tx.execute(sql`DELETE FROM evidence_ledger e WHERE e.workspace_id = ${workspaceId}::uuid AND e.source = 'workbook_ai_research' AND e.entity_type = 'prospect' AND e.entity_id IN ${list(ids)}`);
   await tx.execute(sql`
-    UPDATE enrichment_workbook_runs r
-    SET target_prospect_ids = coalesce((SELECT jsonb_agg(t) FROM jsonb_array_elements_text(r.target_prospect_ids) t WHERE t NOT IN ${list(ids)}), '[]'::jsonb)
-    WHERE r.workspace_id = ${workspaceId}::uuid AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(r.target_prospect_ids) t WHERE t IN ${list(ids)})`);
+    DELETE FROM list_members m USING lists l
+    WHERE l.id = m.list_id AND l.workspace_id = ${workspaceId}::uuid AND m.prospect_id IN ${list(ids)}
+      AND l.id IN (SELECT list_id FROM enrichment_workbook_runs WHERE workspace_id = ${workspaceId}::uuid)`);
+  const targets = sql`r.target_prospect_ids`;
+  await tx.execute(sql`UPDATE enrichment_workbook_runs r SET target_prospect_ids = ${blanked(targets, ids)} WHERE r.workspace_id = ${workspaceId}::uuid AND ${mentionsAny(targets, ids)}`);
+  const planned = sql`c.plan -> 'prospectIds'`;
+  await tx.execute(sql`
+    UPDATE workbook_legacy_conversions c SET plan = jsonb_set(c.plan, '{prospectIds}', ${blanked(planned, ids)})
+    WHERE c.workspace_id = ${workspaceId}::uuid AND c.plan IS NOT NULL AND ${mentionsAny(planned, ids)}`);
   return removed;
 }
 
@@ -232,9 +258,10 @@ async function eraseFromLegacyWorkbooks(tx: Db, workspaceId: string, subject: Er
  * their lines from imports' working records. Must be called inside the caller's transaction, before it changes anything
  * else: every workbook of the workspace is locked, so no row arrives or changes while this runs.
  */
-export async function eraseFromWorkbooks(tx: Db, actor: ActivityActor, subject: ErasureSubject): Promise<ErasureCounts> {
+export async function eraseFromWorkbooks(tx: Db, actor: ActivityActor, subject: ErasureSubject, changed?: Set<string>): Promise<ErasureCounts> {
   const totals: ErasureCounts = { rowsRemoved: 0, cellsCleared: 0, workbooks: 0, legacyResultsRemoved: 0 };
   if (isEmpty(subject)) return totals;
+  await lockAgainstErasure(tx, actor.workspaceId, "eraser");
   // In id order, so two erasures cannot each hold what the other wants.
   const books = await tx.select({ id: workbooks.id }).from(workbooks).where(eq(workbooks.workspaceId, actor.workspaceId)).orderBy(asc(workbooks.id)).for("no key update");
   for (const { id } of books) {
@@ -250,6 +277,7 @@ export async function eraseFromWorkbooks(tx: Db, actor: ActivityActor, subject: 
       await tx.delete(workbookRows).where(and(eq(workbookRows.workbookId, id), inArray(workbookRows.id, found.rows.slice(i, i + CHUNK))));
     }
     if (!found.rows.length && !found.cells.length) continue;
+    changed?.add(id);
     // A formula may have copied what was just cleared.
     await refreshFormulas(tx, id, [...new Set(found.cells.map((c) => c.rowId))]);
     totals.rowsRemoved += found.rows.length;
@@ -360,31 +388,70 @@ export async function eraseFromImportFiles(db: Db, storage: ImportStorage | null
       totals.previewsCancelled += 1;
     }
   }
-  totals.exportsRemoved += await removeExportsHolding(db, storage, workspaceId, wanted);
+  totals.exportsRemoved += await removeExportsHolding(db, storage, workspaceId, wanted, await workbooksHolding(db, workspaceId, subject));
   return totals;
 }
 
-/** Removes the finished export files of a workspace that hold the person. */
-async function removeExportsHolding(db: Db, storage: ImportStorage, workspaceId: string, wanted: Wanted): Promise<number> {
-  const files = await db
-    .select({ id: workbookExports.id, fileKey: workbookExports.fileKey })
+/** The workbooks with a stored export that hold the person now. */
+async function workbooksHolding(db: Db, workspaceId: string, subject: ErasureSubject): Promise<Set<string>> {
+  const exported = await db
+    .selectDistinct({ id: workbookExports.workbookId })
     .from(workbookExports)
     .innerJoin(workbooks, eq(workbooks.id, workbookExports.workbookId))
     .where(and(eq(workbooks.workspaceId, workspaceId), isNotNull(workbookExports.fileKey)));
-  let removed = 0;
-  for (const item of files) {
-    const stored = await storage.open(item.fileKey!);
-    if (!stored) continue;
-    const named = await withTempFile(async (file) => {
-      await saveStream(stored, file);
-      return readFile(file, ",", wanted);
-    });
-    if (!named) continue;
-    await storage.remove(item.fileKey!);
-    await db.update(workbookExports).set({ fileKey: null, updatedAt: new Date() }).where(eq(workbookExports.id, item.id));
-    removed += 1;
+  const holding = new Set<string>();
+  for (const { id } of exported) {
+    const found = await matchesIn(db, id, subject);
+    if (found.rows.length || found.cells.length) holding.add(id);
   }
-  return removed;
+  return holding;
+}
+
+/**
+ * Removes the stored export files of a workspace that may hold the person: every one of a workbook that holds them,
+ * since a file need not have a column that says who a line is about, and any other that names them. Downloads are
+ * refused first, then every copy is deleted; it throws if one could not be, and can be run again. Files of exports
+ * that failed or were cancelled go too. Returns how many finished files were removed.
+ */
+async function removeExportsHolding(db: Db, storage: ImportStorage, workspaceId: string, wanted: Wanted, holding: Set<string>): Promise<number> {
+  const files = await db
+    .select({ id: workbookExports.id, workbookId: workbookExports.workbookId, status: workbookExports.status, fileKey: workbookExports.fileKey })
+    .from(workbookExports)
+    .innerJoin(workbooks, eq(workbooks.id, workbookExports.workbookId))
+    .where(and(eq(workbooks.workspaceId, workspaceId), isNotNull(workbookExports.fileKey), ne(workbookExports.status, "processing")));
+  const finished: typeof files = [];
+  for (const item of files) {
+    if (item.status !== "ready") continue;
+    if (!holding.has(item.workbookId)) {
+      const stored = await storage.open(item.fileKey!);
+      if (!stored) continue;
+      const named = await withTempFile(async (file) => {
+        await saveStream(stored, file);
+        return readFile(file, ",", wanted);
+      });
+      if (!named) continue;
+    }
+    finished.push(item);
+  }
+  // Access ends here, before any file is touched: storage may fail, the refusal does not depend on it.
+  if (finished.length) {
+    await db
+      .update(workbookExports)
+      .set({ status: "failed", error: ERASED_AFTER_WRITING, finishedAt: new Date(), updatedAt: new Date() })
+      .where(and(inArray(workbookExports.id, finished.map((f) => f.id)), eq(workbookExports.status, "ready")));
+  }
+  const failures: unknown[] = [];
+  for (const item of [...finished, ...files.filter((f) => f.status !== "ready")]) {
+    try {
+      await storage.purge(item.fileKey!);
+      // A stopped export keeps its key until the sweep, in case its job stores the file late.
+      if (item.status === "ready") await db.update(workbookExports).set({ fileKey: null, updatedAt: new Date() }).where(eq(workbookExports.id, item.id));
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length) throw new Error(`${failures.length} export file(s) could not be deleted; downloads are refused and deletion will be tried again`, { cause: failures[0] });
+  return finished.length;
 }
 
 export interface LateExportCounts {
@@ -397,14 +464,15 @@ export interface LateExportCounts {
 /**
  * The second look at exports, once the erasure has been saved (SEC-8). `eraseFromImportFiles` runs before it, so an
  * export could still have been reading the person, or have finished with them in it, in between. From here on a new
- * export reads data without them. `subject` must be the one read before the erasure: afterwards less is known.
+ * export reads data without them. `subject` must be the one read before the erasure: afterwards less is known;
+ * `changed` is the workbooks the erasure took something from.
  */
-export async function eraseFromExportsAfter(db: Db, storage: ImportStorage | null, workspaceId: string, subject: ErasureSubject): Promise<LateExportCounts> {
+export async function eraseFromExportsAfter(db: Db, storage: ImportStorage | null, workspaceId: string, subject: ErasureSubject, changed: Set<string> = new Set()): Promise<LateExportCounts> {
   if (!storage || isEmpty(subject)) return { exportsStopped: 0, exportsRemoved: 0 };
   // Stopped first: one that finishes before it is stopped has a file for the check below.
   const exportsStopped = await stopExportsBeingWritten(db, workspaceId);
   const wanted: Wanted = { emails: new Set(subject.emails), keys: new Set(subject.linkedinKeys), ids: new Set(subject.prospectIds) };
-  return { exportsStopped, exportsRemoved: await removeExportsHolding(db, storage, workspaceId, wanted) };
+  return { exportsStopped, exportsRemoved: await removeExportsHolding(db, storage, workspaceId, wanted, changed) };
 }
 
 /** Counts of what an erasure removed, in the audit log. Nothing about who it was. */

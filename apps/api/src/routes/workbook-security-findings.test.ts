@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { and, eq, inArray, like } from "drizzle-orm";
+import { and, eq, inArray, like, isNull } from "drizzle-orm";
 import { createDb, schema } from "@skout/db";
 import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv, type Env } from "../config/env.js";
@@ -85,13 +85,44 @@ describe.skipIf(!hasDatabase)("Workbooks security review findings", () => {
     ]);
   });
 
+  /** M5: old runs spend credits, so they need `enrichment.run`, as runs do in Workbooks V2 (WB-2). */
+  it("lets a member without the run permission read and edit old workbooks, but spend nothing through them", async () => {
+    const u = await user();
+    const f = await oldWorkbook(u);
+    const [run] = await db.insert(schema.enrichmentWorkbookRuns).values({ workbookId: f.id, workspaceId: u.workspaceId, listId: f.listId, mode: "sample", targetProspectIds: ["p"], status: "paused", failedRows: 1 }).returning();
+    const [member] = await db.select().from(schema.roles).where(and(eq(schema.roles.key, "member"), isNull(schema.roles.workspaceId)));
+    await db.update(schema.workspaceMembers).set({ role: "member" }).where(eq(schema.workspaceMembers.userId, u.userId));
+    await db.delete(schema.workspaceMemberRoles).where(eq(schema.workspaceMemberRoles.userId, u.userId));
+    await db.insert(schema.workspaceMemberRoles).values({ workspaceId: u.workspaceId, userId: u.userId, roleId: member!.id });
+    invalidateWorkspaceAccess(u.workspaceId);
+    const runs = () => db.select().from(schema.enrichmentWorkbookRuns).where(eq(schema.enrichmentWorkbookRuns.workbookId, f.id));
+    const before = await runs();
+    for (const url of [`/workbooks/${f.id}`, `/workbooks/${f.id}/runs`, `/workbooks/${f.id}/runs/${run!.id}/rows`]) expect((await call(u, "GET", url)).statusCode, url).toBe(200);
+    expect((await call(u, "PATCH", `/workbooks/${f.id}`, { name: "Edited" })).statusCode).toBe(200);
+    for (const [url, body] of [
+      [`/workbooks/${f.id}/runs`, { listId: f.listId, mode: "sample" }],
+      [`/workbooks/${f.id}/runs/${run!.id}/resume`, {}],
+      [`/workbooks/${f.id}/runs/${run!.id}/rerun-failed`, {}],
+    ] as const) expect((await call(u, "POST", url, body)).statusCode, url).toBe(403);
+    const tools = createWorkspaceToolRunner(db, config, u.workspaceId, false, "skout", u.userId, true);
+    expect(JSON.parse(await tools.run("start_enrichment_run", { workbookId: f.id, listId: f.listId, mode: "sample" }))).toMatchObject({ error: "permission_denied" });
+    expect(await runs()).toEqual(before);
+    expect(await db.select().from(schema.creditTransactions).where(and(eq(schema.creditTransactions.workspaceId, u.workspaceId), eq(schema.creditTransactions.kind, "consume")))).toEqual([]);
+    // Stopping a run spends nothing, so it needs no more than before.
+    await db.update(schema.enrichmentWorkbookRuns).set({ status: "running" }).where(eq(schema.enrichmentWorkbookRuns.id, run!.id));
+    expect((await call(u, "POST", `/workbooks/${f.id}/runs/${run!.id}/pause`, {})).statusCode).toBe(200);
+  });
+
   it("gives the assistant no more permission than the person using it", async () => {
     const u = await user();
     const f = await oldWorkbook(u);
     await db.delete(schema.workspaceMemberRoles).where(eq(schema.workspaceMemberRoles.userId, u.userId));
     invalidateWorkspaceAccess(u.workspaceId);
-    const tools = createWorkspaceToolRunner(db, config, u.workspaceId, false, "skout", u.userId, true);
-    expect(JSON.parse(await tools.run("start_enrichment_run", { workbookId: f.id, listId: f.listId, mode: "sample" }))).toMatchObject({ error: "permission_denied" });
+    const tools = createWorkspaceToolRunner(db, config, u.workspaceId, false, "skout", u.userId);
+    // R2: the run needs the person's confirmation; even then the assistant has only their permissions.
+    expect(JSON.parse(await tools.run("start_enrichment_run", { workbookId: f.id, listId: f.listId, mode: "sample" }))).toMatchObject({ requiresConfirmation: true });
+    const confirmed = await tools.confirmPreview(tools.getPendingToolPreview()!.previewId!);
+    expect(confirmed.ok && JSON.parse(confirmed.output)).toMatchObject({ error: "permission_denied" });
     expect(await db.select().from(schema.enrichmentWorkbookRuns).where(eq(schema.enrichmentWorkbookRuns.workbookId, f.id))).toEqual([]);
   });
 
@@ -155,20 +186,23 @@ describe.skipIf(!hasDatabase)("Workbooks security review findings", () => {
     ]);
     const storage = importStorage(config)!;
     const file = path.join(dir, "export.csv");
-    const exportOf = async (name: string, text: string) => {
+    const exportOf = async (name: string, text: string, workbookId = id) => {
       await writeFile(file, text);
       const key = `workbook-exports/${u.workspaceId}/${name}.csv`;
       await storage.put(key, file);
-      const [made] = await db.insert(schema.workbookExports).values({ workbookId: id, createdBy: u.userId, status: "ready", delivery: "email", request: {}, rowsTotal: 1, fileKey: key }).returning();
+      const [made] = await db.insert(schema.workbookExports).values({ workbookId, createdBy: u.userId, status: "ready", delivery: "email", request: {}, rowsTotal: 1, fileKey: key }).returning();
       return { id: made!.id, key };
     };
     const holding = await exportOf("holding", `"Email"\r\n"${email}"\r\n`);
-    const clean = await exportOf("clean", `"Email"\r\n"${other}"\r\n`);
+    // Of the same workbook, without a line naming them: it may still be about them (WB2-090), so it goes too.
+    const unnamed = await exportOf("unnamed", `"Name"\r\n"Erase Me"\r\n`);
+    const elsewhere = (await call(u, "POST", "/workbooks-v2", { name: "Elsewhere" })).json().data.id as string;
+    const clean = await exportOf("clean", `"Email"\r\n"${other}"\r\n`, elsewhere);
 
     const subject = await erasureSubject(db, u.workspaceId, { email });
     const files = await eraseFromImportFiles(db, storage, u.workspaceId, subject);
     const removed = await db.transaction(async (tx) => eraseFromWorkbooks(tx as never, { workspaceId: u.workspaceId, userId: u.userId }, subject));
-    expect(files.exportsRemoved).toBe(1);
+    expect(files.exportsRemoved).toBe(2);
     expect(removed).toMatchObject({ rowsRemoved: 1, legacyResultsRemoved: 3 });
 
     const grid = await call(u, "GET", `/workbooks/${f.id}/runs/${oldRun!.id}/rows`);
@@ -184,9 +218,9 @@ describe.skipIf(!hasDatabase)("Workbooks security review findings", () => {
     // A row still to be delivered is looked up afresh; the erased row's turn will find it gone.
     const waiting = await db.select().from(schema.workbookRunRows).where(eq(schema.workbookRunRows.runId, paused));
     expect(waiting.map((r) => [r.status, r.plannedAs, r.result])).toEqual([["pending", "run", null], ["pending", "run", null]]);
-    const exports = await db.select().from(schema.workbookExports).where(inArray(schema.workbookExports.id, [holding.id, clean.id]));
-    expect(Object.fromEntries(exports.map((e) => [e.id, e.fileKey]))).toEqual({ [holding.id]: null, [clean.id]: clean.key });
-    expect(await storage.open(holding.key)).toBeNull();
+    const exports = await db.select().from(schema.workbookExports).where(inArray(schema.workbookExports.id, [holding.id, unnamed.id, clean.id]));
+    expect(Object.fromEntries(exports.map((e) => [e.id, e.fileKey]))).toEqual({ [holding.id]: null, [unnamed.id]: null, [clean.id]: clean.key });
+    for (const gone of [holding, unnamed]) expect(await storage.open(gone.key)).toBeNull();
     // Doing it again finds nothing.
     const again = await db.transaction(async (tx) => eraseFromWorkbooks(tx as never, { workspaceId: u.workspaceId, userId: u.userId }, subject));
     expect(again).toMatchObject({ rowsRemoved: 0, legacyResultsRemoved: 0 });

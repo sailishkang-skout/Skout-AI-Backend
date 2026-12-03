@@ -70,7 +70,7 @@ export async function runListScoreJob(
         // R11.2 unified signal store now exists — pull this prospect's active signal types so
         // rules with a `signalType` can actually match (previously always [], see the comment
         // this replaced on `executeActivationRules`'s `activeSignalTypes` default).
-        const signalRecords = await listSignalsForEntity(db, r.prospectId, { entityType: "prospect" });
+        const signalRecords = await listSignalsForEntity(db, r.prospectId, { workspaceId, entityType: "prospect" });
         const activeSignalTypes = [...new Set(signalRecords.map((s) => s.signalType))];
         // SS-08 — lets a rule additionally require its matching signal to actually be strong/fresh
         // (not just present) via `minSignalStrength`; rules that don't set it are unaffected.

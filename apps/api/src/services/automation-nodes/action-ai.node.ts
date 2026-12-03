@@ -1,4 +1,5 @@
 import { buildAiDraftService } from "../ai-draft.service.js";
+import { resolveModel } from "../llm-gateway.js";
 import { aiService } from "../ai.service.js";
 import { HttpError } from "../../utils/http.js";
 import type { NodeHandler } from "./types.js";
@@ -27,7 +28,7 @@ export const aiActionNodeHandler: NodeHandler = async (ctx) => {
     prospectId,
     subject: generated.subject,
     body: generated.html,
-    model: process.env.AI_MODEL ?? "openai/gpt-4o-mini",
+    model: resolveModel("email_generate"),
   });
 
   return { output: { draftId: draft.id, subject: draft.subject, status: draft.status } };

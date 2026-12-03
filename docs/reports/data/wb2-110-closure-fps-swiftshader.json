@@ -1,0 +1,76 @@
+{
+ "openMs": 845,
+ "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0) (0x0000C0DE)), SwiftShader driver)",
+ "idle": {
+  "frames": 178,
+  "seconds": 3,
+  "fps": 60,
+  "p50ms": 16.7,
+  "p95ms": 18.5,
+  "p99ms": 18.6,
+  "maxMs": 19,
+  "over25ms": 0
+ },
+ "steady scroll": {
+  "frames": 899,
+  "seconds": 15,
+  "fps": 59.9,
+  "p50ms": 16.7,
+  "p95ms": 18.4,
+  "p99ms": 18.6,
+  "maxMs": 50,
+  "over25ms": 0.1,
+  "rowsScrolled": 888,
+  "windowRequests": 6
+ },
+ "fast scroll": {
+  "frames": 1805,
+  "seconds": 30.1,
+  "fps": 60,
+  "p50ms": 16.7,
+  "p95ms": 18.5,
+  "p99ms": 18.6,
+  "maxMs": 19,
+  "over25ms": 0,
+  "rowsScrolled": 10765,
+  "windowRequests": 83
+ },
+ "fling": {
+  "frames": 1745,
+  "seconds": 30,
+  "fps": 58.1,
+  "p50ms": 16.7,
+  "p95ms": 18.6,
+  "p99ms": 34.1,
+  "maxMs": 35,
+  "over25ms": 3.3,
+  "rowsScrolled": 71294,
+  "windowRequests": 441
+ },
+ "sideways": {
+  "frames": 1447,
+  "seconds": 24.1,
+  "fps": 60.1,
+  "p50ms": 16.7,
+  "p95ms": 18.2,
+  "p99ms": 18.6,
+  "maxMs": 19,
+  "over25ms": 0,
+  "rowsScrolled": 0,
+  "windowRequests": 3
+ },
+ "jumpToRowsLoadedMs": [
+  null,
+  133,
+  90,
+  73,
+  66,
+  144
+ ],
+ "windowRequestMs": {
+  "n": 548,
+  "p50": 44,
+  "p95": 186
+ },
+ "pageErrors": []
+}

@@ -1,10 +1,11 @@
 import { OpenAI } from "openai";
+import { llmChat } from "./llm-gateway.js";
 import { desc, eq } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema, scopedTo, scopedById } from "@skout/db";
 import { createLogger } from "@skout/observability";
 import type { Env } from "../config/env.js";
-import { listSignalsForEntity } from "./signal.service.js";
+import { buildEntityContext, renderContext } from "./context.service.js";
 import { recordEvidence } from "./evidence.service.js";
 import { parseNextBestActionResponse } from "./intelligence-layer.service.js";
 
@@ -65,111 +66,21 @@ would. Be specific and concrete, not generic. Reply with ONLY valid JSON (no mar
 }
 If there's genuinely nothing to act on yet (no signal either way), use actionType "wait" and say so.`;
 
-/** R20.3 — gather compact recent-history context for one contact or deal. */
+/**
+ * R20.3 / R15 — compact context for one contact or deal, from the shared Context Service: record,
+ * company, activity, tasks, meetings, score, signals and (new) the prospect's email conversation.
+ */
 async function gatherContext(
   db: Db,
   workspaceId: string,
   entityType: "contact" | "deal",
   entityId: string
 ): Promise<{ label: string; contactId: string | null; companyId: string | null; contextText: string } | null> {
-  let label = "";
-  let contactId: string | null = null;
-  let companyId: string | null = null;
-  const lines: string[] = [];
-
-  if (entityType === "contact") {
-    const [contact] = await db.select().from(contacts).where(scopedById(contacts, workspaceId, entityId)).limit(1);
-    if (!contact) return null;
-    contactId = contact.id;
-    companyId = contact.companyId;
-    label = `${contact.firstName} ${contact.lastName ?? ""}`.trim();
-    lines.push(`Contact: ${label}, title: ${contact.title ?? "unknown"}, lifecycle stage: ${contact.lifecycleStage}`);
-  } else {
-    const [deal] = await db.select().from(deals).where(scopedById(deals, workspaceId, entityId)).limit(1);
-    if (!deal) return null;
-    companyId = deal.companyId;
-    label = deal.name;
-    lines.push(`Deal: ${deal.name}, status: ${deal.status}, amount: ${deal.amount ?? "unknown"} ${deal.currency ?? ""}`);
-  }
-
-  if (companyId) {
-    const [company] = await db.select().from(companies).where(eq(companies.id, companyId)).limit(1);
-    if (company) lines.push(`Company: ${company.name}${company.industry ? `, industry: ${company.industry}` : ""}`);
-  }
-
-  const recentActivities = await db
-    .select()
-    .from(activities)
-    .where(scopedTo(activities, workspaceId, eq(activities.entityType, entityType), eq(activities.entityId, entityId)))
-    .orderBy(desc(activities.occurredAt))
-    .limit(5);
-  if (recentActivities.length) {
-    lines.push("Recent activity (most recent first):");
-    for (const a of recentActivities) {
-      lines.push(`- [${a.occurredAt.toISOString().slice(0, 10)}] ${a.activityType}${a.subject ? `: ${a.subject}` : ""}`);
-    }
-  } else {
-    lines.push("No logged activity yet.");
-  }
-
-  const openTasks = await db
-    .select()
-    .from(tasks)
-    .where(scopedTo(tasks, workspaceId, eq(tasks.relatedEntityType, entityType), eq(tasks.relatedEntityId, entityId), eq(tasks.status, "open")))
-    .limit(5);
-  if (openTasks.length) {
-    lines.push("Open tasks:");
-    for (const t of openTasks) lines.push(`- ${t.title} (due ${t.dueDate ? t.dueDate.toISOString().slice(0, 10) : "no date"})`);
-  }
-
-  if (contactId) {
-    const recentMeeting = await db
-      .select()
-      .from(meetings)
-      .where(scopedTo(meetings, workspaceId, eq(meetings.contactId, contactId)))
-      .orderBy(desc(meetings.scheduledAt))
-      .limit(1);
-    const meeting = recentMeeting[0];
-    if (meeting) {
-      lines.push(
-        `Most recent meeting (${meeting.scheduledAt.toISOString().slice(0, 10)}): outcome=${meeting.outcome ?? "not set"}${meeting.summary ? `, summary: ${meeting.summary.slice(0, 500)}` : ""}`
-      );
-    }
-  }
-
-  // R20.3 AC — ground the suggestion in the prospect's actual score/signals, not just activity
-  // history. Only reachable when the CRM record is linked back to a corpus prospect (contact's
-  // `sourceProspectId`, or a deal's company `sourceProspectCompanyId` for a signal-only read).
-  let sourceProspectId: string | null = null;
-  if (contactId) {
-    const [contact] = await db.select({ sourceProspectId: contacts.sourceProspectId }).from(contacts).where(eq(contacts.id, contactId)).limit(1);
-    sourceProspectId = contact?.sourceProspectId ?? null;
-  }
-  if (sourceProspectId) {
-    const [scoreRow] = await db
-      .select()
-      .from(prospectActivations)
-      .where(scopedTo(prospectActivations, workspaceId, eq(prospectActivations.prospectId, sourceProspectId)))
-      .limit(1);
-    const [score] = await db
-      .select()
-      .from(prospectScores)
-      .where(scopedTo(prospectScores, workspaceId, eq(prospectScores.prospectId, sourceProspectId)))
-      .limit(1);
-    if (score) {
-      lines.push(`ICP score: ${score.score}/100${score.priority ? ` (priority: ${score.priority})` : ""}`);
-    } else if (scoreRow) {
-      lines.push(`Activated prospect, not yet scored.`);
-    }
-
-    const signalRecords = await listSignalsForEntity(db, sourceProspectId, { entityType: "prospect" });
-    if (signalRecords.length > 0) {
-      const types = [...new Set(signalRecords.map((s) => s.signalType))];
-      lines.push(`Active signals: ${types.join(", ")}`);
-    }
-  }
-
-  return { label, contactId, companyId, contextText: lines.join("\n") };
+  const ctx = await buildEntityContext(db, { workspaceId, entity: { type: entityType, id: entityId } });
+  if (!ctx) return null;
+  let contextText = renderContext(ctx.facts, 4_000);
+  if (!ctx.facts.some((f) => f.kind === "activity")) contextText += "\n[verified] No logged activity yet.";
+  return { label: ctx.label, contactId: ctx.refs.contactId, companyId: ctx.refs.companyId, contextText };
 }
 
 export async function suggestNextBestAction(
@@ -187,16 +98,10 @@ export async function suggestNextBestAction(
     throw Object.assign(new Error("OpenRouter API key is not configured — set OPENROUTER_API_KEY"), { statusCode: 503 });
   }
 
-  const client = new OpenAI({
-    apiKey: config.OPENROUTER_API_KEY,
-    baseURL: "https://openrouter.ai/api/v1",
-    defaultHeaders: { "HTTP-Referer": "https://skoutai.io", "X-Title": "Skout AI" },
-  });
 
   let raw: string;
   try {
-    const result = await client.chat.completions.create({
-      model: process.env.AI_MODEL ?? "openai/gpt-4o-mini",
+    const result = await llmChat({ purpose: "next_best_action", apiKey: config.OPENROUTER_API_KEY, workspaceId }, {
       max_tokens: 400,
       temperature: 0.4,
       response_format: { type: "json_object" },

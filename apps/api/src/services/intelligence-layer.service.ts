@@ -211,6 +211,8 @@ export interface ToolActionPreview {
   creditCost: number;
   externalSideEffects: string[];
   args: Record<string, unknown>;
+  /** Server-issued id the Confirm button sends to POST /ai/execute-tool. */
+  previewId?: string;
 }
 
 export const MUTATING_TOOL_NAMES = new Set([

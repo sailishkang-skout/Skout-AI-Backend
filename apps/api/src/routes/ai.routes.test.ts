@@ -67,6 +67,7 @@ const mockToolRunner = {
   getCreatedExports: vi.fn().mockReturnValue([]),
   getCreatedSequenceIds: vi.fn().mockReturnValue([]),
   getPendingToolPreview: vi.fn().mockReturnValue(null),
+  confirmPreview: vi.fn(),
 };
 vi.mock("../services/ai-workspace-tools.service.js", () => ({
   createWorkspaceToolRunner: vi.fn(() => mockToolRunner),
@@ -96,9 +97,14 @@ async function buildTestApp(): Promise<FastifyInstance> {
 }
 
 const mockSetAutoApprove = vi.hoisted(() => vi.fn());
+const mockUpsertActionMode = vi.hoisted(() => vi.fn());
+const mockWriteAudit = vi.hoisted(() => vi.fn());
+vi.mock("../services/policy-gateway.service.js", () => ({ upsertActionMode: mockUpsertActionMode }));
+vi.mock("../services/cops-platform.service.js", () => ({ writeCopsAudit: mockWriteAudit }));
 vi.mock("../services/draft-auto-approve.service.js", async () => ({
   ...(await vi.importActual<typeof import("../services/draft-auto-approve.service.js")>("../services/draft-auto-approve.service.js")),
   setDraftAutoApproveSettings: mockSetAutoApprove,
+  getDraftAutoApproveSettings: vi.fn().mockResolvedValue(null),
 }));
 
 describe("ai routes — auto-approve settings", () => {
@@ -132,6 +138,19 @@ describe("ai routes — auto-approve settings", () => {
     expect(mockSetAutoApprove).toHaveBeenCalledTimes(1);
     expect((await put(role, { enabled: false })).statusCode).toBe(200);
     expect(mockSetAutoApprove).toHaveBeenCalledTimes(1);
+  });
+
+  it("R3/R4: keeps the Policy Gateway key in sync and writes an audit record", async () => {
+    mockUpsertActionMode.mockClear();
+    mockWriteAudit.mockClear();
+    expect((await put("owner", { enabled: true, minIcpScore: 70, minConfidence: 0.8, reason: "Pilot on hot accounts" })).statusCode).toBe(200);
+    expect(mockUpsertActionMode).toHaveBeenCalledWith(expect.anything(), "ws-1", "ai.draft_auto_approve", "auto", expect.anything());
+    expect(mockWriteAudit).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ action: "ai.draft_auto_approve.updated", reason: "Pilot on hot accounts" })
+    );
+    await put("owner", { enabled: false });
+    expect(mockUpsertActionMode).toHaveBeenLastCalledWith(expect.anything(), "ws-1", "ai.draft_auto_approve", "draft", expect.anything());
   });
 });
 
@@ -236,82 +255,48 @@ describe("ai routes — draft review", () => {
   });
 });
 
-/** SP-04 — POST /ai/execute-tool with toolName: "enroll_list" and confirmed: true must
- * succeed, not 400 with tool_not_mutating (the live bug MUTATING_TOOL_NAMES was missing it). */
+/** §8.13 R2 — a person confirms a previewed action by its server-issued previewId. The route
+ * never runs arguments sent by the client, and the model cannot reach this path. */
 describe("ai routes — POST /ai/execute-tool (§8.13)", () => {
   let app: FastifyInstance;
+  const PREVIEW_ID = "22222222-2222-4222-8222-222222222222";
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    mockToolRunner.run.mockResolvedValue(JSON.stringify({ ok: true }));
+    mockToolRunner.confirmPreview.mockResolvedValue({ ok: true, toolName: "enroll_list", output: JSON.stringify({ success: true }) });
     app = await buildTestApp();
   });
 
-  it("enroll_list with confirmed: true succeeds instead of 400ing", async () => {
+  it("runs the stored preview for a valid previewId", async () => {
+    const res = await app.inject({ method: "POST", url: "/ai/execute-tool", payload: { previewId: PREVIEW_ID } });
+    expect(res.statusCode).toBe(200);
+    expect(mockToolRunner.confirmPreview).toHaveBeenCalledWith(PREVIEW_ID);
+    expect(res.json().applied).toBe(true);
+  });
+
+  it("refuses client-supplied tool arguments without a previewId and never runs anything", async () => {
     const res = await app.inject({
       method: "POST",
       url: "/ai/execute-tool",
       payload: { toolName: "enroll_list", args: { listId: "list-1", sequenceId: "seq-1", confirmed: true } },
     });
-
-    expect(res.statusCode).toBe(200);
-    expect(mockToolRunner.run).toHaveBeenCalledWith("enroll_list", {
-      listId: "list-1",
-      sequenceId: "seq-1",
-      confirmed: true,
-    });
-  });
-
-  it("create_outbound_sequence with confirmed: true still succeeds (no regression)", async () => {
-    const res = await app.inject({
-      method: "POST",
-      url: "/ai/execute-tool",
-      payload: { toolName: "create_outbound_sequence", args: { name: "Q4 outbound", steps: [], confirmed: true } },
-    });
-    expect(res.statusCode).toBe(200);
-  });
-
-  it("400s a tool that is not in MUTATING_TOOL_NAMES, without ever calling the runner", async () => {
-    const res = await app.inject({
-      method: "POST",
-      url: "/ai/execute-tool",
-      payload: { toolName: "get_thread", args: { confirmed: true } },
-    });
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toEqual({ error: "tool_not_mutating" });
+    expect(res.json().error).toBe("preview_required");
+    expect(mockToolRunner.confirmPreview).not.toHaveBeenCalled();
     expect(mockToolRunner.run).not.toHaveBeenCalled();
   });
 
-  /** SP-05 — the two new mutating tools must pass this same route-level gate. The runner's own
-   * preview/confirm/execute logic for these is covered in ai-workspace-tools.service.test.ts;
-   * this only proves the route's MUTATING_TOOL_NAMES check doesn't 400 them. */
-  it("start_enrichment_run with confirmed: true succeeds instead of 400ing", async () => {
-    const res = await app.inject({
-      method: "POST",
-      url: "/ai/execute-tool",
-      payload: { toolName: "start_enrichment_run", args: { workbookId: "wb-1", listId: "list-1", mode: "scheduled", confirmed: true } },
-    });
-    expect(res.statusCode).toBe(200);
-    expect(mockToolRunner.run).toHaveBeenCalledWith("start_enrichment_run", {
-      workbookId: "wb-1",
-      listId: "list-1",
-      mode: "scheduled",
-      confirmed: true,
-    });
+  it("passes through 404 for a preview that is unknown, used, or belongs to someone else", async () => {
+    mockToolRunner.confirmPreview.mockResolvedValue({ ok: false, status: 404, error: "preview_not_found" });
+    const res = await app.inject({ method: "POST", url: "/ai/execute-tool", payload: { previewId: PREVIEW_ID } });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "preview_not_found" });
   });
 
-  it("draft_content with confirmed: true succeeds instead of 400ing", async () => {
-    const res = await app.inject({
-      method: "POST",
-      url: "/ai/execute-tool",
-      payload: { toolName: "draft_content", args: { prospectId: "p-1", prompt: "Follow up", confirmed: true } },
-    });
-    expect(res.statusCode).toBe(200);
-    expect(mockToolRunner.run).toHaveBeenCalledWith("draft_content", {
-      prospectId: "p-1",
-      prompt: "Follow up",
-      confirmed: true,
-    });
+  it("passes through 410 for an expired preview", async () => {
+    mockToolRunner.confirmPreview.mockResolvedValue({ ok: false, status: 410, error: "preview_expired" });
+    const res = await app.inject({ method: "POST", url: "/ai/execute-tool", payload: { previewId: PREVIEW_ID } });
+    expect(res.statusCode).toBe(410);
   });
 });
 

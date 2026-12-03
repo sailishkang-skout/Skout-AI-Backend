@@ -250,30 +250,25 @@ describe("buildToolActionPreview — §8.13", () => {
 });
 
 /**
- * SP-04 — structural regression test: MUTATING_TOOL_NAMES was hand-maintained with no check,
- * which is exactly how enroll_list silently fell out of the allowlist despite having its own
- * `confirmed` field and preview builder (POST /ai/execute-tool 400'd it as "tool_not_mutating").
- * A tool declaring a `confirmed` parameter is, by construction, a tool the model is meant to
- * call twice — preview, then confirm — so it MUST be in the allowlist or that second call 400s.
+ * SP-04 / R2 — structural regression test for the mutating tool allowlist. Mutating tools no
+ * longer expose a `confirmed` parameter (the model cannot confirm its own action; a person
+ * confirms a server-issued previewId), so the check is: every allowlisted tool exists, none
+ * offers `confirmed`, and each one answers with a preview instead of running.
  */
 describe("MUTATING_TOOL_NAMES — §8.13 structural check", () => {
-  function declaresConfirmedParam(toolName: string): boolean {
-    const tool = WORKSPACE_TOOL_DEFS.find((t) => t.type === "function" && t.function.name === toolName);
-    if (!tool || tool.type !== "function") return false;
-    const parameters = tool.function.parameters as { properties?: Record<string, unknown> } | undefined;
-    return Boolean(parameters?.properties && "confirmed" in parameters.properties);
-  }
+  const def = (name: string) => WORKSPACE_TOOL_DEFS.find((t) => t.type === "function" && t.function.name === name);
 
-  const toolsWithConfirmedParam = WORKSPACE_TOOL_DEFS.filter(
-    (t) => t.type === "function" && declaresConfirmedParam(t.function.name)
-  ).map((t) => (t.type === "function" ? t.function.name : ""));
-
-  it("finds at least the two known mutating tools (sanity check the introspection itself works)", () => {
-    expect(toolsWithConfirmedParam).toEqual(expect.arrayContaining(["create_outbound_sequence", "enroll_list"]));
+  it("includes the known mutating tools", () => {
+    expect([...MUTATING_TOOL_NAMES]).toEqual(
+      expect.arrayContaining(["create_outbound_sequence", "enroll_list", "start_enrichment_run", "draft_content"])
+    );
   });
 
-  it.each(toolsWithConfirmedParam)("every tool with a 'confirmed' parameter is in MUTATING_TOOL_NAMES: %s", (name) => {
-    expect(MUTATING_TOOL_NAMES.has(name)).toBe(true);
+  it.each([...MUTATING_TOOL_NAMES])("%s is a real tool and offers the model no 'confirmed' parameter", (name) => {
+    const tool = def(name);
+    expect(tool).toBeDefined();
+    const parameters = (tool as { function: { parameters?: { properties?: Record<string, unknown> } } }).function.parameters;
+    expect(parameters?.properties ?? {}).not.toHaveProperty("confirmed");
   });
 
   it("enroll_list specifically is allowlisted (the bug this ticket fixes)", () => {

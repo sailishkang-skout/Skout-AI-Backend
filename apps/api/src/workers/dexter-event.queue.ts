@@ -42,10 +42,18 @@ export function getDexterEventQueue(config: Env): Queue<DexterEventJobPayload> {
   return queue;
 }
 
-export async function enqueueDexterEventJob(config: Env, payload: DexterEventJobPayload): Promise<void> {
+/**
+ * Adds the event to the bus. Resolves with what happened instead of throwing, so the outbox can
+ * leave an event that did not make it ("failed" / "timeout") for the relay to retry.
+ */
+export async function enqueueDexterEventJob(
+  config: Env,
+  payload: DexterEventJobPayload
+): Promise<"added" | "failed" | "timeout"> {
   const eventType = "type" in payload.event ? payload.event.type : payload.event.event_type;
   const eventId = "id" in payload.event ? payload.event.id : payload.event.event_id;
-  const jobOptions = "event_type" in payload.event ? { attempts: 8 } : {};
+  // Each consumer is idempotent (cops_processed_events), so retries are safe for both envelopes.
+  const jobOptions = { attempts: 8 };
   const addPromise = getDexterEventQueue(config)
     .add("process-event", payload, { jobId: eventId, ...jobOptions })
     .then(() => "added" as const)
@@ -63,10 +71,11 @@ export async function enqueueDexterEventJob(config: Env, payload: DexterEventJob
   clearTimeout(timer!);
 
   if (outcome === "timeout") {
-    log.warn("dexter event enqueue timed out — Redis unreachable or slow; event dropped", {
+    log.warn("dexter event enqueue timed out — Redis unreachable or slow; the outbox relay will retry", {
       eventType,
       eventId,
       timeoutMs: ENQUEUE_TIMEOUT_MS,
     });
   }
+  return outcome;
 }

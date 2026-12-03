@@ -49,7 +49,7 @@ export async function startReplyTagWorker(config: Env): Promise<() => Promise<vo
       await otelContext.with(parentContext, () => withSpan("reply-tag.worker.process", () => processReplyTagJob()));
 
       async function processReplyTagJob(): Promise<void> {
-      const classification = await tagReply(bodyText, config.OPENROUTER_API_KEY);
+      const classification = await tagReply(bodyText, config.OPENROUTER_API_KEY, workspaceId);
       if (!classification) {
         log.debug("reply-tag: no tag returned, skipping update", { threadId });
         return;

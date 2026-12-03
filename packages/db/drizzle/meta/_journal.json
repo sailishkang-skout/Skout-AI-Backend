@@ -1492,6 +1492,62 @@
       "when": 1800593005000,
       "tag": "0204_workspace_companies",
       "breakpoints": true
+    },
+    {
+      "idx": 219,
+      "version": "7",
+      "when": 1800600000000,
+      "tag": "0205_api_request_log_partition_lock_order",
+      "breakpoints": true
+    },
+    {
+      "idx": 220,
+      "version": "7",
+      "when": 1800600001000,
+      "tag": "0206_signals_workspace_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 221,
+      "version": "7",
+      "when": 1800600002000,
+      "tag": "0207_auto_approve_policy_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 222,
+      "version": "7",
+      "when": 1800600003000,
+      "tag": "0208_dexter_plan_approved_by",
+      "breakpoints": true
+    },
+    {
+      "idx": 223,
+      "version": "7",
+      "when": 1800600004000,
+      "tag": "0209_skout_events_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 224,
+      "version": "7",
+      "when": 1800600005000,
+      "tag": "0210_llm_calls",
+      "breakpoints": true
+    },
+    {
+      "idx": 225,
+      "version": "7",
+      "when": 1800600006000,
+      "tag": "0211_approval_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 226,
+      "version": "7",
+      "when": 1800600007000,
+      "tag": "0212_attention_and_account_briefs",
+      "breakpoints": true
     }
   ]
 }

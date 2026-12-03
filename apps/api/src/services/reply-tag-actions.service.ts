@@ -188,6 +188,7 @@ export async function applyReplyTagActions(
     type: "reply.classified",
     tenantId: workspaceId,
     aggregateId: threadId,
+    actor: { type: "ai", id: "reply-tagger" },
     data: {
       workspaceId,
       threadId,
@@ -202,6 +203,7 @@ export async function applyReplyTagActions(
     const snippet = bodyText?.trim().slice(0, 240);
     try {
       const signal = await recordSignal(db, {
+        workspaceId,
         entityType: "prospect",
         entityId: thread.prospectId,
         signalType: "negative_sentiment",
@@ -226,9 +228,10 @@ export async function applyReplyTagActions(
   // tag, before any early `return` below, so e.g. a positive-but-budget-frozen reply still flags.
   if (bodyText && openRouterApiKey && thread.prospectId) {
     try {
-      const budgetFreeze = await detectBudgetFreeze(bodyText, openRouterApiKey);
+      const budgetFreeze = await detectBudgetFreeze(bodyText, openRouterApiKey, workspaceId);
       if (budgetFreeze?.detected) {
         const signal = await recordSignal(db, {
+          workspaceId,
           entityType: "prospect",
           entityId: thread.prospectId,
           signalType: "budget_freeze",

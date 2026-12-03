@@ -4,6 +4,7 @@ import { schema, scopedTo, scopedById } from "@skout/db";
 import type { Env } from "../config/env.js";
 import { HttpError } from "../utils/http.js";
 import { assertLegacyWritable } from "./legacy-workbook-access.js";
+import { ERASED_TARGET } from "./legacy-workbook-erased.js";
 import { buildEnrichmentService, InsufficientCreditsError } from "./enrichment/index.js";
 import { getWorkbook } from "./workbook.service.js";
 import { getColumnValuesForRun, listColumns } from "./workbook-column.service.js";
@@ -49,7 +50,7 @@ function serialize(row: typeof enrichmentWorkbookRuns.$inferSelect): WorkbookRun
     workspaceId: row.workspaceId,
     listId: row.listId,
     mode: row.mode as RunMode,
-    targetProspectIds: row.targetProspectIds as string[],
+    targetProspectIds: (row.targetProspectIds as string[]).filter((id) => id !== ERASED_TARGET),
     batchId: row.batchId,
     status: row.status as RunStatus,
     totalRows: row.totalRows,
@@ -366,6 +367,8 @@ export interface RunRowRecord {
   columns: Record<string, RunRowColumnCell>;
 }
 
+const ACTIVATIONS_PER_QUERY = 5_000;
+
 /**
  * §8.3 Task ADI-12 — the grid's single data source: one row per target prospect, the fixed
  * fields read from the current activation snapshot (the same "current value" source of truth
@@ -377,15 +380,16 @@ export async function getRunRows(db: Db, workspaceId: string, runId: string): Pr
   const run = await getWorkbookRun(db, workspaceId, runId);
   if (!run) return null;
 
-  const activations =
-    run.targetProspectIds.length === 0
-      ? []
-      : await db
-          .select({ prospectId: prospectActivations.prospectId, snapshot: prospectActivations.snapshot })
-          .from(prospectActivations)
-          .where(
-            scopedTo(prospectActivations, workspaceId, inArray(prospectActivations.prospectId, run.targetProspectIds))
-          );
+  // A batch at a time: one query can't name as many people as a run can hold.
+  const activations: Array<{ prospectId: string; snapshot: unknown }> = [];
+  for (let at = 0; at < run.targetProspectIds.length; at += ACTIVATIONS_PER_QUERY) {
+    activations.push(
+      ...(await db
+        .select({ prospectId: prospectActivations.prospectId, snapshot: prospectActivations.snapshot })
+        .from(prospectActivations)
+        .where(scopedTo(prospectActivations, workspaceId, inArray(prospectActivations.prospectId, run.targetProspectIds.slice(at, at + ACTIVATIONS_PER_QUERY)))))
+    );
+  }
   const snapshotByProspect = new Map(activations.map((a) => [a.prospectId, a.snapshot as Record<string, unknown>]));
 
   const [columns, columnValues] = await Promise.all([

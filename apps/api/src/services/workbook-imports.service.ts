@@ -19,6 +19,7 @@ import type { CrmPlan } from "./workbook-crm.service.js";
 import type { ProspectPlan } from "./workbook-prospect-runner.js";
 import type { ProspectDirectory } from "./prospect-directory.js";
 import { ImportFailure, UNFINISHED_STATUSES, countsOf, describeFailure, failedMessage, finishImport, housekeepImport, processImport, type ImportCounts, type ImportQueue } from "./workbook-import-runner.js";
+import { latestErasure } from "./workbook-import-erasure.js";
 
 /**
  * CSV import for Workbooks V2 (WB2-020): upload and check a file, confirm how its columns map, follow progress and
@@ -395,6 +396,7 @@ export async function confirmImport(
           ? { key: "none" }
           : { key: choice.dedupe.key as MatchKey, header: keyHeader!, columnId: planned.find((c) => c.header === keyHeader)!.columnId },
       requestId: actor.requestId ?? null,
+      erasuresSeenTo: await latestErasure(tx, actor.workspaceId),
     };
     const linked = fromSheet ? await linkSheetSource(tx, actor, record, plan, choice.idColumn ?? null, background) : null;
     const confirmed: ImportPlan | CrmImportPlan | SheetImportPlan = linked ? { ...plan, sheet: linked.sheet } : crm ? { ...plan, crm: { ...crm, background } } : plan;

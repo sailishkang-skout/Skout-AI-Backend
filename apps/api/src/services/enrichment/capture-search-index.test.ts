@@ -8,7 +8,13 @@ vi.mock("@skout/opensearch", async (orig) => ({
 }));
 
 import { buildSearchQuery } from "@skout/opensearch";
-import { capturedPersonDocument, indexCapturedPeople, indexCapturesForSearch, isLinkedinCapture } from "./capture-search-index.js";
+import {
+  capturedPersonDocument,
+  indexCapturedPeople,
+  indexCapturesForSearch,
+  isExampleData,
+  isLinkedinCapture,
+} from "./capture-search-index.js";
 
 describe("capturedPersonDocument", () => {
   it("maps a captured profile into a shared search document", () => {
@@ -131,5 +137,36 @@ describe("indexCapturesForSearch (after a capture is saved)", () => {
     const errors: unknown[] = [];
     await indexCapturesForSearch(dbReturning([capture(1)]), { OPENSEARCH_URL: "https://os.test" } as never, "w1", ["p1"], (error) => errors.push(error));
     expect(errors).toHaveLength(1);
+  });
+});
+
+describe("test data never reaches the shared index", () => {
+  it("the test environment has no real search index configured", () => {
+    expect(process.env.OPENSEARCH_URL).toBeUndefined();
+    expect(process.env.OPENSEARCH_PASSWORD).toBeUndefined();
+  });
+
+  it("recognises reserved example domains in the company website or email", () => {
+    expect(isExampleData({ companyDomain: "initech-1626d2.example" })).toBe(true);
+    expect(isExampleData({ companyDomain: "https://www.initech-309599.example/about" })).toBe(true);
+    expect(isExampleData({ companyDomain: "example.com" })).toBe(true);
+    expect(isExampleData({ companyDomain: "", email: "priya@sandbox.example" })).toBe(true);
+    expect(isExampleData({ companyDomain: "acme.test" })).toBe(true);
+    expect(isExampleData({ companyDomain: "uber.com", email: "s@uber.com" })).toBe(false);
+    expect(isExampleData({ companyDomain: "myexample.com" })).toBe(false);
+    expect(isExampleData({ companyDomain: "" })).toBe(false);
+  });
+
+  it("skips example-domain captures when indexing", async () => {
+    bulkUpsert.mockClear();
+    const rows = [
+      { prospectId: "real", companyId: null, snapshot: { fullName: "Real Person", captureSource: "linkedin-public-profile", companyDomain: "uber.com" }, updatedAt: new Date() },
+      { prospectId: "fake", companyId: null, snapshot: { fullName: "Tess 1626d2", captureSource: "linkedin-public-profile", companyDomain: "initech-1626d2.example" }, updatedAt: new Date() },
+    ];
+    const chain = { from: () => chain, where: () => chain, orderBy: () => chain, limit: () => chain, offset: async () => rows };
+    const res = await indexCapturedPeople({ select: () => chain } as never, { url: "https://os.test" } as never, "w1");
+    expect(res).toEqual({ indexed: 1, failed: 0 });
+    const sent = bulkUpsert.mock.calls[0]![1] as { prospectId: string }[];
+    expect(sent.map((d) => d.prospectId)).toEqual(["real"]);
   });
 });

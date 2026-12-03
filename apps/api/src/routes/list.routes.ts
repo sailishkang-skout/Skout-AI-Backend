@@ -24,13 +24,14 @@ const log = createLogger("list.routes");
 
 async function withOverlaySignals(
   db: Db | null | undefined,
+  workspaceId: string,
   members: ProspectListMember[]
 ): Promise<Array<ProspectListMember & { signals: OverlaySignal[] }>> {
   if (!db || members.length === 0) {
     return members.map((m) => ({ ...m, signals: [] }));
   }
   const ids = members.flatMap((m) => [m.prospectId, m.companyId]);
-  const byEntity = await listSignalsForEntities(db, ids);
+  const byEntity = await listSignalsForEntities(db, workspaceId, ids);
   return members.map((m) => ({
     ...m,
     signals: overlaySignalsForMember(byEntity, m.prospectId, m.companyId),
@@ -140,7 +141,7 @@ export async function listRoutes(app: FastifyInstance) {
         ? await verifySvc.getForProspects(workspaceId, members.map((m) => m.prospectId))
         : {};
 
-    const withSignals = await withOverlaySignals(app.db, members ?? []);
+    const withSignals = await withOverlaySignals(app.db, workspaceId, members ?? []);
 
     return reply.send({
       ...list,
@@ -159,7 +160,7 @@ export async function listRoutes(app: FastifyInstance) {
     if (!svc) return reply.status(503).send({ error: "database_unavailable" });
     const members = await svc.getMembers(workspaceId, id);
     if (members === null) return reply.status(404).send({ error: "list_not_found" });
-    return reply.send(await withOverlaySignals(app.db, members));
+    return reply.send(await withOverlaySignals(app.db, workspaceId, members));
   });
 
   app.post("/lists/:id/members", async (request, reply) => {

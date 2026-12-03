@@ -23,6 +23,8 @@ export const automationPolicies = pgTable(
      * every member. Workspace owners are always allowed, so a workspace cannot lock itself out.
      */
     allowedRoleIds: jsonb("allowed_role_ids"),
+    /** Phase C — optional limits for unattended runs, e.g. { dailyCap: 50 }. */
+    limits: jsonb("limits").notNull().default({}),
     updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "set null" }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -121,6 +123,8 @@ export const dexterPlans = pgTable(
     outcome: jsonb("outcome"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     approvedAt: timestamp("approved_at", { withTimezone: true }),
+    /** R5 — who approved the plan. Null when the workspace's policy approved it automatically. */
+    approvedBy: uuid("approved_by").references(() => users.id, { onDelete: "set null" }),
     invokedAt: timestamp("invoked_at", { withTimezone: true }),
     /** §7.3 Evaluation Loop — set when a human declines a proposed plan instead of approving it. */
     rejectedAt: timestamp("rejected_at", { withTimezone: true }),

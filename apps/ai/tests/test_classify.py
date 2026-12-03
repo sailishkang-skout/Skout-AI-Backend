@@ -306,3 +306,16 @@ class TestLlmPath:
         body = res.json()
         assert body["confidence"] == 0.50
         assert body["requires_hitl"] is True
+
+
+def test_classify_route_is_registered_once():
+    """R10 (F-13): a duplicate /v1/classify registration silently shadowed one handler."""
+    from src.main import app as fastapi_app
+
+    paths = [
+        (route.path, tuple(sorted(getattr(route, "methods", []) or [])))
+        for route in fastapi_app.routes
+        if getattr(route, "path", None)
+    ]
+    duplicates = {p for p in paths if paths.count(p) > 1}
+    assert duplicates == set()

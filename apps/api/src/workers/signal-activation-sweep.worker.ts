@@ -3,7 +3,6 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import { createDb, schema } from "@skout/db";
 import type { Db } from "@skout/db";
 import { createLogger, withSpan } from "@skout/observability";
-import { createEvent } from "@skout/shared";
 import type { Env } from "../config/env.js";
 import { loadEnv } from "../config/env.js";
 import { isRedisAvailable, redisBullMqConnection } from "../lib/redis.js";
@@ -15,7 +14,7 @@ import {
   signalStrengthByType,
   toSignalRecord,
 } from "../services/signal.service.js";
-import { enqueueDexterEvent } from "./dexter-events.queue.js";
+import { emitSkoutEvent } from "../services/skout-event.service.js";
 
 const log = createLogger("signal-activation-sweep.worker");
 
@@ -57,10 +56,13 @@ export async function matchAndActivateSignal(
 
   const ownerColumn = signal.entityType === "prospect" ? prospectActivations.prospectId : prospectActivations.companyId;
 
+  // R1 — a signal belongs to one workspace; it can only drive that workspace's rules and Dexter.
+  // Legacy rows with no workspace are never fanned out.
+  if (!signal.workspaceId) return { matched: 0, executed: 0, failed: 0 };
   const owners = await db
     .select({ workspaceId: prospectActivations.workspaceId, prospectId: prospectActivations.prospectId })
     .from(prospectActivations)
-    .where(eq(ownerColumn, signal.entityId));
+    .where(and(eq(prospectActivations.workspaceId, signal.workspaceId), eq(ownerColumn, signal.entityId)));
 
   // SS-08 — the signal's own stack-weight in isolation (not folded into any one prospect's
   // other signals), so "is this signal itself strong enough to interest Dexter" doesn't depend
@@ -77,27 +79,27 @@ export async function matchAndActivateSignal(
   let failed = 0;
 
   for (const owner of owners) {
+    if (owner.workspaceId !== signal.workspaceId) continue; // R1 defence in depth
     // Dexter's plan-proposal trigger is workspace-level, not gated on this prospect's own score —
     // emit once per distinct workspace the signal touches, ahead of (and independent of) the
     // per-prospect activation-rule pass below.
     if (soloStrength >= config.DEXTER_SIGNAL_TRIGGER_MIN_STRENGTH && !notifiedWorkspaces.has(owner.workspaceId)) {
       notifiedWorkspaces.add(owner.workspaceId);
       try {
-        await enqueueDexterEvent(
-          config,
-          createEvent({
-            type: "signal.high_strength",
-            tenantId: owner.workspaceId,
-            aggregateId: signal.id,
-            data: {
-              signalId: signal.id,
-              signalType: signal.signalType,
-              entityType: signal.entityType,
-              entityId: signal.entityId,
-              strength: soloStrength,
-            },
-          })
-        );
+        // R6 — through the event spine (outbox + bus), which the orchestrator now consumes.
+        await emitSkoutEvent(db, config, {
+          type: "signal.high_strength",
+          tenantId: owner.workspaceId,
+          aggregateId: signal.id,
+          actor: { type: "system", id: "signal-activation-sweep" },
+          data: {
+            signalId: signal.id,
+            signalType: signal.signalType,
+            entityType: signal.entityType,
+            entityId: signal.entityId,
+            strength: soloStrength,
+          },
+        });
       } catch (err) {
         log.warn("failed to emit signal.high_strength", { err, signalId: signal.id, workspaceId: owner.workspaceId });
       }
@@ -115,7 +117,7 @@ export async function matchAndActivateSignal(
 
     // Union the triggering signal's own type (company-level signals aren't visible to a
     // prospect-scoped lookup below) with whatever's already active for this prospect directly.
-    const prospectSignals = await listSignalsForEntity(db, owner.prospectId, { entityType: "prospect" });
+    const prospectSignals = await listSignalsForEntity(db, owner.prospectId, { workspaceId: owner.workspaceId, entityType: "prospect" });
     const activeSignalTypes = [...new Set([signal.signalType, ...prospectSignals.map((s) => s.signalType)])];
 
     // SS-08 — fold the triggering row itself in (it won't appear in `prospectSignals` when it's

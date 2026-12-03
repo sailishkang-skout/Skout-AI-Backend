@@ -5,6 +5,11 @@ vi.mock("./reply-tagger.service.js", () => ({
   extractOooReturnDate: vi.fn(),
 }));
 
+// Phase D / N5 — the bounce attention item is covered in proactive.integration.test.ts; these
+// tests count the ingest path's own inserts.
+const attentionFromBounce = vi.hoisted(() => vi.fn().mockResolvedValue(null));
+vi.mock("./attention-producers.service.js", () => ({ attentionFromBounce }));
+
 import { extractOooReturnDate } from "./reply-tagger.service.js";
 import {
   classifyBounceType,
@@ -428,6 +433,8 @@ describe("ingestInboundMessage — bounce", () => {
     await ingestInboundMessage(db as any, "ws-1", "inbox-1", BOUNCE_PAYLOAD);
     // 2 inserts: inboxMessages + suppression
     expect(db.insert).toHaveBeenCalledTimes(2);
+    // Phase D / N5: a hard bounce on a known prospect asks a person to fix the address.
+    expect(attentionFromBounce).toHaveBeenCalledWith(db, "ws-1", "p-1", "t-1");
   });
 
   it("adds suppression on new thread (cold bounce)", async () => {
