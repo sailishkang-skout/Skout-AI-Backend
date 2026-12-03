@@ -104,18 +104,20 @@ The stand-in is gone: Workbooks reserves in the shared `credit_holds` table and 
 | Cancel during a run | 0 held when the cancel answered; 5 charged of 90 reserved |
 | Provider failure, then retry | the failed row charged nothing, and nothing when it failed again |
 | Another workspace tries to read and stop a run | `404` three times; its own balance unchanged |
-| API and workers killed with `SIGKILL` during a run | the hold survived (100 reserved, 8 charged); the run finished 346 s later, after the 5-minute lease; preview maximum 150, 105 charged, each cell once; 0 held; reconciliation clean |
+| API and workers killed with `SIGKILL` during a run | the hold survived (100 reserved, 8 charged); the run finished 345 s later, after the 5-minute lease; preview maximum 150, 105 charged, each cell once; 0 held; reconciliation clean |
 | Killed, then cancelled with no worker | 1 hold open before the cancel, 0 after; 5 charged |
 
 After the takeover the three holds' amounts add up to 239 against a maximum of 150, because the dead worker's block was released and its unfinished rows reserved again. Charged plus held may never pass the maximum, and a reservation that would is refused.
 
 Reconciliation over the whole database: 10 runs, 213 charges, holds **checked**, 0 open workbook findings, 0 public API hold mismatches. One wallet mismatch, expected: the script sets that account's balance directly.
 
+Hold releases made by someone other than the block's own worker are in the audit log: two by the member who cancelled, one by `system` when a worker took a dead one's run over.
+
 If a killed run is left for two hours, reconciliation reports it (`stalled_run`, `hold_expired`) and changes nothing.
 
 ### Tests
 
-Billing, reconciliation, public API credit, switch, tenant isolation, AI action and run engine files in `apps/api`: 10 files, 1,117 passed, three runs in a row. `packages/db`: 23 files, 194 passed. Type check passed. Run engine tests now use the shared holds only, including two runs competing for a balance, a duplicate start, a worker killed before storing a result, cancel with a live and with a dead worker, and a failure retried.
+Billing, reconciliation, public API credit, switch, tenant isolation, AI action and run engine files in `apps/api`: 10 files, 1,118 passed. `packages/db`: 23 files, 194 passed. Type check passed. Run engine tests now use the shared holds only, including two runs competing for a balance, a duplicate start, a worker killed before storing a result, cancel with a live and with a dead worker, and a failure retried.
 
 ### What this changes for the gates
 

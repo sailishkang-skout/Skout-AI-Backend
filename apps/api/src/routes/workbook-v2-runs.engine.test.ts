@@ -874,6 +874,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       expect(await stillHeld(u)).toBe(1);
       expect((await call(u, "POST", `/${b.id}/runs/${runId}/cancel`, {})).statusCode).toBe(200);
       expect(await stillHeld(u)).toBe(0);
+      const released = await db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, u.workspaceId), eq(auditLogs.action, "workbook.credit_hold.released")));
+      expect(released.map((r) => [r.actorId, r.afterState])).toEqual([[u.userId, { runId, chunk: 1, cause: "cancelled", reserved: 30, charged: 0, released: 30 }]]);
     });
 
     it("charges nothing for a failure however often it is retried, and once when it succeeds", async () => {

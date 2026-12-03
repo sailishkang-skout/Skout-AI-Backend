@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { createDb, postCreditTransaction, reconcileCreditLedger, schema, workbookCleanDays } from "@skout/db";
 import { availableCredits, commit as apiCommit, releaseExpiredHolds } from "./api-credits.service.js";
 import { chargeWorkbookCell } from "./workbook-billing.service.js";
@@ -13,7 +13,7 @@ import { WORKBOOK_HOLD_TTL_MS, createSharedWorkbookCreditHolds } from "./workboo
  */
 const url = process.env.COPS_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const maybe = url ? describe : describe.skip;
-const { workspaces, users, workspaceMembers, workbooks, workbookColumns, workbookRows, workbookRuns, creditBalances, creditHolds, creditTransactions } = schema;
+const { workspaces, users, workspaceMembers, workbooks, workbookColumns, workbookRows, workbookRuns, creditBalances, creditHolds, creditTransactions, auditLogs } = schema;
 
 describe("which holds runs use", () => {
   it("has none in production unless shared holds are switched on", () => {
@@ -46,10 +46,11 @@ maybe("shared workbook credit holds (Postgres)", () => {
     const [column] = await db.insert(workbookColumns).values({ workbookId: book!.id, name: "Phone", type: "enrichment", operation: "find_phone", position: 0 }).returning();
     const rows = (await db.insert(workbookRows).values(Array.from({ length: 5 }, (_, i) => ({ workbookId: book!.id, position: i }))).returning()).map((r) => r.id);
     const run = async (max = 1_000) => (await db.insert(workbookRuns).values({ workbookId: book!.id, columnId: column!.id, scope: "all", status, maxCredits: max, startedBy: owner }).returning())[0]!.id;
-    return { workspaceId, rows, runId: await run(), run };
+    return { workspaceId, owner, rows, runId: await run(), run };
   }
   const found = { operation: "find_phone" as const, status: "found" as const, credits: 10 };
   const holdRow = async (id: string) => (await db.select().from(creditHolds).where(eq(creditHolds.id, id)))[0]!;
+  const releasesOf = (holdId: string) => db.select({ actorType: auditLogs.actorType, actorId: auditLogs.actorId, after: auditLogs.afterState }).from(auditLogs).where(and(eq(auditLogs.entityId, holdId), eq(auditLogs.action, "workbook.credit_hold.released")));
 
   it("is seen by another instance, as after a restart or in another process", async () => {
     const s = await scene(100);
@@ -208,10 +209,38 @@ maybe("shared workbook credit holds (Postgres)", () => {
     const holds = createSharedWorkbookCreditHolds(db);
     const hold = await holds.reserve({ workspaceId: s.workspaceId, runId: s.runId, chunk: 1, amount: 30 });
     const other = await holds.reserve({ workspaceId: s.workspaceId, runId: await s.run(), chunk: 1, amount: 10 });
-    expect(await holds.releaseRun(s.runId)).toEqual([{ holdId: hold.holdId, released: 30 }]);
-    expect(await holds.releaseRun(s.runId)).toEqual([]);
+    const by = { cause: "cancelled" as const, userId: s.owner };
+    expect(await holds.releaseRun(s.runId, by)).toEqual([{ holdId: hold.holdId, released: 30 }]);
+    expect(await holds.releaseRun(s.runId, by)).toEqual([]);
     expect((await holdRow(other.holdId!)).status).toBe("held");
     expect(await availableCredits(db, s.workspaceId)).toEqual({ balance: 100, held: 10, available: 90 });
+  });
+
+  it("records who or what freed a hold that its own block did not settle, once", async () => {
+    const s = await scene(100);
+    const holds = createSharedWorkbookCreditHolds(db);
+    const reserve = async (runId: string, chunk = 1) => (await holds.reserve({ workspaceId: s.workspaceId, runId, chunk, amount: 20 })).holdId!;
+
+    const settled = await reserve(s.runId);
+    await holds.release(settled);
+    expect(await releasesOf(settled)).toEqual([]);
+
+    const cancelled = await reserve(await s.run());
+    await holds.commit(cancelled, { rowId: s.rows[0]!, result: found });
+    const runId = (await holdRow(cancelled)).runId!;
+    await holds.releaseRun(runId, { cause: "cancelled", userId: s.owner });
+    await holds.release(cancelled);
+    expect(await releasesOf(cancelled)).toEqual([{ actorType: "user", actorId: s.owner, after: { runId, chunk: 1, cause: "cancelled", reserved: 20, charged: 10, released: 10 } }]);
+
+    const dead = await reserve(s.runId, 2);
+    await holds.releaseEarlier(s.runId, 3);
+    expect(await releasesOf(dead)).toMatchObject([{ actorType: "system", actorId: null, after: { cause: "taken_over", released: 20 } }]);
+
+    // A clock in 2000, as above: this sweep must not reach other test files' holds.
+    const old = await reserve(s.runId, 3);
+    await db.update(creditHolds).set({ expiresAt: new Date("2000-01-01T00:00:00Z") }).where(eq(creditHolds.id, old));
+    await createSharedWorkbookCreditHolds(db, { now: () => new Date("2000-01-02T00:00:00Z") }).releaseExpired();
+    expect(await releasesOf(old)).toMatchObject([{ actorType: "system", actorId: null, after: { cause: "expired", released: 20 } }]);
   });
 
   it("gives one workspace no way to another's run, hold or balance", async () => {

@@ -53,7 +53,7 @@ Lock order everywhere: run row, wallet row, hold row.
 
 - Holds have no API of their own. A reservation requires the run to belong to the workspace; another workspace's run id answers exactly as a run that does not exist. A charge checks that run, row and column are the hold's workspace's.
 - Run routes are scoped by workbook and workspace (404). Public API functions refuse workbook holds.
-- Every charge is a ledger entry naming workspace, workbook, run, row, column and member. Every hold row is kept, with amount, charged, status, member and times. Run start, pause, resume and cancel are in the audit log. Releases by a takeover, a cancel or the sweeper are logged with the hold id. A hold row does not record *who* released it.
+- Every charge is a ledger entry naming workspace, workbook, run, row, column and member. Every hold row is kept, with amount, charged, status, member and times. Run start, pause, resume and cancel are in the audit log. A hold freed by anyone but the worker of its block (cancel, pause, takeover, expiry) is also written to the audit log in the same transaction as `workbook.credit_hold.released`, with the run, block, cause, amounts and the member who stopped the run, or `system`. It is not shown in the workbook activity feed. A block settled by its own worker is recorded by the hold row and the ledger.
 - Provider errors reach customers as neutral reasons; no hold or balance detail is added to them.
 
 ## Reconciliation (WB2-111)

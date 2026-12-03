@@ -1,9 +1,11 @@
-import { and, eq, gt, like, lt, lte, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, eq, gt, like, lt, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { activeHoldTotal, lockWallet } from "./api-credits.service.js";
+import { writeCopsAudit } from "./cops-platform.service.js";
 import { assertSubscriptionAllowsUse } from "./cops-subscription-access.js";
 import { chargeWorkbookCell, findCellCharge } from "./workbook-billing.service.js";
-import type { WorkbookCreditHolds, WorkbookHold } from "./workbook-credit-holds.js";
+import type { StoppedBy, WorkbookCreditHolds, WorkbookHold } from "./workbook-credit-holds.js";
 import { assertWithinWorkbookLimits } from "./workbook-credit-limits.service.js";
 import { WorkbookV2Error } from "./workbook-v2.service.js";
 
@@ -14,6 +16,9 @@ import { WorkbookV2Error } from "./workbook-v2.service.js";
  * credits (amount - charged) count against the wallet for every process, the public API included.
  *
  * Which environments may use it is decided in `workbook-credit-holds.ts`.
+ *
+ * A hold freed by anyone but the worker of its block is audited in the same transaction: the row itself says when it
+ * was settled, not by whom or why.
  *
  * Lock order, as everywhere: the run row (where one is locked), then the wallet row, then the hold row.
  */
@@ -39,28 +44,57 @@ async function lockHold(tx: Db, holdId: string) {
   return hold!;
 }
 
+interface FreedHold {
+  id: string;
+  workspaceId: string;
+  runId: string;
+  chunk: number;
+  amount: number;
+  charged: number;
+}
+
+async function auditRelease(tx: Db, hold: FreedHold, by: StoppedBy | { cause: "taken_over" | "expired" }, at: Date) {
+  const stopped = "userId" in by ? by : null;
+  await writeCopsAudit(tx, {
+    tenantId: hold.workspaceId,
+    actor: !stopped ? { type: "system", id: null } : stopped.userId ? { type: "user", id: stopped.userId } : { type: "integration", id: null },
+    entityType: "credit_hold",
+    entityId: hold.id,
+    action: "workbook.credit_hold.released",
+    after: { runId: hold.runId, chunk: hold.chunk, cause: by.cause, reserved: hold.amount, charged: hold.charged, released: hold.amount - hold.charged },
+    correlationId: stopped?.requestId || randomUUID(),
+    sourceChannel: stopped ? "api" : "worker",
+    occurredAt: at,
+  });
+}
+
 export function createSharedWorkbookCreditHolds(db: Db, options: { now?: () => Date } = {}): WorkbookCreditHolds {
   const now = options.now ?? (() => new Date());
   const until = () => new Date(now().getTime() + WORKBOOK_HOLD_TTL_MS);
 
-  async function release(holdId: string) {
+  async function settle(holdId: string, by?: StoppedBy | { cause: "taken_over" }) {
     return db.transaction(async (rawTx) => {
       const tx = rawTx as unknown as Db;
       const hold = await lockHold(tx, holdId);
-      if (hold.status !== "held") return { released: 0 };
-      await tx.update(creditHolds).set({ status: hold.charged > 0 ? "committed" : "released", settledAt: now() }).where(eq(creditHolds.id, hold.id));
+      if (hold.status !== "held") return null;
+      const at = now();
+      await tx.update(creditHolds).set({ status: hold.charged > 0 ? "committed" : "released", settledAt: at }).where(eq(creditHolds.id, hold.id));
+      if (by) await auditRelease(tx, { ...hold, runId: hold.runId!, chunk: hold.chunk! }, by, at);
       return { released: hold.amount - hold.charged };
     });
   }
 
   /** Every unsettled hold of a run, or only those of blocks before `before`. */
-  async function releaseOfRun(runId: string, before?: number) {
+  async function releaseOfRun(runId: string, by: StoppedBy | { cause: "taken_over" }, before?: number) {
     const left = await db
       .select({ holdId: creditHolds.id })
       .from(creditHolds)
       .where(and(eq(creditHolds.source, "workbook"), eq(creditHolds.runId, runId), eq(creditHolds.status, "held"), ...(before === undefined ? [] : [lt(creditHolds.chunk, before)])));
     const released: Array<{ holdId: string; released: number }> = [];
-    for (const { holdId } of left) released.push({ holdId, ...(await release(holdId)) });
+    for (const { holdId } of left) {
+      const freed = await settle(holdId, by);
+      if (freed) released.push({ holdId, ...freed });
+    }
     return released;
   }
 
@@ -154,10 +188,10 @@ export function createSharedWorkbookCreditHolds(db: Db, options: { now?: () => D
       });
     },
 
-    release,
+    release: async (holdId) => (await settle(holdId)) ?? { released: 0 },
 
-    releaseRun: (runId) => releaseOfRun(runId),
-    releaseEarlier: (runId, chunk) => releaseOfRun(runId, chunk),
+    releaseRun: (runId, by) => releaseOfRun(runId, by),
+    releaseEarlier: (runId, chunk) => releaseOfRun(runId, { cause: "taken_over" }, chunk),
 
     /** A block that is still being worked keeps its hold, however long it takes and whether or not anything is found. */
     async extend(holdId) {
@@ -167,22 +201,31 @@ export function createSharedWorkbookCreditHolds(db: Db, options: { now?: () => D
     /** Frees holds past their expiry, except those of a run a worker still holds the lease of. */
     async releaseExpired() {
       const at = now();
-      const rows = (await db.execute(sql`
-        update ${creditHolds} h
-        set status = case when h.charged > 0 then 'committed' else 'released' end, settled_at = ${at.toISOString()}::timestamptz
-        where h.id in (
-          select c.id from ${creditHolds} c
-          where c.source = 'workbook' and c.status = 'held' and c.expires_at <= ${at.toISOString()}::timestamptz
-            and not exists (
-              select 1 from ${workbookRuns} r
-              where r.id = c.run_id and r.status = 'running' and r.lease_expires_at > ${at.toISOString()}::timestamptz
-            )
-          limit 500
-          for update skip locked
-        ) and h.status = 'held'
-        returning h.id, h.run_id, h.amount - h.charged as released
-      `)) as unknown as Array<{ id: string; run_id: string; released: number }>;
-      return rows.map((r) => ({ holdId: r.id, runId: r.run_id, released: Number(r.released) }));
+      return db.transaction(async (rawTx) => {
+        const tx = rawTx as unknown as Db;
+        const rows = (await tx.execute(sql`
+          update ${creditHolds} h
+          set status = case when h.charged > 0 then 'committed' else 'released' end, settled_at = ${at.toISOString()}::timestamptz
+          where h.id in (
+            select c.id from ${creditHolds} c
+            where c.source = 'workbook' and c.status = 'held' and c.expires_at <= ${at.toISOString()}::timestamptz
+              and not exists (
+                select 1 from ${workbookRuns} r
+                where r.id = c.run_id and r.status = 'running' and r.lease_expires_at > ${at.toISOString()}::timestamptz
+              )
+            limit 500
+            for update skip locked
+          ) and h.status = 'held'
+          returning h.id, h.workspace_id, h.run_id, h.chunk, h.amount, h.charged
+        `)) as unknown as Array<{ id: string; workspace_id: string; run_id: string; chunk: number; amount: number; charged: number }>;
+        const freed: Array<{ holdId: string; runId: string; released: number }> = [];
+        for (const r of rows) {
+          const hold = { id: r.id, workspaceId: r.workspace_id, runId: r.run_id, chunk: Number(r.chunk), amount: Number(r.amount), charged: Number(r.charged) };
+          await auditRelease(tx, hold, { cause: "expired" }, at);
+          freed.push({ holdId: hold.id, runId: hold.runId, released: hold.amount - hold.charged });
+        }
+        return freed;
+      });
     },
 
     /** Every unsettled workbook hold, whichever process made it, for the nightly reconciliation (WB2-111). */

@@ -1,5 +1,5 @@
 {
-  "measuredAt": "2026-12-03T16:46:32.658Z",
+  "measuredAt": "2026-12-03T17:25:55.726Z",
   "environment": "local, non-production: built API with its queue workers as a separate process, PostgreSQL, Redis; stand-in data providers; invented people",
   "passed": 8,
   "failed": 0,
@@ -146,7 +146,7 @@
           "stalled_run",
           "hold_expired"
         ],
-        "secondsToFinishAfterKill": 346,
+        "secondsToFinishAfterKill": 345,
         "previewMaximum": 150,
         "status": "completed",
         "creditsUsed": 105,

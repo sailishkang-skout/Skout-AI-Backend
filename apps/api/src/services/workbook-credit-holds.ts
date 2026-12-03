@@ -30,20 +30,28 @@ export interface WorkbookCreditHolds {
   release(holdId: string): Promise<{ released: number }>;
   /**
    * Releases everything a run still holds. Only for a run that can deliver nothing more with those holds: it was
-   * cancelled, or it was paused while no worker held it.
+   * cancelled, or it was paused while no worker held it. Each release is audited, naming who stopped the run.
    */
-  releaseRun(runId: string): Promise<Array<{ holdId: string; released: number }>>;
+  releaseRun(runId: string, by: StoppedBy): Promise<Array<{ holdId: string; released: number }>>;
   /**
    * Releases what earlier blocks of a run still hold. For the worker that has just taken the run's lease: whoever took
-   * those blocks has died or lost the run, and can deliver nothing more.
+   * those blocks has died or lost the run, and can deliver nothing more. Each release is audited.
    */
   releaseEarlier(runId: string, chunk: number): Promise<Array<{ holdId: string; released: number }>>;
-  /** Releases holds past their expiry, except those of a run a worker still holds the lease of. */
+  /** Releases holds past their expiry, except those of a run a worker still holds the lease of. Each release is audited. */
   releaseExpired(): Promise<Array<{ holdId: string; runId: string; released: number }>>;
   /** Keeps a hold alive while its block of rows is still being worked, whether or not anything is found. */
   extend(holdId: string): Promise<void>;
   /** Holds not yet settled, whichever process made them, for the nightly reconciliation (WB2-111). */
   openHolds(): Promise<OpenHold[]>;
+}
+
+/** The cancel or pause that freed a run's holds. */
+export interface StoppedBy {
+  cause: "cancelled" | "paused";
+  /** Null for a caller that is not a user. */
+  userId: string | null;
+  requestId?: string;
 }
 
 export interface OpenHold {

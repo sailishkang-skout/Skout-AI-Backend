@@ -14,7 +14,7 @@ import { sameCellValue } from "./workbook-cell-compare.js";
 import { recordCellChanges, trackingCellChanges } from "./workbook-cell-changes.js";
 import { cellFromResult } from "./workbook-cell-provenance.js";
 import { conditionHolds } from "./workbook-conditions.js";
-import type { WorkbookCreditHolds } from "./workbook-credit-holds.js";
+import type { StoppedBy, WorkbookCreditHolds } from "./workbook-credit-holds.js";
 import type { InputMapping } from "./workbook-inputs.js";
 import type { ProviderThrottle } from "./workbook-provider-throttle.js";
 import { findReusable, type Reused, type ReuseRule } from "./workbook-reuse.service.js";
@@ -343,6 +343,20 @@ async function refuseMutualWaiting(tx: Db, workbookId: string, columnId: string,
   }
 }
 
+/** Frees a stopped run's holds, unless a worker still holds a paused run and may charge the row it is finishing. */
+async function releaseRunHolds(db: Db, holds: WorkbookCreditHolds, runId: string, by: StoppedBy) {
+  if (by.cause === "paused") {
+    const [run] = await db.select({ until: workbookRuns.leaseExpiresAt }).from(workbookRuns).where(eq(workbookRuns.id, runId));
+    if (run?.until && run.until > new Date()) return;
+  }
+  try {
+    for (const left of await holds.releaseRun(runId, by)) log.info("released a stopped run's hold", { runId, holdId: left.holdId, released: left.released, cause: by.cause });
+  } catch (error) {
+    // The sweeper releases it when it expires; the run is stopped either way.
+    log.warn("could not release a stopped run's hold", { runId, error: error instanceof Error ? error.message : "unknown" });
+  }
+}
+
 export type RunAction = "pause" | "resume" | "cancel";
 
 /** Pause, resume or cancel. Finished cells are always kept. */
@@ -401,7 +415,7 @@ export async function controlRun(db: Db, deps: { queue: RunQueue; holds: Workboo
   });
   // Credits of a run that can deliver nothing more with them are free at once, also when its worker has died: a
   // cancelled run always; a paused one unless a worker still holds it and may charge the row it is finishing.
-  if (action !== "resume" && deps.holds) await releaseRunHolds(db, deps.holds, runId, action);
+  if (action !== "resume" && deps.holds) await releaseRunHolds(db, deps.holds, runId, { cause: action === "pause" ? "paused" : "cancelled", userId: actor.userId, requestId: actor.requestId });
   // A cancelled run is over: a worker tells the person who started it (WB2-056). The sweeper does if this fails.
   // Not waited for: cancelling must not hang on a queue that is down.
   if (action === "cancel") void deps.queue.enqueue({ runId, workspaceId: actor.workspaceId }).catch(() => {});
@@ -410,19 +424,6 @@ export async function controlRun(db: Db, deps: { queue: RunQueue; holds: Workboo
     for (const delay of [undefined, RESUME_RETRY_MS]) await deps.queue.enqueue({ runId, workspaceId: actor.workspaceId }, delay).catch(() => {});
   }
   return getRun(db, actor.workspaceId, workbookId, runId);
-}
-
-async function releaseRunHolds(db: Db, holds: WorkbookCreditHolds, runId: string, action: "pause" | "cancel") {
-  if (action === "pause") {
-    const [run] = await db.select({ until: workbookRuns.leaseExpiresAt }).from(workbookRuns).where(eq(workbookRuns.id, runId));
-    if (run?.until && run.until > new Date()) return;
-  }
-  try {
-    for (const left of await holds.releaseRun(runId)) log.info("released a stopped run's hold", { runId, holdId: left.holdId, released: left.released, action });
-  } catch (error) {
-    // The sweeper releases it when it expires; the run is stopped either way.
-    log.warn("could not release a stopped run's hold", { runId, error: error instanceof Error ? error.message : "unknown" });
-  }
 }
 
 /** Gives back the AI allowance counted for rows that will never get their answer. */
