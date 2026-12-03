@@ -1,5 +1,5 @@
 {
- "engineSha256": "9fd73333661f73a81e14b4f5e2b37e8f9079b3b3e5844beab58334ca6f702925",
+ "engineSha256": "5ea90e9c5dfb20d32a401e3a19ba88d4250cf46987454da92a31bb9788e7c693",
  "columns": [
   "a",
   "b",
@@ -2059,6 +2059,238 @@
    "expected": {
     "ok": true,
     "value": null
+   }
+  },
+  {
+   "name": "seniority VP is at least vp",
+   "config": {
+    "fn": "if_then_else",
+    "condition": {
+     "match": "all",
+     "rules": [
+      {
+       "columnId": "s",
+       "op": "seniority_at_least",
+       "value": "vp"
+      }
+     ]
+    },
+    "then": {
+     "value": "yes"
+    },
+    "else": {
+     "value": "no"
+    }
+   },
+   "cells": {
+    "s": "VP"
+   },
+   "expected": {
+    "ok": true,
+    "value": "yes"
+   }
+  },
+  {
+   "name": "seniority 'Vice President' is at least vp",
+   "config": {
+    "fn": "if_then_else",
+    "condition": {
+     "match": "all",
+     "rules": [
+      {
+       "columnId": "s",
+       "op": "seniority_at_least",
+       "value": "vp"
+      }
+     ]
+    },
+    "then": {
+     "value": "yes"
+    },
+    "else": {
+     "value": "no"
+    }
+   },
+   "cells": {
+    "s": "Vice President"
+   },
+   "expected": {
+    "ok": true,
+    "value": "yes"
+   }
+  },
+  {
+   "name": "seniority C-level is at least vp",
+   "config": {
+    "fn": "if_then_else",
+    "condition": {
+     "match": "all",
+     "rules": [
+      {
+       "columnId": "s",
+       "op": "seniority_at_least",
+       "value": "vp"
+      }
+     ]
+    },
+    "then": {
+     "value": "yes"
+    },
+    "else": {
+     "value": "no"
+    }
+   },
+   "cells": {
+    "s": "C-level"
+   },
+   "expected": {
+    "ok": true,
+    "value": "yes"
+   }
+  },
+  {
+   "name": "seniority Founder is at least vp",
+   "config": {
+    "fn": "if_then_else",
+    "condition": {
+     "match": "all",
+     "rules": [
+      {
+       "columnId": "s",
+       "op": "seniority_at_least",
+       "value": "vp"
+      }
+     ]
+    },
+    "then": {
+     "value": "yes"
+    },
+    "else": {
+     "value": "no"
+    }
+   },
+   "cells": {
+    "s": "Founder"
+   },
+   "expected": {
+    "ok": true,
+    "value": "yes"
+   }
+  },
+  {
+   "name": "seniority Director is not at least vp",
+   "config": {
+    "fn": "if_then_else",
+    "condition": {
+     "match": "all",
+     "rules": [
+      {
+       "columnId": "s",
+       "op": "seniority_at_least",
+       "value": "vp"
+      }
+     ]
+    },
+    "then": {
+     "value": "yes"
+    },
+    "else": {
+     "value": "no"
+    }
+   },
+   "cells": {
+    "s": "Director"
+   },
+   "expected": {
+    "ok": true,
+    "value": "no"
+   }
+  },
+  {
+   "name": "seniority unknown word is not at least vp",
+   "config": {
+    "fn": "if_then_else",
+    "condition": {
+     "match": "all",
+     "rules": [
+      {
+       "columnId": "s",
+       "op": "seniority_at_least",
+       "value": "vp"
+      }
+     ]
+    },
+    "then": {
+     "value": "yes"
+    },
+    "else": {
+     "value": "no"
+    }
+   },
+   "cells": {
+    "s": "Wizard"
+   },
+   "expected": {
+    "ok": true,
+    "value": "no"
+   }
+  },
+  {
+   "name": "seniority empty is not at least vp",
+   "config": {
+    "fn": "if_then_else",
+    "condition": {
+     "match": "all",
+     "rules": [
+      {
+       "columnId": "s",
+       "op": "seniority_at_least",
+       "value": "vp"
+      }
+     ]
+    },
+    "then": {
+     "value": "yes"
+    },
+    "else": {
+     "value": "no"
+    }
+   },
+   "cells": {
+    "s": ""
+   },
+   "expected": {
+    "ok": true,
+    "value": "no"
+   }
+  },
+  {
+   "name": "seniority number is not at least vp",
+   "config": {
+    "fn": "if_then_else",
+    "condition": {
+     "match": "all",
+     "rules": [
+      {
+       "columnId": "s",
+       "op": "seniority_at_least",
+       "value": "vp"
+      }
+     ]
+    },
+    "then": {
+     "value": "yes"
+    },
+    "else": {
+     "value": "no"
+    }
+   },
+   "cells": {
+    "s": 7
+   },
+   "expected": {
+    "ok": true,
+    "value": "no"
    }
   }
  ],

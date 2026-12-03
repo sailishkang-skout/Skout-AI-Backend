@@ -104,7 +104,9 @@ export class IntegrationService {
         creditDiscount:
           meta.category === "messaging"
             ? "Powers LinkedIn & WhatsApp sends in sequences and Deliverability"
-            : meta.category === "gtm_import"
+            : meta.id === "pipedrive"
+              ? "Import into workbooks and push workbook rows once connected"
+              : meta.category === "gtm_import"
               ? "Browse and import your Apollo sequences from Settings → Integrations once connected"
               : "25% off Skout credits when your key is used",
         dsnHint,

@@ -22,7 +22,7 @@ const base = loadEnv();
 const hasDatabase = Boolean(base.DATABASE_URL);
 const URL_BASE = "/api/v1/workbooks-v2";
 const MISSING = "00000000-0000-4000-8000-0000000000ff";
-const { entitlements, auditLogs, workbooks, workbookColumns, workbookRows, workbookRuns, crmConnections } = schema;
+const { entitlements, auditLogs, workbooks, workbookColumns, workbookRows, workbookRuns, crmConnections, workspaceIntegrations } = schema;
 
 interface Event {
   id: string;
@@ -405,7 +405,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 activity log", () => {
     const source = await input(u, wb, "Name");
     let columnId = source;
     if (opts.operation === "push_to_crm") {
-      await db.insert(crmConnections).values({ workspaceId: u.workspaceId, provider: opts.provider ?? "salesforce" }).onConflictDoNothing();
+      // Pipedrive is connected with a saved API token; the others with a CRM connection record.
+      if (opts.provider === "pipedrive") await db.insert(workspaceIntegrations).values({ workspaceId: u.workspaceId, provider: "pipedrive", encryptedApiKey: "not-a-real-key", keyHint: "…0000", status: "active" }).onConflictDoNothing();
+      else await db.insert(crmConnections).values({ workspaceId: u.workspaceId, provider: opts.provider ?? "salesforce" }).onConflictDoNothing();
       columnId = await column(u, wb, { name: "Push", type: "action", operation: "push_to_crm", config: { provider: opts.provider ?? "salesforce", object: "contact", mapping: [{ crmField: "email", columnId: source }] } });
     }
     const [run] = await db

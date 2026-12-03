@@ -285,7 +285,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRM import", () => {
       expect(mine.json().data).toEqual([
         { provider: "hubspot", label: "HubSpot", status: "connected", objects: ["contact", "company"] },
         { provider: "salesforce", label: "Salesforce", status: "not_available", objects: [] },
-        { provider: "pipedrive", label: "Pipedrive", status: "not_available", objects: [] },
+        { provider: "pipedrive", label: "Pipedrive", status: "not_connected", objects: ["contact", "company"] },
       ]);
       expect(mine.body).not.toContain(u.token);
       const theirs = await workbook(other);
@@ -369,7 +369,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRM import", () => {
       expect(url.searchParams.get("scope")).not.toContain("companies");
     });
 
-    it.each(["salesforce", "pipedrive"])("offers nothing from %s, which has no connector", async (provider) => {
+    it.each(["salesforce"])("offers nothing from %s, which has no connector", async (provider) => {
       const u = await user();
       const b = await workbook(u);
       const answer = await refused(call(u, "GET", `/${b.id}/crm-sources/${provider}/contact`), 422, "CRM_NOT_AVAILABLE");

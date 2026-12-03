@@ -810,6 +810,18 @@ describe.skipIf(!hasDatabase)("Workbooks V2 AI, formulas and actions", () => {
       expect(await members(listId)).toEqual([emailId("ada@home.io")]);
     });
 
+    it("adds the people a Find work email column found, without being told which column (WB2-074)", async () => {
+      const u = await user();
+      const listId = await list(u);
+      const b = await book(u, ["Name", "Domain"], [["Ada", "acme.com"], ["Bo", "acme.com"]]);
+      const found = await b.add("Work email", { type: "enrichment", operation: "find_email", config: { inputs: { fullName: ref(b, "Name"), companyDomain: ref(b, "Domain") } } });
+      await db.insert(workbookCells).values({ workbookId: b.id, rowId: b.rows[0]!, columnId: found, state: "found", value: "ada@acme.com", foundVia: "skout" });
+      await db.insert(workbookCells).values({ workbookId: b.id, rowId: b.rows[1]!, columnId: found, state: "not_found" });
+      const id = await b.add("Add", { type: "action", operation: "add_to_list", config: { listId } });
+      expect(await run(u, b, id)).toMatchObject({ counts: { found: 1 } });
+      expect(await members(listId)).toEqual([emailId("ada@acme.com")]);
+    });
+
     it("keeps to its workspace, and stops if the list goes", async () => {
       const u = await user();
       const stranger = await user();
@@ -963,9 +975,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 AI, formulas and actions", () => {
       expect((await refused(good)).code).toBe("CRM_CONNECTION_REQUIRED");
       await connect();
       // Columns for these can only be saved against a connection record; Skout has no way to make a real one.
-      await db.insert(crmConnections).values(["salesforce", "pipedrive"].map((provider) => ({ workspaceId: u.workspaceId, provider, status: "connected" }) as typeof crmConnections.$inferInsert));
+      await db.insert(crmConnections).values(["salesforce"].map((provider) => ({ workspaceId: u.workspaceId, provider, status: "connected" }) as typeof crmConnections.$inferInsert));
       const mapping = [{ crmField: "email", ...ref(b, "Email") }];
-      for (const provider of ["salesforce", "pipedrive"]) {
+      for (const provider of ["salesforce"]) {
         expect((await refused(await push({ provider, object: "contact", mapping }, provider))).code).toBe("CRM_PROVIDER_UNAVAILABLE");
       }
       expect(await refused(await push({ provider: "hubspot", object: "contact", mapping: [...mapping, { crmField: "nope", ...ref(b, "Name") }] }, "Unknown"))).toMatchObject({ code: "INVALID_CRM_MAPPING", details: { fields: ["nope"] } });
