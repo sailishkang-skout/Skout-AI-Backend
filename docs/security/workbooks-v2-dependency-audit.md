@@ -1,6 +1,17 @@
 # Dependency audit (3 December 2026)
 
-Written for: reviewers and whoever owns the dependency upgrades. `pnpm audit --prod` against both repositories. **This audit does not pass.** Nothing was upgraded.
+Written for: reviewers and whoever owns the dependency upgrades. `pnpm audit --prod` against both repositories. **This audit does not pass.** The tables below are as first found; upgrades since are noted here.
+
+## Mail packages upgraded (3 December 2026, later the same day)
+
+`nodemailer` 10.6.3 (from 9.1.1; its one breaking change is the Node 20 minimum), `mailparser` 3.15.2 (brings `deepmerge-ts` 8) and `imapflow` 1.7.8. Backend `pnpm audit --prod` goes from 6 high to **3 high**, 0 critical.
+
+| Still open | Why |
+|---|---|
+| `xlsx` 0.18.5, two | no fixed release on npm; the vendor publishes fixed builds from its own site. Used to read files users upload for prospect import. Needs a security owner's choice: that build, or another library |
+| `zod` 3.25.76 | fixed only in zod 4, a migration of every schema |
+
+Checked locally against a GreenMail test server with the built API: a system email with an attachment, SMTP verification of an inbox, and IMAP polling with reply headers and non-ASCII subjects. Not checked: Gmail or Microsoft sign-in, a deployment.
 
 ## Frontend critical advisories: whether they appear to apply
 | Advisory | Precondition (from the advisory) | Here |
