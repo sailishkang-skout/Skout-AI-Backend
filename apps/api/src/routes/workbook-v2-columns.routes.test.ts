@@ -179,7 +179,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 columns routes", () => {
       expect((await columnsOf(wb)).map((c) => c.config)).toEqual(types.map((dataType) => ({ dataType })));
     });
 
-    it("adds every waterfall enrichment column", async () => {
+    it("adds every waterfall enrichment column something can fill", async () => {
       const u = await user();
       const wb = await book(u);
       const { ref } = await sources(u, wb);
@@ -198,17 +198,51 @@ describe.skipIf(!hasDatabase)("Workbooks V2 columns routes", () => {
       });
       expect(email).toMatchObject({ operation: "find_email", config: { maxCreditsPerRow: 3, condition: { match: "all" } } });
       const company = await add(u, wb, { type: "enrichment", operation: "company_data", config: { inputs: { companyDomain: ref("domain") }, fields: ["industry", "headcount"] } });
-      const profile = await add(u, wb, { type: "enrichment", operation: "linkedin_profile", config: { inputs: { linkedinUrl: ref("linkedin") } } });
       await add(u, wb, { type: "enrichment", operation: "verify_email", config: { inputs: { email: { columnId: email.id } } } });
       await add(u, wb, {
         type: "enrichment",
         operation: "find_phone",
-        config: { inputs: { linkedinUrl: ref("linkedin") }, quality: { phoneTypes: ["mobile"] }, condition: { rules: [{ columnId: profile.id, field: "seniority", op: "in", value: ["VP", "C-level"] }] } },
+        config: { inputs: { linkedinUrl: ref("linkedin") }, quality: { phoneTypes: ["mobile"] }, condition: { rules: [{ columnId: company.id, field: "headcount", op: "gt", value: 10 }] } },
       });
-      await add(u, wb, { type: "enrichment", operation: "company_domain", config: { inputs: { companyName: { columnId: company.id, field: "industry" } } } });
       expect((await columnsOf(wb)).filter((c) => c.type === "enrichment").map((c) => c.operation).sort()).toEqual(
-        ["company_data", "company_domain", "find_email", "find_phone", "linkedin_profile", "verify_email"]
+        ["company_data", "find_email", "find_phone", "verify_email"]
       );
+    });
+
+    it.each(["linkedin_profile", "company_domain"])("refuses a new %s column, which nothing can fill, and changes nothing", async (operation) => {
+      const u = await user();
+      const wb = await book(u);
+      const { ref } = await sources(u, wb);
+      const before = await snapshot(wb);
+      const config = operation === "company_domain" ? { inputs: { companyName: ref("name") } } : { inputs: { linkedinUrl: ref("linkedin") } };
+      const res = await post(u, wb, { name: "x", type: "enrichment", operation, config });
+      expect([res.statusCode, res.json().code]).toEqual([422, "COLUMN_OPERATION_UNAVAILABLE"]);
+      expect(res.json().details ?? res.json()).toMatchObject({ operation });
+      expect(await snapshot(wb)).toEqual(before);
+    });
+
+    it("keeps working with columns of those kinds that a workbook already has", async () => {
+      const u = await user();
+      const wb = await book(u);
+      const { ref, ids } = await sources(u, wb);
+      const [rowId] = await addRows(u, wb, [{ [ids.name]: "Ada Lovelace" }]);
+      // As made before these kinds stopped being offered.
+      const config = { inputs: { linkedinUrl: ref("linkedin") }, fields: ["title", "seniority"], waterfall: { steps: [{ source: "skout", enabled: true }] } };
+      const [profile] = await db.insert(workbookColumns).values({ workbookId: wb, name: "Profile", type: "enrichment", operation: "linkedin_profile", config, position: 6 }).returning();
+      await db.insert(workbookCells).values({ workbookId: wb, rowId: rowId!, columnId: profile!.id, state: "found", value: { title: "Countess", seniority: "VP" } });
+      const read = (await call(u, "GET", `/${wb}`)).json().data.columns as Column[];
+      expect(read.find((c) => c.id === profile!.id)).toMatchObject({ operation: "linkedin_profile", name: "Profile" });
+      const edited = await call(u, "PATCH", `/${wb}/columns/${profile!.id}`, { name: "Old profile", config: { inputs: { linkedinUrl: ref("linkedin") }, fields: ["title"] } });
+      expect(edited.statusCode, edited.body).toBe(200);
+      await add(u, wb, {
+        type: "enrichment",
+        operation: "find_phone",
+        config: { inputs: { linkedinUrl: ref("linkedin") }, condition: { rules: [{ columnId: profile!.id, field: "title", op: "has_value" }] } },
+      });
+      const copy = await call(u, "POST", `/${wb}/duplicate`, { includeRows: true });
+      expect(copy.statusCode, copy.body).toBe(201);
+      expect((await columnsOf(copy.json().data.id)).map((c) => c.operation)).toContain("linkedin_profile");
+      expect((await cellsOf(wb)).find((c) => c.columnId === profile!.id)).toMatchObject({ state: "found", value: { title: "Countess", seniority: "VP" } });
     });
 
     it("adds AI columns of every output type, with prompt references and web research", async () => {

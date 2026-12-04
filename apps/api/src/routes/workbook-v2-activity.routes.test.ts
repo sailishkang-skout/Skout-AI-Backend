@@ -22,7 +22,7 @@ const base = loadEnv();
 const hasDatabase = Boolean(base.DATABASE_URL);
 const URL_BASE = "/api/v1/workbooks-v2";
 const MISSING = "00000000-0000-4000-8000-0000000000ff";
-const { entitlements, auditLogs, workbooks, workbookColumns, workbookRows, workbookRuns, crmConnections } = schema;
+const { entitlements, auditLogs, workbooks, workbookColumns, workbookRows, workbookRuns, crmConnections, workspaceIntegrations } = schema;
 
 interface Event {
   id: string;
@@ -279,11 +279,11 @@ describe.skipIf(!hasDatabase)("Workbooks V2 activity log", () => {
       await ok(u, "PATCH", `/${wb}/columns/${formula}`, change);
       // A condition's keys come back from the database in another order than the one they were saved in.
       const conditional = { inputs: { companyName: { columnId: source } }, condition: { rules: [{ columnId: source, op: "equals", value: "Acme" }] } };
-      const lookup = await column(u, wb, { name: "Domain", type: "enrichment", operation: "company_domain", config: conditional });
+      const lookup = await column(u, wb, { name: "Domain", type: "enrichment", operation: "company_data", config: { ...conditional, fields: ["industry"] } });
       const after = await records(wb);
       await ok(u, "PATCH", `/${wb}/columns/${formula}`, change);
       await ok(u, "PATCH", `/${wb}/columns/${formula}`, { frozen: false, name: "Upper" });
-      await ok(u, "PATCH", `/${wb}/columns/${lookup}`, { config: conditional });
+      await ok(u, "PATCH", `/${wb}/columns/${lookup}`, { config: { ...conditional, fields: ["industry"] } });
       await ok(u, "POST", `/${wb}/columns/reorder`, { columnIds: [source, formula, lookup] });
       expect(await records(wb)).toEqual(after);
       // The two entries of one request can carry the same time, so their order between themselves is not fixed.
@@ -405,7 +405,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 activity log", () => {
     const source = await input(u, wb, "Name");
     let columnId = source;
     if (opts.operation === "push_to_crm") {
-      await db.insert(crmConnections).values({ workspaceId: u.workspaceId, provider: opts.provider ?? "salesforce" }).onConflictDoNothing();
+      // Pipedrive is connected with a saved API token; the others with a CRM connection record.
+      if (opts.provider === "pipedrive") await db.insert(workspaceIntegrations).values({ workspaceId: u.workspaceId, provider: "pipedrive", encryptedApiKey: "not-a-real-key", keyHint: "…0000", status: "active" }).onConflictDoNothing();
+      else await db.insert(crmConnections).values({ workspaceId: u.workspaceId, provider: opts.provider ?? "salesforce" }).onConflictDoNothing();
       columnId = await column(u, wb, { name: "Push", type: "action", operation: "push_to_crm", config: { provider: opts.provider ?? "salesforce", object: "contact", mapping: [{ crmField: "email", columnId: source }] } });
     }
     const [run] = await db

@@ -137,7 +137,7 @@ Columns are read with the workbook (`GET /:id`, in position order). Changing the
 
 | Method and path | Body | Success | Errors besides 401/403/422 validation |
 |---|---|---|---|
-| `POST /:id/columns` | `{ name, type, operation?, config?, position?, width?, hidden?, frozen? }` | `201 { data: Column, columns }` | `404`, `422 INVALID_COLUMN_CONFIG`, `COLUMN_ORDER_INVALID`, `COLUMN_LIMIT_EXCEEDED` (200 columns) |
+| `POST /:id/columns` | `{ name, type, operation?, config?, position?, width?, hidden?, frozen? }` | `201 { data: Column, columns }` | `404`, `422 INVALID_COLUMN_CONFIG`, `COLUMN_ORDER_INVALID`, `COLUMN_LIMIT_EXCEEDED` (200 columns), `COLUMN_OPERATION_UNAVAILABLE` (nothing can fill it) |
 | `PATCH /:id/columns/:columnId` | at least one of `{ name, config, width, hidden, frozen }` | `200 { data: Column, columns }` | `404`, `422 INVALID_COLUMN_CONFIG`, `409 COLUMN_IN_USE` |
 | `POST /:id/columns/reorder` | `{ columnIds, previousColumnIds? }` | `200 { data: Column[] }` | `404`, `409 COLUMN_ORDER_CONFLICT`, `422 COLUMN_ORDER_INVALID` |
 | `DELETE /:id/columns/:columnId` | | `200 { data: { id }, columns }` | `404`, `409 COLUMN_IN_USE` |
@@ -159,6 +159,10 @@ Columns are read with the workbook (`GET /:id`, in position order). Changing the
 A column is referred to as `{ "columnId" }`. Company data, LinkedIn profile and AI "fields" columns return several values, so add `"field"`: `{ "columnId", "field": "headcount" }`. Prompts embed `{{<columnId>}}` or `{{<columnId>.<field>}}`; anything else inside `{{ }}` is refused. A reference must be to another column of the same workbook, not an action column, without forming a circle, and of a readable kind (for example a number column cannot feed "Verify email"; text is accepted wherever a text-like value is read).
 
 A **condition** ("Only run if") is `{ match: "all" | "any", rules: [1–10] }`, each rule `{ columnId, field?, op, value }` with `is_empty`, `has_value` (no value), `equals`, `not_equals`, `contains`, `not_contains`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`.
+
+### Kinds that can't be added
+
+No data source can fill `linkedin_profile` or `company_domain` yet (`WORKBOOK_PROVIDERS_BY_OPERATION` in `@skout/shared`), so `POST /:id/columns` refuses them with `422 COLUMN_OPERATION_UNAVAILABLE`. Columns of those kinds already in a workbook are read, edited, duplicated and referred to as before, and keep their values. When an operation gets a source in that list the API accepts it again; the web app also marks the two `offered: false` in `ENRICHMENTS`, to be removed at the same time.
 
 ### `config` by type
 Unknown keys are refused, so settings of one type never pass as another's.
@@ -421,8 +425,11 @@ The answer:
 
 ## CRM import
 
-Contacts and companies from the workspace's own CRM connection. **Only HubSpot can be imported from**: Salesforce and
-Pipedrive have no connector in Skout, and are reported as `not_available`.
+Contacts and companies from the workspace's own CRM connection: HubSpot (its OAuth connection) or Pipedrive (people
+and organizations, with the API token saved in Settings → Integrations). Salesforce has no connector in Skout and is
+reported as `not_available`. Pipedrive's selections are its saved filters (`views.label` is `filter`); no filters are
+built here, and it does not say how many records a filter holds. Its rows keep `crmRef` `{ provider: "pipedrive",
+accountId: <Pipedrive company id>, object, id }`, so an import adds a record once and a push updates it.
 
 | Method and path (`/api/v1/workbooks-v2`) | Permission |
 | --- | --- |
@@ -581,7 +588,8 @@ and nothing is written to Google.
 Each member connects their **own** Google account within a workspace. The only permission asked for is
 `https://www.googleapis.com/auth/spreadsheets.readonly`. Google offers no permission that is both read-only and limited
 to chosen files, so this one can read any spreadsheet the person can; Skout reads only the one whose link they paste.
-Skout asks for no Drive access, so it can't list files.
+Skout asks for no Drive access, so it can't list files. The choice of scope awaits the security owner's confirmation
+(`../security/workbooks-v2-sheets-scope-decision.md`).
 
 | Method and path (`/api/v1`) | Answer |
 | --- | --- |
@@ -822,9 +830,15 @@ A row is removed when it is linked to one of the person's prospect ids, holds th
 of their addresses in an email column (or in any column, if it has no other address in an email column). A row about
 someone else that only mentions the address elsewhere keeps everything but that cell. Phone numbers and names remove
 nothing. Skipped-row reports lose the person's lines, uploads still awaiting confirmation that hold them are cancelled,
-and queued additions skip their prospect id. The DSAR answer adds `erasure: { rowsRemoved, cellsCleared, workbooks,
+and queued additions skip their prospect id, also in a batch a worker had already read. The DSAR answer adds `erasure: { rowsRemoved, cellsCleared, workbooks,
 reportsCleaned, previewsCancelled }`; the audit log records the same counts as `workbook.person.erased`.
 
-Not removed: text that merely contains the address; audit logs; saved `Idempotency-Key` answers (24 hours); and rows
-that an import already confirmed and still running adds afterwards (they are marked suppressed).
+Imports already confirmed and still running:
+
+- **Data subject erasure**: they screen what they still add against the erasure request.
+- **"Delete person"** keeps nothing to screen against, so imports that could add the person back are ended in the same
+  transaction, as `failed` with code `PERSON_DELETED`; the answer adds `workbookImportsStopped`. Which imports, and why,
+  is in `../security/workbooks-v2-deletion-during-import.md`.
+
+Not removed: text that merely contains the address; audit logs; and saved `Idempotency-Key` answers (24 hours).
 

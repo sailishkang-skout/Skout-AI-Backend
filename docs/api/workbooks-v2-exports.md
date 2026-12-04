@@ -32,3 +32,28 @@ status = queued | processing | ready | failed | cancelled | expired
 - **What erasure cannot reach**: a file already downloaded or being downloaded at that moment; an exported copy of a person who had been removed from the workbook before the erasure, if the file has no column that identifies them (it goes within 7 days); storage-level retention such as Cloud Storage soft delete (a deleted file stays restorable by a storage administrator for its retention time), backups or replication.
 - The workbook's activity log records each export as started, then completed, failed or cancelled, with the person, time, scope, column ids and row count (EXP-4); a download that broke off and was then repeated records both. Cell values are never recorded.
 - Exports cost no credits.
+
+## Accepting an export
+
+An export asked for is accepted, and a large one queued, within 5 seconds (`EXPORT_ACCEPT_TARGET_MS`; product decision on PRD §10, 4 December 2026). The limit covers acceptance only. Preparing the file and emailing the link have no such limit.
+
+- The request counts the rows (without sorting them), records the export and queues it. The queue is given 1 s to answer and 2.5 s to take the job.
+- A large export answers `201` with `status: "queued"`, then moves to `processing` and `ready` or `failed`; the app shows each, and that a link will be emailed.
+- If it can't be queued the answer is `503 EXPORTS_UNAVAILABLE`, nothing will be emailed, and the same request with the same `Idempotency-Key` can be sent again. The app offers "Try again".
+
+### Timing
+
+Structured log lines, ids and milliseconds only:
+
+| Message | Fields | Measures |
+|---|---|---|
+| `workbook export accepted` (a warning past 5 s) | `acceptMs`, `delivery`, `rows` | The request, to queued |
+| `workbook export queue_refused` | `afterMs` | A failed attempt |
+| `workbook export processed` | `waitedMs`, `processingMs` | Waiting in the queue; writing the file |
+| `workbook export emailed` | `emailMs`, `sinceRequestMs`, `sent` | Handing the link to the mail server. Delivery to the inbox is not measured |
+
+These are logs only; no columns were added to `workbook_exports`.
+
+### Known limit
+
+If Redis accepts connections but stops answering, **no** request is answered within 5 s: the API's global rate limiter (`plugins/security.ts`) waits on Redis without a time limit, before any route runs. Seen locally on 4 December 2026. Changing it affects every route and what happens to rate limits in an outage, so it was left.

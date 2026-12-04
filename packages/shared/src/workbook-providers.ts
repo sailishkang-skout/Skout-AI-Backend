@@ -19,6 +19,12 @@ export const WORKBOOK_PROVIDERS_BY_OPERATION: Record<WorkbookProviderOperation, 
   company_domain: [],
 };
 
+/**
+ * Whether a new column of this operation is offered: only where something can fill it. Adding a provider to the list
+ * above offers it again. Columns already made keep their settings and values either way.
+ */
+export const isOfferedWorkbookOperation = (operation: string) => (WORKBOOK_PROVIDERS_BY_OPERATION[operation as WorkbookProviderOperation]?.length ?? 0) > 0;
+
 /** Providers a workspace can connect with its own key (Settings → Data providers). */
 export const OWN_KEY_DATA_PROVIDERS = ["hunter", "millionverifier", "zerobounce", "neverbounce", "pdl", "datagma", "wiza", "kaspr", "lusha", "contactout", "cognism"] as const;
 

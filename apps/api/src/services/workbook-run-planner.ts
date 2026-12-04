@@ -330,7 +330,7 @@ export async function planRows(db: Db, context: RunContext, scope: RunScope, row
     }
     if (operation) {
       const lookups: ReuseRow[] = decided.flatMap(({ row, planned, inputs }) =>
-        planned.plannedAs === "run" && row.prospectId && inputs ? [{ rowId: row.id, prospectId: row.prospectId, inputs: inputs as ReuseRow["inputs"] }] : []
+        planned.plannedAs === "run" && inputs ? [{ rowId: row.id, prospectId: row.prospectId ?? null, inputs: inputs as ReuseRow["inputs"] }] : []
       );
       let reused = new Map<number, Reused>();
       if (lookups.length) {

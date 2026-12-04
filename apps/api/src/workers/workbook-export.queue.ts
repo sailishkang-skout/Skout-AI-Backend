@@ -6,8 +6,10 @@ import type { ExportQueue } from "../services/workbook-exports.service.js";
 /** Large workbook exports (WB2-090): those emailed as a link. */
 export const WORKBOOK_EXPORT_QUEUE = "skout-workbook-export";
 export const EXPORT_JOB_ATTEMPTS = 3;
-const ENQUEUE_TIMEOUT_MS = 5_000;
-const READY_TIMEOUT_MS = 2_000;
+// A request asks whether the queue answers, then queues. Together these stay well inside the five seconds an export is
+// to be accepted in (EXPORT_ACCEPT_TARGET_MS), leaving the rest for the database.
+export const READY_TIMEOUT_MS = 1_000;
+export const ENQUEUE_TIMEOUT_MS = 2_500;
 
 let queue: Queue<{ exportId: string }> | null = null;
 let override: ExportQueue | null = null;

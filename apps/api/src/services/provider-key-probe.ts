@@ -55,6 +55,11 @@ export async function probeProviderKey(provider: IntegrationProviderId, apiKey: 
       return ask("https://api.apollo.io/api/v1/auth/health", { headers: { "x-api-key": apiKey, accept: "application/json" }, redirect: "error", signal }, (b) =>
         b?.is_logged_in === true ? "valid" : b?.is_logged_in === false ? "invalid" : "unavailable"
       );
+    case "pipedrive":
+      // The token goes in a header, never an address. /users/me reads the account the token belongs to.
+      return ask("https://api.pipedrive.com/v1/users/me", { headers: { "x-api-token": apiKey, accept: "application/json" }, redirect: "error", signal }, (b) =>
+        b?.success === true ? "valid" : "unavailable"
+      );
     // Their keys can't be tested (UNTESTABLE_DATA_PROVIDERS); callers don't ask.
     case "kaspr":
     case "cognism":

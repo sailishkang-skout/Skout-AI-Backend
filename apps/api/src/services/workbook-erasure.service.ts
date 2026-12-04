@@ -101,17 +101,20 @@ export async function erasureSubject(db: Db, workspaceId: string, known: { email
   };
 }
 
-const isEmpty = (s: ErasureSubject) => !s.emails.length && !s.prospectIds.length && !s.linkedinKeys.length;
+export const isEmpty = (s: ErasureSubject) => !s.emails.length && !s.prospectIds.length && !s.linkedinKeys.length;
 
-interface Wanted {
+export interface Wanted {
   emails: Set<string>;
   keys: Set<string>;
   /** Prospect ids, which stored import records name people by. */
   ids?: Set<string>;
 }
 
+/** The forms a stored value may name the person by. */
+export const wantedOf = (subject: ErasureSubject): Wanted => ({ emails: new Set(subject.emails), keys: new Set(subject.linkedinKeys), ids: new Set(subject.prospectIds) });
+
 /** Whether one stored text names the person. */
-function names(subject: Wanted, text: string): boolean {
+export function names(subject: Wanted, text: string): boolean {
   if (subject.emails.has(lower(text)) || subject.ids?.has(text.trim())) return true;
   const key = subject.keys.size ? linkedinKey(text) : null;
   return key !== null && subject.keys.has(key);
@@ -346,12 +349,13 @@ function holds(value: unknown, subject: Wanted): boolean {
  * to be confirmed that holds them is cancelled and removed. Files cannot be part of a database transaction, so this is
  * done first; it throws if a file cannot be dealt with, and can be run again.
  *
- * An import already confirmed and still running is left to finish: what it adds is marked suppressed if the person is.
+ * Imports already confirmed are not dealt with here. A data subject erasure screens what they still add
+ * (`workbook-import-erasure.ts`); "Delete person" stops those that could add the person back (`workbook-import-deletion.ts`).
  */
 export async function eraseFromImportFiles(db: Db, storage: ImportStorage | null, workspaceId: string, subject: ErasureSubject): Promise<ImportFileCounts> {
   const totals: ImportFileCounts = { reportsCleaned: 0, previewsCancelled: 0, exportsRemoved: 0 };
   if (!storage || isEmpty(subject)) return totals;
-  const wanted: Wanted = { emails: new Set(subject.emails), keys: new Set(subject.linkedinKeys), ids: new Set(subject.prospectIds) };
+  const wanted = wantedOf(subject);
   const found = await db
     .select({ id: workbookImports.id, workbookId: workbookImports.workbookId, status: workbookImports.status, fileKey: workbookImports.fileKey, report: workbookImports.errorReportFile, preview: workbookImports.preview })
     .from(workbookImports)
@@ -471,12 +475,12 @@ export async function eraseFromExportsAfter(db: Db, storage: ImportStorage | nul
   if (!storage || isEmpty(subject)) return { exportsStopped: 0, exportsRemoved: 0 };
   // Stopped first: one that finishes before it is stopped has a file for the check below.
   const exportsStopped = await stopExportsBeingWritten(db, workspaceId);
-  const wanted: Wanted = { emails: new Set(subject.emails), keys: new Set(subject.linkedinKeys), ids: new Set(subject.prospectIds) };
+  const wanted = wantedOf(subject);
   return { exportsStopped, exportsRemoved: await removeExportsHolding(db, storage, workspaceId, wanted, changed) };
 }
 
 /** Counts of what an erasure removed, in the audit log. Nothing about who it was. */
-export async function auditErasure(db: Db, actor: ActivityActor & { userId: string }, source: { type: "dsar_request" | "person"; id: string }, counts: ErasureCounts & ImportFileCounts): Promise<void> {
+export async function auditErasure(db: Db, actor: ActivityActor & { userId: string }, source: { type: "dsar_request" | "person"; id: string }, counts: ErasureCounts & ImportFileCounts & { importsStopped?: number }): Promise<void> {
   await writeCopsAudit(db, {
     tenantId: actor.workspaceId,
     actor: { type: "user", id: actor.userId },

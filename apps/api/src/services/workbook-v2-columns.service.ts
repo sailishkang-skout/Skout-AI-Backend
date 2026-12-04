@@ -4,7 +4,9 @@ import { schema, scopedById, scopedTo, type Db } from "@skout/db";
 import { WorkbookV2Error, lockLiveWorkbook, type WorkbookActor, type WorkbookColumnDto } from "./workbook-v2.service.js";
 import { inputDataType, normalizeInputValue, type InputDataType } from "./workbook-cell-values.js";
 import { recordWorkbookActivity, type ActivityEntry } from "./workbook-activity-log.js";
+import { isOfferedWorkbookOperation } from "@skout/shared";
 import {
+  ENRICHMENT_OPERATIONS,
   hasReferenceCycle,
   mentions,
   parseColumnConfig,
@@ -113,7 +115,15 @@ async function targetProblems(db: Db, workspaceId: string, targets: ExternalTarg
     const [found] = await db.select({ id: lists.id }).from(lists).where(scopedById(lists, workspaceId, targets.listId)).limit(1);
     if (!found) problems.push({ path: "listId", message: "List not found" });
   }
-  if (targets.crmProvider) {
+  if (targets.crmProvider === "pipedrive") {
+    // Pipedrive is connected with the workspace's own API token, saved in Settings → Integrations.
+    const [found] = await db
+      .select({ id: workspaceIntegrations.id })
+      .from(workspaceIntegrations)
+      .where(scopedTo(workspaceIntegrations, workspaceId, eq(workspaceIntegrations.provider, "pipedrive"), eq(workspaceIntegrations.status, "active")))
+      .limit(1);
+    if (!found) problems.push({ path: "provider", message: "Add your Pipedrive API token in Settings → Integrations first" });
+  } else if (targets.crmProvider) {
     const [found] = await db
       .select({ id: crmConnections.id })
       .from(crmConnections)
@@ -249,7 +259,18 @@ async function assertWebhookResolves(config: unknown) {
   if (await resolvesToBlockedAddress(url, webhookNetwork)) throw invalidConfig([{ path: "url", message: "Must be a public address; this host resolves to a private or reserved one" }]);
 }
 
+/**
+ * A new enrichment column nothing could fill is refused (product decision, 4 December 2026). Only new ones: a column made
+ * before is still read, edited, duplicated with its workbook and read by other columns.
+ */
+function assertOperationOffered(input: NewColumn) {
+  const operation = input.operation ?? "";
+  if (input.type !== "enrichment" || !(ENRICHMENT_OPERATIONS as readonly string[]).includes(operation) || isOfferedWorkbookOperation(operation)) return;
+  throw new WorkbookV2Error("COLUMN_OPERATION_UNAVAILABLE", 422, "No data source can fill this kind of column yet, so it can't be added. Columns of this kind already in workbooks are kept.", { operation });
+}
+
 export async function addColumn(db: Db, actor: WorkbookActor, workbookId: string, input: NewColumn): Promise<ColumnChange> {
+  assertOperationOffered(input);
   if (input.type === "action" && input.operation === "send_to_webhook") await assertWebhookResolves(input.config);
   return withColumns(db, actor, workbookId, async (tx, columns) => {
     if (columns.length >= MAX_COLUMNS) {

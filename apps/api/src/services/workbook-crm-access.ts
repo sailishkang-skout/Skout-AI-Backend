@@ -10,6 +10,8 @@ import { ensureFreshTokens } from "./crm-export.runner.js";
 import { createHubSpotCredentialsStore } from "./hubspot-credentials.store.js";
 import { CrmSourceError, type CrmRecordSource } from "./crm-record-source.js";
 import { apolloContactSource } from "./import-adapters/apollo.adapter.js";
+import { pipedriveRecordSource } from "./import-adapters/pipedrive.source.js";
+import { PipedriveApiError, pipedriveAccount } from "./pipedrive.client.js";
 import { createIntegrationService } from "./integration.service.js";
 
 /**
@@ -88,10 +90,52 @@ function apolloAccess(db: Db, config: Env): CrmAccess {
   };
 }
 
+/**
+ * Pipedrive is connected with the workspace's own API token, saved in Settings → Integrations (WB2-023, WB2-064). The
+ * account is the Pipedrive company the token belongs to, so records are never matched across two companies.
+ */
+function pipedriveAccess(db: Db, config: Env): CrmAccess {
+  const connection = (workspaceId: string) => createIntegrationService(db, config).getProviderConnection(workspaceId, "pipedrive");
+  return {
+    source: () => pipedriveRecordSource,
+    label: () => "Pipedrive",
+    async status(workspaceId) {
+      const found = await connection(workspaceId);
+      if (!found) return "not_connected";
+      return found.status === "active" && found.apiKey ? "connected" : "needs_reauth";
+    },
+    expired: async () => {},
+    async open(workspaceId) {
+      const found = await connection(workspaceId);
+      if (!found) throw new CrmSourceError("not_connected");
+      if (found.status !== "active" || !found.apiKey) throw new CrmSourceError("reauth");
+      try {
+        return { accessToken: found.apiKey, accountId: await pipedriveAccountOf(found.apiKey) };
+      } catch (error) {
+        if (error instanceof PipedriveApiError && error.status === 401) throw new CrmSourceError("reauth");
+        if (error instanceof PipedriveApiError && error.status === 429) throw new CrmSourceError("rate_limited", error.retryAfterMs);
+        throw new CrmSourceError("unavailable");
+      }
+    },
+  };
+}
+
+/** Which Pipedrive company a token belongs to, remembered as `accountOf` does for connectors. */
+async function pipedriveAccountOf(token: string): Promise<string> {
+  const key = createHash("sha256").update(`pipedrive:${token}`).digest("hex");
+  const known = accounts.get(key);
+  if (known && known.until > Date.now()) return known.id;
+  const id = await pipedriveAccount(token);
+  if (accounts.size > 1_000) accounts.clear();
+  accounts.set(key, { id, until: Date.now() + ACCOUNT_KEPT_MS });
+  return id;
+}
+
 export function crmAccess(db: Db, config: Env): CrmAccess {
   const apollo = apolloAccess(db, config);
+  const pipedrive = pipedriveAccess(db, config);
   const crm = connectorAccess(db, config);
-  const of = (provider: string) => (provider === "apollo" ? apollo : crm);
+  const of = (provider: string) => (provider === "apollo" ? apollo : provider === "pipedrive" ? pipedrive : crm);
   return {
     source: (provider) => of(provider).source(provider),
     label: (provider) => of(provider).label(provider),
@@ -187,5 +231,12 @@ const APOLLO_MESSAGES: Partial<typeof MESSAGES> = {
   rejected: "Apollo refused the search. Change it and try again.",
 };
 
+const PIPEDRIVE_MESSAGES: Partial<typeof MESSAGES> = {
+  not_connected: "Pipedrive isn't connected. Add your Pipedrive API token in Settings → Integrations, then try again.",
+  reauth: "Pipedrive rejected the saved API token. It may have been changed. Save the current token in Settings → Integrations, then try again.",
+  scope: "The Pipedrive account can't use its API for this, which some Pipedrive plans don't allow. Check the plan, then try again.",
+  not_found: "That Pipedrive filter no longer exists. Choose it again.",
+};
+
 export const crmMessage = (provider: string, failure: CrmSourceError["failure"], label: string) =>
-  ((provider === "apollo" ? APOLLO_MESSAGES[failure] : undefined) ?? MESSAGES[failure]).replaceAll("{crm}", label);
+  ((provider === "apollo" ? APOLLO_MESSAGES[failure] : provider === "pipedrive" ? PIPEDRIVE_MESSAGES[failure] : undefined) ?? MESSAGES[failure]).replaceAll("{crm}", label);

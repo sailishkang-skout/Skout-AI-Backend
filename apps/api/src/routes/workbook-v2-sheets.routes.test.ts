@@ -1423,4 +1423,48 @@ describe.skipIf(!hasDatabase)("Workbooks V2 Google Sheets import", () => {
       expect(rows[4]!.from).toMatchObject({ type: "google_sheets" });
     });
   });
+
+  // ── Read-only access (product decision, 4 December 2026) ───────────────────
+
+  it("only ever reads from Google: importing and pulling send nothing that could change a spreadsheet", async () => {
+    const u = await user();
+    const b = await workbook(u);
+    const s = sheet(u, people(3));
+    await imported(u, b.id, s);
+    s.set(people(4));
+    await pulled(u, b.id);
+    const toSheets = google.calls.filter((c) => c.host === "sheets.googleapis.com");
+    expect(toSheets.length).toBeGreaterThan(0);
+    expect([...new Set(toSheets.map((c) => c.method))]).toEqual(["GET"]);
+  });
+
+  // ── A person deleted while a tab is being read (product decision, 4 December 2026) ──────────────────────────
+
+  describe("a person deleted in enrichment while a tab is being read for a pull", () => {
+    it("adds nothing from it and keeps no copy of it", async () => {
+      const u = await user();
+      const b = await workbook(u);
+      const s = sheet(u, people(3));
+      await imported(u, b.id, s);
+      s.set(people(5));
+      const sourceId = await sourceOf(u, b.id);
+      const prospectId = `sheet-gone-${suffix}`;
+      await db.insert(schema.prospectActivations).values({ workspaceId: u.workspaceId, prospectId, companyId: "co", snapshot: { prospectId, email: "p5@company5.com" } });
+      let gone = false;
+      google.onCall = async (c) => {
+        if (gone || !c.range?.includes("!A2:")) return;
+        gone = true;
+        const res = await send(u, "DELETE", `/enrichment/people/${prospectId}`);
+        expect(res.statusCode, res.body).toBe(200);
+        expect(res.json()).toMatchObject({ workbookImportsStopped: 1 });
+      };
+      const res = await pull(u, b.id, sourceId);
+      google.onCall = null;
+      expect(gone).toBe(true);
+      const done = await status(u, b.id, res.json().data.id);
+      expect(done).toMatchObject({ status: "failed", error: { code: "PERSON_DELETED" } });
+      expect(await names(b.id)).toEqual(["Person 1", "Person 2", "Person 3"]);
+      expect(await readdir(dir, { recursive: true }).then((files) => files.filter((f) => String(f).includes(done.id) && String(f).endsWith(".csv")))).toEqual([]);
+    });
+  });
 });

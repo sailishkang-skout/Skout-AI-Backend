@@ -3,6 +3,7 @@ import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 import { schema, scopedById, type Db } from "@skout/db";
 import type { SearchFilters } from "@skout/opensearch";
 import { WorkbookV2Error, findLiveWorkbook, getWorkspaceRowLimit, type WorkbookActor } from "./workbook-v2.service.js";
+import { lockAgainstErasure } from "./legacy-workbook-access.js";
 import { ImportFailure } from "./workbook-import-core.js";
 import { SYNC_ROW_LIMIT, assertRoomForAnotherImport, getImport, startImport, type ImportDto } from "./workbook-imports.service.js";
 import { insertItems, type ProspectPlan, type ProspectSourceType } from "./workbook-prospect-runner.js";
@@ -196,6 +197,8 @@ export async function addProspectsToWorkbook(
   try {
     await db.transaction(async (rawTx) => {
       const tx = rawTx as unknown as Db;
+      // A selection is fixed wholly before or wholly after anyone's deletion, which then finds it and blanks them.
+      await lockAgainstErasure(tx, actor.workspaceId, "copier");
       await tx.insert(workbookImports).values({
         id,
         workbookId,

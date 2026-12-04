@@ -101,11 +101,18 @@ interface Settings {
   object?: "contact" | "company";
 }
 
-/** The person-identifying columns of an action: those chosen, else those whose names and types say what they hold. */
+/**
+ * The person-identifying columns of an action: those chosen, else those whose names and types say what they hold. With
+ * no email among the inputs, the workbook's own Find work email column, if it has exactly one, gives the email: the
+ * addresses a run found are what the action is usually for (WB2-074).
+ */
 export function personColumns(config: Record<string, unknown>, columns: ReadonlyArray<ColumnShape>): Mapping {
   const chosen = (config as Settings).inputs;
   if (chosen && Object.keys(chosen).length) return chosen;
-  return { ...suggestInputs("find_email", columns).inputs, ...suggestInputs("company_data", columns).inputs, ...suggestInputs("verify_email", columns).inputs, ...suggestInputs("linkedin_profile", columns).inputs };
+  const suggested: Mapping = { ...suggestInputs("find_email", columns).inputs, ...suggestInputs("company_data", columns).inputs, ...suggestInputs("verify_email", columns).inputs, ...suggestInputs("linkedin_profile", columns).inputs };
+  const found = columns.filter((c) => c.type === "enrichment" && c.operation === "find_email");
+  if (!suggested.email && found.length === 1) suggested.email = { columnId: found[0]!.id };
+  return suggested;
 }
 
 /** Every column an action reads. */
@@ -145,8 +152,10 @@ export function actionInputs(
       if (value !== undefined) inputs[m.crmField] = value;
     }
     const sourced = row.crmRef?.provider === s.provider && row.crmRef?.object === s.object;
-    const keys = s.object === "company" ? ["domain"] : ["email"];
-    return sourced || keys.some((k) => inputs[k]) ? { ok: true, inputs } : { ok: false, code: "needs_match_key" };
+    // Pipedrive has no domain field: its organisations are found by name.
+    const key = s.object === "company" ? (s.provider === "pipedrive" ? "name" : "domain") : "email";
+    if (sourced || inputs[key]) return { ok: true, inputs };
+    return { ok: false, code: key === "name" ? "needs_match_name" : "needs_match_key" };
   }
   const mapping = personColumns(config, columns);
   const first = text(cells, mapping.firstName);
