@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { digestsEqual } from "../lib/api-key-crypto.js";
 
 /**
@@ -94,32 +94,4 @@ export function signedRequestHeaders(
     authorization: `${SIGNATURE_SCHEME} key=sk_${m[1]}_${m[2]}, ts=${ts}, nonce=${nonce}, sig=${sig}`,
     [CONTENT_SHA256_HEADER]: contentSha256,
   };
-}
-
-// --- The stored copy of the key ---------------------------------------------------------------------------------
-
-/** A key for the stored copies only, separate from the pepper's use in key digests. */
-function storageKey(pepper: string): Buffer {
-  return createHash("sha256").update(`skout-public-api-signing-key-v1:${pepper}`).digest();
-}
-
-/** AES-256-GCM; `v1:iv:tag:ciphertext` in base64url. */
-export function encryptSigningKey(key: string, pepper: string): string {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", storageKey(pepper), iv);
-  const data = Buffer.concat([cipher.update(key, "utf8"), cipher.final()]);
-  return ["v1", iv.toString("base64url"), cipher.getAuthTag().toString("base64url"), data.toString("base64url")].join(":");
-}
-
-/** The key, or null when the copy is missing, damaged or was made with another pepper. */
-export function decryptSigningKey(stored: string | null | undefined, pepper: string): string | null {
-  const [v, iv, tag, data] = (stored ?? "").split(":");
-  if (v !== "v1" || !iv || !tag || !data) return null;
-  try {
-    const decipher = createDecipheriv("aes-256-gcm", storageKey(pepper), Buffer.from(iv, "base64url"));
-    decipher.setAuthTag(Buffer.from(tag, "base64url"));
-    return Buffer.concat([decipher.update(Buffer.from(data, "base64url")), decipher.final()]).toString("utf8");
-  } catch {
-    return null;
-  }
 }

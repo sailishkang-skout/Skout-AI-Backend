@@ -17,7 +17,7 @@ import {
 import { generateApiKey, keyMatches } from "./cops-api-credentials.service.js";
 import { getAddonStatus } from "./public-api-addon.service.js";
 import { TEST_IP_ALLOWLIST } from "../test/sign-live-requests.js";
-import { decryptSigningKey } from "../public-api/signing.js";
+import { decryptApiKeyCopy, keyEncryptionRing, processKeyEncryptionRing } from "../public-api/key-encryption.js";
 
 const PEPPER = randomBytes(32).toString("base64");
 const DAY = 86_400_000;
@@ -92,9 +92,11 @@ maybe("public API key service (Postgres)", () => {
     const [row] = await db.select().from(schema.apiKeys).where(eq(schema.apiKeys.id, created.id));
     expect(JSON.stringify(row)).not.toContain(created.key);
     expect(JSON.stringify(row)).not.toContain(created.key.slice(21));
-    // F-6: the copy opens only with this pepper.
-    expect(decryptSigningKey(row!.signingKeyEnc, PEPPER)).toBe(created.key);
-    expect(decryptSigningKey(row!.signingKeyEnc, randomBytes(32).toString("base64"))).toBeNull();
+    // F-6: the copy opens only with API_KEY_ENCRYPTION_KEY, and carries its version.
+    expect(row!.signingKeyEnc).toMatch(/^k1:/);
+    expect(decryptApiKeyCopy(row!.signingKeyEnc, processKeyEncryptionRing()!)).toBe(created.key);
+    const other = keyEncryptionRing({ API_KEY_ENCRYPTION_KEY: randomBytes(32).toString("base64") })!;
+    expect(decryptApiKeyCopy(row!.signingKeyEnc, other)).toBeNull();
     const listed = await listPublicApiKeys(db, ws);
     expect(JSON.stringify(listed)).not.toContain(created.key);
     const ok = await verifyPublicApiKey(db, cfg, created.key);

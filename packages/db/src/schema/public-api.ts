@@ -46,7 +46,7 @@ export const apiKeys = pgTable(
     /** HMAC-SHA256(key, API_KEY_PEPPER). The key itself is never stored (KEY-4). */
     keyHmac: text("key_hmac").notNull(),
     /**
-     * The key, encrypted with a key derived from API_KEY_PEPPER, so the API can check request signatures
+     * The key, encrypted with API_KEY_ENCRYPTION_KEY ("k<version>:..."), so the API can check request signatures
      * (security review F-6). Null for keys created before signing; those can't sign and must be rotated.
      */
     signingKeyEnc: text("signing_key_enc"),

@@ -4,9 +4,9 @@
 # repository's workflows, as the deploy service account, tunnel to port 22. The SSH key is still needed on
 # top of that.
 #
-# After `terraform apply`, set these GitHub variables on the hetzner-staging environment (values from
-# `terraform output`): GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_DEPLOY_SERVICE_ACCOUNT, GCP_INSTANCE, GCP_ZONE.
-# Once a deploy has gone through the tunnel, drop 0.0.0.0/0 from admin_cidrs and apply again.
+# Apply with admin_cidrs = [] or a few /32s (0.0.0.0/0 is refused), then set these GitHub variables on the
+# hetzner-staging environment from `terraform output`: GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_DEPLOY_SERVICE_ACCOUNT,
+# GCP_INSTANCE, GCP_ZONE. Deploys fail at SSH until the variables are set. Steps: docs/ops/ssh-via-iap.md.
 
 resource "google_project_service" "iap" {
   service            = "iap.googleapis.com"

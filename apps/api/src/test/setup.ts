@@ -4,6 +4,7 @@
  * Falls back to the local docker-compose default when DATABASE_URL is not set.
  */
 import net from "node:net";
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config as dotenvConfig } from "dotenv";
@@ -28,6 +29,8 @@ for (const candidate of [path.join(root, ".env"), path.join(root, ".env.local")]
   dotenvConfig({ path: candidate, override: false });
 }
 if (authModeBeforeDotenv === undefined) delete process.env.AUTH_MODE;
+// F-6: public API keys are created with an encrypted copy. Tests use a random key for this process.
+if (!process.env.API_KEY_ENCRYPTION_KEY) process.env.API_KEY_ENCRYPTION_KEY = randomBytes(32).toString("base64");
 
 // analytics-events.ts has a module-level loadEnv() cache that bypasses
 // per-test app config overrides. Clear external service URLs so that cache

@@ -5,7 +5,8 @@ import { digestsEqual, hmacSha256Hex, newKeyPrefix, newKeySecret } from "../lib/
 import { HttpError } from "../utils/http.js";
 import { liveKeyBlock } from "./public-api-addon.service.js";
 import { notifyPublicKeyChange, type CachedKey } from "../lib/public-key-cache.js";
-import { decryptSigningKey, encryptSigningKey, signatureMatches, type SignedAuthorization } from "../public-api/signing.js";
+import { signatureMatches, type SignedAuthorization } from "../public-api/signing.js";
+import { decryptApiKeyCopy, encryptApiKeyCopy, processKeyEncryptionRing, type KeyEncryptionRing } from "../public-api/key-encryption.js";
 
 const { apiKeys, workspaceApiSettings, auditLogs, users } = schema;
 
@@ -17,7 +18,8 @@ const { apiKeys, workspaceApiSettings, auditLogs, users } = schema;
  * key is returned once, at creation or rotation. Every key expires within 90 days.
  *
  * Security review F-6: live keys sign their requests instead of sending the key, so the key is also kept
- * encrypted (signing.ts) for checking signatures. Every key needs an IP allowlist.
+ * encrypted with API_KEY_ENCRYPTION_KEY (key-encryption.ts) for checking signatures. Every key needs an IP
+ * allowlist.
  */
 export type ApiKeyType = "live" | "test";
 
@@ -49,6 +51,18 @@ export interface KeyServiceConfig {
   maxActiveKeys: number;
   /** Cached prefix lookup (PAPI-023); without it every verify reads the database. */
   lookup?: (prefix: string) => Promise<CachedKey | null>;
+  /** API_KEY_ENCRYPTION_KEY and friends; by default read from the environment (checked at startup). */
+  encryption?: KeyEncryptionRing | null;
+}
+
+function encryptionRing(cfg: KeyServiceConfig): KeyEncryptionRing | null {
+  return cfg.encryption === undefined ? processKeyEncryptionRing() : cfg.encryption;
+}
+
+function requireEncryption(cfg: KeyServiceConfig): KeyEncryptionRing {
+  const ring = encryptionRing(cfg);
+  if (!ring) throw new HttpError("The public API is not configured (API_KEY_ENCRYPTION_KEY missing)", 503);
+  return ring;
 }
 
 export interface KeyActor {
@@ -67,13 +81,10 @@ export function parsePublicApiKey(token: string): { type: ApiKeyType; prefix: st
   return m ? { type: m[1] as ApiKeyType, prefix: m[2]! } : null;
 }
 
-export function generatePublicApiKey(
-  type: ApiKeyType,
-  pepper: string
-): { key: string; prefix: string; hmac: string; signingKeyEnc: string } {
+export function generatePublicApiKey(type: ApiKeyType, pepper: string): { key: string; prefix: string; hmac: string } {
   const prefix = newKeyPrefix();
   const key = `sk_${type}_${prefix}_${newKeySecret(SECRET_BYTES)}`;
-  return { key, prefix, hmac: hmacSha256Hex(key, pepper), signingKeyEnc: encryptSigningKey(key, pepper) };
+  return { key, prefix, hmac: hmacSha256Hex(key, pepper) };
 }
 
 export function maskKey(type: string, prefix: string): string {
@@ -211,9 +222,10 @@ export async function verifySignedPublicApiKey(
   canonical: string,
   now = new Date()
 ): Promise<VerifyResult> {
-  const pepper = requirePepper(cfg);
+  requirePepper(cfg);
+  const ring = encryptionRing(cfg);
   const { row, addonEnabled } = await findKey(db, cfg, auth.prefix);
-  const key = row && row.type === auth.type ? decryptSigningKey(row.signingKeyEnc, pepper) : null;
+  const key = row && ring && row.type === auth.type ? decryptApiKeyCopy(row.signingKeyEnc, ring) : null;
   const matches = signatureMatches(key ?? DUMMY_SIGNING_KEY, canonical, auth.signature);
   const keyFound = Boolean(row && row.type === auth.type);
   if (!row || !key || !matches) return { ok: false, error: "authentication_failed", keyFound };
@@ -360,6 +372,7 @@ export async function createPublicApiKey(
   now = new Date()
 ): Promise<ApiKeyView & { key: string }> {
   const pepper = requirePepper(cfg);
+  const ring = requireEncryption(cfg);
   const name = input.name?.trim();
   if (!name || name.length > 100) throw new HttpError("Give the key a name (up to 100 characters)", 422);
   if (input.type !== "live" && input.type !== "test") throw new HttpError("Key type must be live or test", 422);
@@ -378,7 +391,8 @@ export async function createPublicApiKey(
       { n: number },
     ];
     if (n >= max) throw new HttpError("key_limit_reached", 409, { message: `A workspace can have at most ${max} active keys.`, limit: max });
-    const { key, prefix, hmac, signingKeyEnc } = generatePublicApiKey(input.type, pepper);
+    const { key, prefix, hmac } = generatePublicApiKey(input.type, pepper);
+    const signingKeyEnc = encryptApiKeyCopy(key, ring);
     const [row] = await tx
       .insert(apiKeys)
       .values({
@@ -441,6 +455,7 @@ export async function rotatePublicApiKey(
   now = new Date()
 ): Promise<{ old: ApiKeyView; replacement: ApiKeyView & { key: string } }> {
   const pepper = requirePepper(cfg);
+  const ring = requireEncryption(cfg);
   if (!(ROTATION_GRACE_HOURS as readonly number[]).includes(graceHours)) {
     throw new HttpError("Grace period must be 0, 24 or 168 hours", 422);
   }
@@ -459,7 +474,8 @@ export async function rotatePublicApiKey(
     const status = keyStatus(old, now);
     if (status !== "active") throw new HttpError(`Only an active key can be rotated (this one is ${status})`, 409);
     if (old.ipAllowlist.length === 0) throw new HttpError("Add an IP allowlist to this key before rotating it", 409);
-    const { key, prefix, hmac, signingKeyEnc } = generatePublicApiKey(old.type as ApiKeyType, pepper);
+    const { key, prefix, hmac } = generatePublicApiKey(old.type as ApiKeyType, pepper);
+    const signingKeyEnc = encryptApiKeyCopy(key, ring);
     const [replacement] = await tx
       .insert(apiKeys)
       .values({

@@ -2,6 +2,7 @@ import path from "node:path";
 import dotenv from "dotenv";
 import { z } from "zod";
 import { applyAuthModeEnv, AUTH_MODE_DEPRECATION_WARNING } from "@skout/auth";
+import { keyEncryptionProblem } from "../public-api/key-encryption.js";
 
 const candidatePaths = [
   path.resolve(process.cwd(), ".env"),
@@ -542,6 +543,15 @@ const envSchema = z
     PUBLIC_API_ENABLED: z.enum(["true", "false"]).default("false"),
     /** HMAC pepper for public API keys (KEY-4): 32+ random bytes, e.g. `openssl rand -base64 32`. Secret store only. */
     API_KEY_PEPPER: z.string().optional(),
+    /**
+     * Security review F-6: encrypts the stored copy of each key, used to check signed requests. 32 random bytes,
+     * base64 (`openssl rand -base64 32`); never the pepper, never derived from it. Secret store only.
+     * Rotation: runbook 7 in docs/runbooks/public-api.md.
+     */
+    API_KEY_ENCRYPTION_KEY: z.string().optional(),
+    API_KEY_ENCRYPTION_KEY_VERSION: z.coerce.number().int().min(1).optional(),
+    /** Only while rotating: "<version>:<base64 key>" of the key being retired. */
+    API_KEY_ENCRYPTION_KEY_PREVIOUS: z.string().optional(),
     PUBLIC_API_BASE_URL: z.string().url().default("https://www.skoutai.io/api/public/v1"),
     /** RL-2: per-key burst (per second) and sustained (per minute) limits; batch endpoints per minute. */
     PUBLIC_API_RATE_PER_SECOND: z.coerce.number().int().positive().default(10),
@@ -592,6 +602,11 @@ const envSchema = z
           message: "PUBLIC_API_ENABLED=true needs API_KEY_PEPPER with 32+ random bytes (e.g. `openssl rand -base64 32`)",
         });
       }
+    }
+    // F-6: the key that encrypts stored API keys. Required with the public API on, and checked whenever it is set.
+    if (data.PUBLIC_API_ENABLED === "true" || data.API_KEY_ENCRYPTION_KEY || data.API_KEY_ENCRYPTION_KEY_PREVIOUS) {
+      const problem = keyEncryptionProblem(data);
+      if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["API_KEY_ENCRYPTION_KEY"], message: problem });
     }
   })
   .transform((data) => {
