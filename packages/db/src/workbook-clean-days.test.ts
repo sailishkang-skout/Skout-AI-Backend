@@ -31,6 +31,11 @@ describe("workbookCleanDays", () => {
     expect(workbookCleanDays([run(3)], now)).toMatchObject({ met: false, cleanDays: 0, reason: "no_recent_run" });
   });
 
+  it("counts a night whose missed run was made up the same day", () => {
+    expect(workbookCleanDays(week({ 2: { triggeredBy: "catch_up", hour: 4 } }), now)).toMatchObject({ met: true });
+    expect(workbookCleanDays(week({ 2: { triggeredBy: "catch_up", hour: 4, open: 1 } }), now)).toMatchObject({ met: false, cleanDays: 2, reason: "open_findings" });
+  });
+
   it("takes each night's latest scheduled run, and no run by hand", () => {
     expect(workbookCleanDays([...week({ 0: { open: 2 } }), run(0, { hour: 9 })], now)).toMatchObject({ met: true });
     expect(workbookCleanDays([...week({ 0: { open: 2 } }), run(0, { hour: 9, triggeredBy: "manual" })], now)).toMatchObject({ met: false, reason: "open_findings" });
