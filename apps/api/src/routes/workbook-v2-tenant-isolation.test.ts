@@ -424,11 +424,11 @@ function referenceCases(): Array<Case & { status: number; code: string }> {
     config("POST /workbooks-v2/:id/columns", name, (m, t) => ({ method: "POST", path: `/${m.workbook}/columns`, body: { name: "x", ...column(m, t) } }));
   addConfig("formula on their column", (_, t) => ({ type: "formula", config: formula(t.input) }));
   addConfig("join with their column", (m, t) => ({ type: "formula", config: { fn: "join", parts: [{ columnId: m.input }, { columnId: t.input }] } }));
-  addConfig("enrichment reading their column", (_, t) => ({ type: "enrichment", operation: "company_domain", config: { inputs: { companyName: { columnId: t.input } } } }));
+  addConfig("enrichment reading their column", (_, t) => ({ type: "enrichment", operation: "company_data", config: { inputs: { companyName: { columnId: t.input } }, fields: ["industry"] } }));
   addConfig("condition on their column", (m, t) => ({
     type: "enrichment",
-    operation: "company_domain",
-    config: { inputs: { companyName: { columnId: m.input } }, condition: { rules: [{ columnId: t.input, op: "has_value" }] } },
+    operation: "company_data",
+    config: { inputs: { companyName: { columnId: m.input } }, fields: ["industry"], condition: { rules: [{ columnId: t.input, op: "has_value" }] } },
   }));
   addConfig("prompt quoting their column", (_, t) => ({ type: "ai", config: { prompt: `About {{${t.input}}}`, output: { type: "text" } } }));
   addConfig("add to their list", (_, t) => ({ type: "action", operation: "add_to_list", config: { listId: t.list } }));

@@ -4,6 +4,7 @@ import { WorkbookV2Error, getWorkspaceRowLimit, lockLiveWorkbook } from "./workb
 import { inputDataType } from "./workbook-cell-values.js";
 import { classifyRow, duplicateReason, type ClassifiedRow, type ImportPlan, type MatchKey } from "./workbook-import-plan.js";
 import { ImportStopped, RetryLater, Superseded, countsOf, lockImport, recordChunk, type Issue } from "./workbook-import-core.js";
+import { lockAgainstErasure } from "./legacy-workbook-access.js";
 import { KeyIndex } from "./workbook-import-keys.js";
 import { crmMessage, providerCode, type CrmAccess, type CrmSession } from "./workbook-crm-access.js";
 import { CrmSourceError, type CrmPage, type CrmRecordSource } from "./crm-record-source.js";
@@ -158,6 +159,8 @@ async function alreadyHere(tx: Db, run: Run, ids: string[]): Promise<Set<string>
 async function importChunk(db: Db, run: Run, expected: number, chunk: Chunk): Promise<boolean> {
   const { newKeys, more } = await db.transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
+    // Before any row lock: a chunk is wholly before or wholly after anyone's erasure or deletion.
+    await lockAgainstErasure(tx, run.workspaceId, "copier");
     const current = await lockImport(tx, run.importId);
     const counts = countsOf(current?.counts);
     if (current?.status !== "processing" || counts.processed !== expected) throw new Superseded();

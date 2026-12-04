@@ -942,12 +942,15 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       const u = await user();
       const id = await prospect(u, "Corp", null);
       const b = await book(u, [{ name: "Corp", domain: "acme.com", prospectId: id }]);
-      const column = (await call(u, "POST", `/${b.id}/columns`, { name: "Site", type: "enrichment", operation: "company_domain", config: { inputs: { companyName: { columnId: b.name } } } })).json().data.id as string;
+      // This kind of column is no longer offered; workbooks that have one keep it.
+      const site = async (workbookId: string, name: string) =>
+        (await db.insert(schema.workbookColumns).values({ workbookId, name: "Site", type: "enrichment", operation: "company_domain", config: { inputs: { companyName: { columnId: name } }, waterfall: { steps: [{ source: "skout", enabled: true }] } }, position: 20 }).returning())[0]!.id;
+      const column = await site(b.id, b.name);
       await db.insert(workbookCells).values({ workbookId: b.id, rowId: b.rows[0]!, columnId: column, state: "found", value: "corp.com", foundVia: "skout", internalProvenance: { retrievedAt: new Date().toISOString(), inputs: { companyName: "Corp" } } });
       /** A new workbook asking about `company` for the same prospect. */
       const asking = async (company: string) => {
         const w = await book(u, [{ name: company, prospectId: id }]);
-        const col = (await call(u, "POST", `/${w.id}/columns`, { name: "Site", type: "enrichment", operation: "company_domain", config: { inputs: { companyName: { columnId: w.name } } } })).json().data.id as string;
+        const col = await site(w.id, w.name);
         return (await preview(u, w, { columnId: col })).rows;
       };
       expect(await asking("Corp")).toMatchObject({ fromCache: 1, toRun: 0 });
@@ -1517,6 +1520,60 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       ]);
       await finishJob(wanted.u, wanted.runId);
       expect(mail.sent).toHaveLength(1);
+    });
+
+    /** Sets the run-email choice the way Settings → Notifications does. */
+    const choose = async (u: User, channel: "in_app" | "both") => {
+      const res = await app.inject({ method: "PUT", url: "/api/v1/notifications/preferences", headers: u.headers, payload: { type: NOTIFICATION_TYPE, channel } });
+      expect(res.statusCode, res.body).toBe(200);
+    };
+
+    it("emails by default, stops when turned off in settings, and starts again when turned back on", async () => {
+      const first = await finished(11);
+      await finishJob(first.u, first.runId);
+      expect(mail.sent).toHaveLength(1);
+      expect(mail.sent[0]!.text).toContain("/app/settings/notifications");
+      expect(mail.sent[0]!.html).toContain("/app/settings/notifications");
+      const another = async () => {
+        const { runId } = await start(first.u, await book(first.u, ["Ada"]));
+        await work(first.u, runId);
+        await db.update(workbookRuns).set({ startedAt: new Date(Date.now() - 11 * 60_000) }).where(eq(workbookRuns.id, runId));
+        mail.sent.length = 0;
+        await finishJob(first.u, runId);
+        await finishJob(first.u, runId);
+        return runId;
+      };
+      await choose(first.u, "in_app");
+      const quiet = await another();
+      expect(mail.sent).toEqual([]);
+      expect(await told(quiet)).toHaveLength(1);
+      await choose(first.u, "both");
+      const loud = await another();
+      expect(mail.sent).toHaveLength(1);
+      expect(mail.sent[0]!.text).toContain(`run=${loud}`);
+    });
+
+    it("honours a choice made between a failed email and its retry", async () => {
+      const { u, runId } = await finished(11);
+      mail.answer = "fail";
+      await finishJob(u, runId);
+      await choose(u, "in_app");
+      mail.answer = "send";
+      await notifyUnannouncedRuns(db, config, 10_000);
+      expect(mail.sent.filter((m) => m.text.includes(runId))).toEqual([]);
+      expect(await stateOf(runId)).toMatchObject({ emailState: "not_needed" });
+    });
+
+    it("emails once about a long run however it ended", async () => {
+      for (const status of ["completed", "cancelled", "failed"] as const) {
+        const { u, runId } = await finished(11);
+        await db.update(workbookRuns).set({ status, finishedAt: new Date() }).where(eq(workbookRuns.id, runId));
+        mail.sent.length = 0;
+        await Promise.all([notifyRunFinished(db, config, u.workspaceId, runId), notifyRunFinished(db, config, u.workspaceId, runId), notifyUnannouncedRuns(db, config, 10_000)]);
+        await notifyRunFinished(db, config, u.workspaceId, runId);
+        expect(mail.sent.filter((m) => m.text.includes(runId)), status).toHaveLength(1);
+        expect(await told(runId), status).toHaveLength(1);
+      }
     });
 
     it("tries a failed email again, a few times, without repeating the notification", async () => {

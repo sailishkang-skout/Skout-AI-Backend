@@ -28,6 +28,25 @@ import { WorkbookV2Error, findLiveWorkbook, type WorkbookActor } from "./workboo
 const { workbookExports, workbookCells, workbookColumns, workbookRows, workbooks, users, entitlements, workspaceMembers, notifications } = schema;
 const log = createLogger("workbook-exports");
 
+/**
+ * An export asked for is to be accepted, and a large one queued, within this long (product decision on PRD §10, 4 December
+ * 2026). It covers acceptance only: preparing the file and emailing the link are timed apart and have no such limit.
+ */
+export const EXPORT_ACCEPT_TARGET_MS = 5_000;
+
+/**
+ * How long each part of an export took, as structured log lines: `accepted` (request to queued), `queue_refused`,
+ * `processed` (waiting in the queue, then writing the file) and `emailed` (handing the link to the mail server, which
+ * is not delivery to the person's inbox). Ids, counts and milliseconds only.
+ */
+export const exportTimings = {
+  record(event: "accepted" | "queue_refused" | "processed" | "emailed", fields: Record<string, string | number | boolean>) {
+    const late = event === "accepted" && Number(fields.acceptMs) > EXPORT_ACCEPT_TARGET_MS;
+    log[late ? "warn" : "info"](`workbook export ${event}`, { ...fields, ...(late ? { targetMs: EXPORT_ACCEPT_TARGET_MS } : {}) });
+  },
+};
+const since = (started: number) => Math.max(0, Math.round(Date.now() - started));
+
 /** Above this many rows an export is emailed as a link. */
 export const EMAIL_ABOVE = 10_000;
 export const MAX_EXPORT_ROW_IDS = 10_000;
@@ -90,8 +109,11 @@ const queryOf = (request: ExportRequest, limit: number): RowQuery => ({
   ...(request.scope === "selected" ? { rowIds: request.rowIds } : {}),
 });
 
-/** The ids of the rows asked for, in the order asked for, and the columns' types. */
-async function matching(db: Db, workbookId: string, request: ExportRequest, limit: number) {
+/**
+ * The ids of the rows asked for, in the order asked for. `countOnly` is for answering how many without putting a whole
+ * workbook in order first, which a request being accepted can't wait for; the columns named are still checked.
+ */
+async function matching(db: Db, workbookId: string, request: ExportRequest, limit: number, countOnly = false) {
   return db.transaction(
     async (rawTx) => {
       const tx = rawTx as unknown as Db;
@@ -100,7 +122,8 @@ async function matching(db: Db, workbookId: string, request: ExportRequest, limi
       const unknown = named.filter((id) => !columns.has(id.toLowerCase()));
       if (unknown.length) throw new WorkbookV2Error("UNKNOWN_COLUMN", 422, "This workbook has no such column", { columnIds: [...new Set(unknown)] });
       const types = new Map([...columns.values()].map((c) => [c.id, c.type === "input" ? inputDataType(c.config) : undefined]));
-      return queryRowIds(tx, workbookId, queryOf(request, limit), types, await countRows(tx, workbookId));
+      const query = queryOf(request, limit);
+      return queryRowIds(tx, workbookId, countOnly ? { ...query, sort: [] } : query, types, await countRows(tx, workbookId));
     },
     { isolationLevel: "repeatable read" }
   );
@@ -155,10 +178,11 @@ function record(db: Db, actor: WorkbookActor, row: Stored, status: "started" | "
 }
 
 export async function createExport(db: Db, deps: { queue: ExportQueue; storage: ImportStorage | null }, actor: WorkbookActor, workbookId: string, request: ExportRequest): Promise<ExportDto> {
+  const started = Date.now();
   const { userId } = actor;
   if (!userId) throw new WorkbookV2Error("EXPORT_NEEDS_PERSON", 403, "An export belongs to a signed-in person.");
   const workbook = await findLiveWorkbook(db, actor.workspaceId, workbookId);
-  const { matched } = await matching(db, workbook.id, request, 1);
+  const { matched } = await matching(db, workbook.id, request, 1, true);
   if (request.scope === "selected") {
     // Rows of another workbook, or deleted since they were ticked, are refused rather than quietly left out.
     const missing = new Set(request.rowIds).size - matched;
@@ -166,7 +190,8 @@ export async function createExport(db: Db, deps: { queue: ExportQueue; storage: 
   }
   const delivery = matched > EMAIL_ABOVE ? "email" : "download";
   if (delivery === "email" && !(deps.storage && (await deps.queue.ready()))) {
-    throw new WorkbookV2Error("EXPORTS_UNAVAILABLE", 503, "Large exports can't be prepared right now. Export 10,000 rows or fewer, or try again later.");
+    exportTimings.record("queue_refused", { workbookId: workbook.id, rows: matched, afterMs: since(started) });
+    throw new WorkbookV2Error("EXPORTS_UNAVAILABLE", 503, "Large exports can't be queued right now, so nothing was started. Try again shortly, or export 10,000 rows or fewer.");
   }
   const { row, existing } = await db.transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
@@ -203,9 +228,11 @@ export async function createExport(db: Db, deps: { queue: ExportQueue; storage: 
     } catch {
       // The person is told by the answer itself, so no notification is written.
       await fail(db, row, actor.workspaceId, "The export could not be queued.", false);
-      throw new WorkbookV2Error("EXPORTS_UNAVAILABLE", 503, "The export could not be started. Try again shortly.");
+      exportTimings.record("queue_refused", { exportId: row.id, workbookId: workbook.id, rows: matched, afterMs: since(started) });
+      throw new WorkbookV2Error("EXPORTS_UNAVAILABLE", 503, "The export couldn't be queued, so nothing will be emailed. Try again shortly.");
     }
   }
+  exportTimings.record("accepted", { exportId: row.id, workbookId: workbook.id, delivery, rows: matched, acceptMs: since(started) });
   return toDto(row);
 }
 
@@ -371,6 +398,7 @@ class Stopped extends Error {}
 
 /** Writes one large export and emails its link. Safe to repeat: a finished export is not made or sent again. */
 export async function runExportJob(db: Db, config: Env, storage: ImportStorage, exportId: string, lastAttempt: boolean, onProgress?: (rowsDone: number) => Promise<unknown>): Promise<void> {
+  const started = Date.now();
   const [row] = await db
     .update(workbookExports)
     .set({ status: "processing", rowsDone: 0, updatedAt: new Date() })
@@ -429,6 +457,8 @@ export async function runExportJob(db: Db, config: Env, storage: ImportStorage, 
     await storage.purge(key);
     return;
   }
+  // `waitedMs` counts from the request, so it includes any earlier attempt.
+  exportTimings.record("processed", { exportId, rows, waitedMs: Math.max(0, started - row.createdAt.getTime()), processingMs: since(started) });
   await announce(db, config, ready);
 }
 
@@ -440,7 +470,9 @@ async function announce(db: Db, config: Env, row: Stored) {
   await record(db, { workspaceId, userId: row.createdBy }, row, "completed", { rows: row.rowsTotal });
   await notify(db, workspaceId, row, "Export ready", `${row.rowsTotal.toLocaleString("en-US")} rows. Download within ${EXPORT_DAYS} days.`);
   // The link is only for someone who could still use it.
+  const started = Date.now();
   const sent = (await stillAllowed(db, workspaceId, row.createdBy)) && (await email(db, config, row, workbook.name));
+  exportTimings.record("emailed", { exportId: row.id, sent, emailMs: since(started), sinceRequestMs: Math.max(0, Date.now() - row.createdAt.getTime()) });
   await db.update(workbookExports).set({ emailed: sent, updatedAt: new Date() }).where(eq(workbookExports.id, row.id));
 }
 

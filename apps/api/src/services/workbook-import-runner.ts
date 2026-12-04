@@ -10,6 +10,7 @@ import { KeyIndex } from "./workbook-import-keys.js";
 import { identifier, type RowIdentity } from "./workbook-sheet-identity.js";
 import { SHEET_FAILED_MESSAGE, assertSheetConnection, knownKeys, prepareSheetImport, rememberKeys, type SheetImportPlan, type SheetPlan } from "./workbook-sheet-runner.js";
 import type { SheetsReader } from "./workbook-sheets-access.js";
+import { lockAgainstErasure } from "./legacy-workbook-access.js";
 import { importFromCrm, type CrmImportPlan } from "./workbook-crm-runner.js";
 import type { CrmAccess } from "./workbook-crm-access.js";
 import { IMPORT_SOURCE_TYPES, ImportFailure, ImportStopped, RetryLater, Superseded, countsOf, describeFailure, isFileSource, isRecordSource, lockImport, recordChunk, type Issue } from "./workbook-import-core.js";
@@ -114,6 +115,8 @@ async function checkColumns(tx: Db, run: Run) {
 async function importChunk(db: Db, run: Run, chunk: Pending[]): Promise<void> {
   const newKeys = await db.transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
+    // Before any row lock: a chunk is wholly before or wholly after anyone's erasure or deletion.
+    await lockAgainstErasure(tx, run.workspaceId, "copier");
     const current = await lockImport(tx, run.importId);
     const counts = countsOf(current?.counts);
     if (current?.status !== "processing" || counts.processed !== chunk[0]!.record - 1) throw new Superseded();
@@ -408,6 +411,51 @@ async function writeReport(db: Db, storage: ImportStorage, workspaceId: string, 
 export type ImportOutcome = { status: "completed" } | { status: "failed"; code: string; message: string };
 
 /**
+ * Records how an import ended, inside the caller's transaction, which holds the import's row lock. The caller has dealt
+ * with the report, or says it has not (`reported`), and does the housekeeping once this is saved.
+ */
+export async function endImport(tx: Db, workspaceId: string, record: typeof workbookImports.$inferSelect, outcome: ImportOutcome, reported: boolean): Promise<void> {
+  const importId = record.id;
+  await tx
+    .update(workbookImports)
+    .set({
+      status: outcome.status,
+      error: outcome.status === "failed" ? { code: outcome.code, message: outcome.message } : null,
+      preview: null,
+      finishedAt: sql`now()`,
+      updatedAt: sql`now()`,
+    })
+    .where(eq(workbookImports.id, importId));
+  if (reported) await tx.delete(workbookImportIssues).where(eq(workbookImportIssues.importId, importId));
+  await tx.delete(workbookImportItems).where(eq(workbookImportItems.importId, importId));
+  const counted = countsOf(record.counts);
+  const added = counted.imported;
+  // An Apollo import is recorded however it ends, with what became of every record (WB2-024).
+  const apollo = record.sourceType === "apollo";
+  const sheet = record.sourceType === "google_sheets" ? ((record.plan as unknown as SheetImportPlan | null)?.sheet ?? null) : null;
+  if (sheet && record.sheetSourceId && outcome.status === "completed") {
+    await tx.update(workbookSheetSources).set({ lastPulledAt: sql`now()`, updatedAt: sql`now()` }).where(eq(workbookSheetSources.id, record.sheetSourceId));
+  }
+  if (added > 0 || apollo || sheet) {
+    const [workbook] = await tx.select({ rowCount: workbooks.rowCount }).from(workbooks).where(eq(workbooks.id, record.workbookId));
+    const requestId = (record.plan as unknown as ImportPlan | null)?.requestId ?? undefined;
+    const from = isRecordSource(record.sourceType) ? (record.plan as unknown as CrmImportPlan).crm : null;
+    await recordWorkbookActivity(tx, { workspaceId, userId: record.createdBy, requestId }, record.workbookId, {
+      action: "workbook.rows.added",
+      after: {
+        source: record.sourceType,
+        rows: added,
+        rowCount: workbook?.rowCount ?? added,
+        ...(from ? { object: from.object, ...(from.viewName ? { viewName: from.viewName } : {}) } : {}),
+        ...(sheet ? { spreadsheetName: sheet.spreadsheetName, tabName: sheet.tabName, pull: sheet.pull, alreadyImported: counted.alreadyImported ?? 0 } : {}),
+        ...(apollo || sheet ? { status: outcome.status, duplicates: counted.duplicates, skipped: counted.skipped, failed: counted.failed } : {}),
+      },
+      channel: "worker",
+    });
+  }
+}
+
+/**
  * Ends an import once: writes the report, records the rows added in the activity log, then removes the uploaded file.
  * The first outcome stands.
  */
@@ -428,47 +476,12 @@ export async function finishImport(db: Db, storage: ImportStorage, importId: str
     }
     await db.transaction(async (rawTx) => {
       const tx = rawTx as unknown as Db;
+      await lockAgainstErasure(tx, found.workspaceId, "copier");
       const record = await lockImport(tx, importId);
       if (!record || FINISHED.has(record.status)) return;
       // A chunk landed while the report was being written: whoever is still working on it will finish it.
       if (countsOf(record.counts).processed !== reportedUpTo) return;
-      await tx
-        .update(workbookImports)
-        .set({
-          status: outcome.status,
-          error: outcome.status === "failed" ? { code: outcome.code, message: outcome.message } : null,
-          preview: null,
-          finishedAt: sql`now()`,
-          updatedAt: sql`now()`,
-        })
-        .where(eq(workbookImports.id, importId));
-      if (reported) await tx.delete(workbookImportIssues).where(eq(workbookImportIssues.importId, importId));
-      await tx.delete(workbookImportItems).where(eq(workbookImportItems.importId, importId));
-      const counted = countsOf(record.counts);
-      const added = counted.imported;
-      // An Apollo import is recorded however it ends, with what became of every record (WB2-024).
-      const apollo = record.sourceType === "apollo";
-      const sheet = record.sourceType === "google_sheets" ? ((record.plan as unknown as SheetImportPlan | null)?.sheet ?? null) : null;
-      if (sheet && record.sheetSourceId && outcome.status === "completed") {
-        await tx.update(workbookSheetSources).set({ lastPulledAt: sql`now()`, updatedAt: sql`now()` }).where(eq(workbookSheetSources.id, record.sheetSourceId));
-      }
-      if (added > 0 || apollo || sheet) {
-        const [workbook] = await tx.select({ rowCount: workbooks.rowCount }).from(workbooks).where(eq(workbooks.id, record.workbookId));
-        const requestId = (record.plan as unknown as ImportPlan | null)?.requestId ?? undefined;
-        const from = isRecordSource(record.sourceType) ? (record.plan as unknown as CrmImportPlan).crm : null;
-        await recordWorkbookActivity(tx, { workspaceId: found.workspaceId, userId: record.createdBy, requestId }, record.workbookId, {
-          action: "workbook.rows.added",
-          after: {
-            source: record.sourceType,
-            rows: added,
-            rowCount: workbook?.rowCount ?? added,
-            ...(from ? { object: from.object, ...(from.viewName ? { viewName: from.viewName } : {}) } : {}),
-            ...(sheet ? { spreadsheetName: sheet.spreadsheetName, tabName: sheet.tabName, pull: sheet.pull, alreadyImported: counted.alreadyImported ?? 0 } : {}),
-            ...(apollo || sheet ? { status: outcome.status, duplicates: counted.duplicates, skipped: counted.skipped, failed: counted.failed } : {}),
-          },
-          channel: "worker",
-        });
-      }
+      await endImport(tx, found.workspaceId, record, outcome, reported);
     });
   }
   await housekeepImport(db, storage, importId);

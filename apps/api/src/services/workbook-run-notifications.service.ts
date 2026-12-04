@@ -7,7 +7,8 @@ import { ctaButton, escapeHtml, renderTransactionalLayout, sendMail } from "./ma
 
 /**
  * Telling the person who started a run that it ended (WB2-056; Workbooks PRD RUN-9): always in the app, and by email
- * too when the run took more than ten minutes and they haven't chosen to do without. Both are worked out from the run
+ * too when the run took more than ten minutes. Email is on unless the person turns it off in Settings → Notifications
+ * (product decision, 4 December 2026), so having no stored preference means on. Both are worked out from the run
  * as stored, and what has been sent is stored with it, so retries, redelivered jobs and restarts send nothing twice.
  *
  * An email is claimed before it is sent. If the process dies mid-send it is not tried again: a missing email is
@@ -39,15 +40,17 @@ export async function notifyRunFinished(db: Db, config: Env, workspaceId: string
   try {
     const to = await emailRecipient(db, workspaceId, run.userId);
     if (!to) return void (await settle("not_needed"));
-    const link = `${productAppUrl(config.FRONTEND_URL ?? config.CORS_ORIGIN?.[0] ?? "http://localhost:3000")}/enrichment/workbooks-v2?workbook=${run.workbookId}&run=${runId}`;
+    const app = productAppUrl(config.FRONTEND_URL ?? config.CORS_ORIGIN?.[0] ?? "http://localhost:3000");
+    const link = `${app}/enrichment/workbooks-v2?workbook=${run.workbookId}&run=${runId}`;
+    const settings = `${app}/settings/notifications`;
     const { sent } = await sendMail(config, {
       to,
       subject: `${run.title}: ${run.subject}`,
-      text: `${run.subject}\n\n${run.summary}\n\nOpen the run: ${link}`,
+      text: `${run.subject}\n\n${run.summary}\n\nOpen the run: ${link}\n\nTurn these emails off: ${settings}`,
       html: renderTransactionalLayout({
         preheader: run.summary,
         title: run.title,
-        bodyHtml: `<p><strong>${escapeHtml(run.subject)}</strong></p><p>${escapeHtml(run.summary)}</p><p>${ctaButton(link, "Open the run")}</p>`,
+        bodyHtml: `<p><strong>${escapeHtml(run.subject)}</strong></p><p>${escapeHtml(run.summary)}</p><p>${ctaButton(link, "Open the run")}</p><p><a href="${escapeHtml(settings)}">Turn these emails off</a></p>`,
         footerNote: "You're receiving this because a workbook run you started took more than 10 minutes.",
       }),
     });

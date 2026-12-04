@@ -21,6 +21,8 @@ import { deleteCaptureEvidence } from "./capture-evidence.js";
 import { auditErasure, erasureSubject, eraseFromImportFiles, eraseFromWorkbooks, eraseFromExportsAfter } from "../workbook-erasure.service.js";
 import { eraseFromApiRecords } from "../api-datum-cache.service.js";
 import type { ImportStorage } from "../workbook-import-storage.js";
+import { scanImportsUnderWay, stopImportsThatCouldRestore } from "../workbook-import-deletion.js";
+import { housekeepImport } from "../workbook-import-runner.js";
 import { CaptureError, type CaptureActor } from "./capture-ingest.service.js";
 
 const {
@@ -1097,6 +1099,8 @@ export interface DeleteResult {
   contactRemoved: boolean;
   /** Rows of this person removed from Workbooks V2 workbooks. Only for a person. */
   workbookRowsRemoved?: number;
+  /** Workbook imports under way that were ended so that they could not add the person back. Only for a person. */
+  workbookImportsStopped?: number;
 }
 
 /**
@@ -1115,7 +1119,9 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
   // WB2-027: the person leaves every Workbooks V2 workbook too. Import files first; they can't join the transaction.
   const subject = await erasureSubject(db, workspaceId, { prospectId });
   const files = await eraseFromImportFiles(db, storage, workspaceId, subject);
+  const scan = await scanImportsUnderWay(db, storage, workspaceId, subject);
   const changed = new Set<string>();
+  let stopped: string[] = [];
   const result = await db.transaction(async (tx) => {
     const [activation] = await tx
       .select({ prospectId: prospectActivations.prospectId })
@@ -1135,6 +1141,8 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
     const eraser = { workspaceId, userId: actor.userId };
     const known = await erasureSubject(tx as unknown as Db, workspaceId, { prospectId });
     const erased = await eraseFromWorkbooks(tx as unknown as Db, eraser, known, changed);
+    // Imports under way that could add the person back are ended in the same transaction (WB2-027).
+    stopped = await stopImportsThatCouldRestore(tx as unknown as Db, storage, workspaceId, known, scan);
     await eraseFromApiRecords(tx as unknown as Db, workspaceId, known);
     let evidenceRemoved = await deleteCaptureEvidence(tx, workspaceId, "prospect", [prospectId]);
     let contactRemoved = false;
@@ -1190,13 +1198,15 @@ export async function deletePerson(db: Db, actor: CaptureActor, prospectId: stri
       entityType: "person",
       entityId: contact?.id ?? actor.workspaceId,
       beforeState: { prospectId, contactId: contact?.id ?? null },
-      afterState: { deleted: true, evidenceRemoved, contactRemoved },
+      afterState: { deleted: true, evidenceRemoved, contactRemoved, workbookImportsStopped: stopped.length },
     });
-    if (erased.rowsRemoved || erased.cellsCleared || files.reportsCleaned || files.previewsCancelled) {
-      await auditErasure(tx as unknown as Db, eraser, { type: "person", id: contact?.id ?? workspaceId }, { ...erased, ...files });
+    if (erased.rowsRemoved || erased.cellsCleared || files.reportsCleaned || files.previewsCancelled || stopped.length) {
+      await auditErasure(tx as unknown as Db, eraser, { type: "person", id: contact?.id ?? workspaceId }, { ...erased, ...files, importsStopped: stopped.length });
     }
-    return { deletedId: prospectId, evidenceRemoved, contactRemoved, workbookRowsRemoved: erased.rowsRemoved };
+    return { deletedId: prospectId, evidenceRemoved, contactRemoved, workbookRowsRemoved: erased.rowsRemoved, workbookImportsStopped: stopped.length };
   });
+  // The stopped imports' reports are written and their stored files removed.
+  if (result && storage) for (const importId of stopped) await housekeepImport(db, storage, importId);
   // Exports that were reading or finishing while the person was being deleted (SEC-8).
   await eraseFromExportsAfter(db, storage, workspaceId, subject, changed);
   return result;

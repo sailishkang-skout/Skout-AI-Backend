@@ -19,6 +19,13 @@ WB2-112; Workbooks PRD §8 (SEC-1 to SEC-11). Reviewed 2026-12-01 on the Workboo
 | M5 | **Fixed, behaviour change to approve**: starting, resuming and re-running old runs, and the assistant's tool, need `enrichment.run` (WB-2) | findings "lets a member without the run permission" |
 | M6 | **Fixed for data subject erasure**: CSV, Sheets and CRM imports under way leave out anyone erased since they were confirmed. **Open** for enrichment's "Delete person", which records no erasure request | imports "a person erased while an import is under way" |
 
+## Update, 4 December 2026
+
+| Id | Now | Evidence |
+|---|---|---|
+| M4 | **Open**: awaiting the security owner's confirmation of `spreadsheets.readonly` | `workbooks-v2-sheets-scope-decision.md` |
+| M6 | **Addressed for "Delete person"**, keeping nothing about them: imports under way that could add them back are ended. Also fixed: a list or Search addition could add back someone erased just after it read them. **Awaiting privacy and security approval** | `workbooks-v2-deletion-during-import.md` |
+
 Dependency audit: **does not pass** (`workbooks-v2-dependency-audit.md`). Infrastructure: configuration read only (`workbooks-v2-infrastructure-review.md`). External penetration test: **not done**.
 
 ## Checklist

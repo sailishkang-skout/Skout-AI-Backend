@@ -157,7 +157,12 @@ export async function prepareSheetImport(db: Db, storage: ImportStorage, sheets:
       })
       .where(and(eq(workbookImports.id, record.id), eq(workbookImports.status, "processing"), sql`${workbookImports.fileKey} IS NULL`))
       .returning();
-    if (!saved) throw new Superseded();
+    if (!saved) {
+      // Ended while the tab was being read, for example because someone in it was deleted: a copy no import holds goes.
+      const [current] = await db.select({ fileKey: workbookImports.fileKey }).from(workbookImports).where(eq(workbookImports.id, record.id));
+      if (!current?.fileKey) await storage.remove(key);
+      throw new Superseded();
+    }
     // Found to be large only now: the rest is done in the background.
     if (background && !plan.sheet.background) throw new RetryLater("SHEET_NEEDS_BACKGROUND", stopped("This tab is large enough to be imported in the background, which is unavailable right now."));
     return saved;

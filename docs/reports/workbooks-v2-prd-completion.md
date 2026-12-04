@@ -12,6 +12,10 @@ Sources: `workbook-prd.docx` and `workbook-tasks.docx` (read in full), backend `
 
 **Everything is local.** Nothing was deployed or enabled for a workspace. No paid provider or real CRM was called; Pipedrive and HubSpot pushes were tested against stand-ins.
 
+## Update, later on 4 December: six business decisions
+
+Rows marked **(decisions)** below were revised after the product owner decided six open points. What changed, the evidence and what still needs approval: [`workbooks-v2-business-decisions.md`](workbooks-v2-business-decisions.md). Nothing was deployed; none of it is verified against a real outside service.
+
 ## 1. What changed in this pass
 
 | Gap | Root cause | Fix | Where |
@@ -52,7 +56,7 @@ Merge order: #380 before #385. The shared formula engine must stay byte-identica
 | ROW-3 | Complete | Paste and type, browser (022) |
 | ROW-4 | Partial | HubSpot checked with a real account; **Pipedrive built here, stand-in only**; **Salesforce blocked** (023) |
 | ROW-5 | Not verified | Saved Apollo lists and a search of saved contacts; Apollo's people database isn't offered (no emails without paid enrichment; earlier decision). No real import yet (024) |
-| ROW-6 | Partial | Import and "Pull new rows" against a stand-in; scope is `spreadsheets.readonly`, wider than SEC-7 (025) |
+| ROW-6 | Not verified | Import and "Pull new rows" against a stand-in; read-only scope, explained to the person; never tried against Google **(decisions)** (025) |
 | ROW-7 | Complete | Token, 1,000-row and rate limits, nothing runs; browser (026) |
 | ROW-8 | Complete | Email, LinkedIn, domain or none; counted (020) |
 | ROW-9 | Complete | Source per row, filterable; Pipedrive added as a source here (028) |
@@ -82,28 +86,28 @@ Merge order: #380 before #385. The shared formula engine must stay byte-identica
 | RUN-6 | Complete | Confirm before replacing; charge only a new value (053) |
 | RUN-7 | Blocked | Shared holds built in #380; billing owner review and approval pending (030, 051, 052) |
 | RUN-8 | Complete | Workspace and member monthly limits, no screen (none was tasked) (033) |
-| RUN-9 | Not verified | In-app seen; email after 10 minutes only in tests; email-by-default unconfirmed (056) |
+| RUN-9 | Not verified | Email after 10 minutes, on by default, can now be turned off in Settings; notification and email link to the run; real delivery unverified **(decisions)** (056) |
 | GRID-1 | Partial | Windowed grid; 60 FPS with one user; **window p95 misses 300 ms during an import**; combined-load browser not measured (071, 110) |
 | GRID-2 | Partial | Server-side sort, filter, search work; **p95 misses 1.5 s under combined load** (072, 110) |
 | GRID-3, GRID-4 | Complete | Keyboard, multi-select, TSV copy, paste, undo of 20; freeze, resize, reorder, hide, rename (071) |
 | GRID-5, GRID-7 | Complete | Shared saved views; counts always visible (072) |
 | GRID-6 | Complete | Live updates p95 0.5–0.8 s under load (055) |
-| EXP-1 | Partial | All, filtered, selected, chosen columns, emailed link; **"starts within 5 s" undefined for emailed exports**; production storage and email not verified (090) |
+| EXP-1 | Not verified | All, filtered, selected, chosen columns, emailed link; **accepted and queued within 5 s** locally; production storage, queue and email not verified **(decisions)** (090) |
 | EXP-2 to EXP-4 | Complete | Injection prefix, actions, activity (078, 091) |
 | BILL-1 | Complete | Only found values charged; **reuse now also for re-imported people** (046) |
 | BILL-2 to BILL-5 | Complete | Shared wallet and resolver, own-key price, ledger references, provider cost per attempt (031, 032) |
 | MIG-1 to MIG-3 | Complete | Read-only archive, convert in the background, no charge; no real archived data tried (100, 101) |
 | MIG-4 | Blocked | Old routes read-only; removal needs a GA date and retention approval (102) |
 | UX-1 to UX-5 | Complete | Copy pass, three starting points, four-step tour, three templates, actionable errors (079, 080) |
-| UX-6 | Complete | View-only under 1280 px; export still offered awaits confirmation (081) |
+| UX-6 | Complete | View-only under 1280 px; export stays, confirmed and checked at 1280, 1024, 768, 375 and 320 px **(decisions)** (081) |
 | SEC-1 | Complete | 904 isolation cases (015) |
 | SEC-2 | Complete | Keys encrypted, never returned; Pipedrive token in a header only (043) |
 | SEC-3 | Fixed, not merged | Frontend #208 (045) |
 | SEC-4 to SEC-6 | Complete | Upload limits, hashed rotatable webhook token, SSRF at save and send (020, 026, 065) |
-| SEC-7 | Blocked | Scope wider than asked; security decision M4 (025, 112) |
-| SEC-8 | Partial | Suppression everywhere; DSAR erasure removes people, including from in-flight imports; **"Delete person" during an import (M6) open** (027, 112) |
+| SEC-7 | Blocked | Only `spreadsheets.readonly`; not limited to chosen files; awaiting the security owner **(decisions)** (025, 112) |
+| SEC-8 | Blocked | "Delete person" now ends imports that could add the person back, keeping nothing about them; awaiting privacy and security approval **(decisions)** (027, 112) |
 | SEC-9 to SEC-11 | Complete | Export injection, sandbox limits, audit of runs, exports, pushes, keys, tokens (091, 061, 016) |
-| §10 performance | Partial | Import, live updates, per-row overhead met; window during import, sort/filter/search and largest request missed; export start undefined (110, #385) |
+| §10 performance | Partial | Import, live updates, per-row overhead and export acceptance met; window during import, sort/filter/search and largest request missed (110, #385) **(decisions)** |
 | §10 billing, availability | Blocked | Zero double charges proven locally on shared holds (#380); production needs approval (111) |
 
 ## 4. Original tasks (WB2-001 to WB2-116)
@@ -127,15 +131,15 @@ The 70 tasks of `workbook-tasks.docx`. Unchanged rows keep the audit's evidence 
 | WB2-022 Paste and type | Complete and verified (locally) | Browser: pasted LinkedIn URLs made a typed column; typing in the empty row added a row. |
 | WB2-023 HubSpot, Salesforce, Pipedrive import | Partially implemented | HubSpot: built, checked with a real account on 3 Dec. **Pipedrive: built here**, tested against a stand-in only. **Salesforce: blocked** on a Salesforce connected app. |
 | WB2-024 Apollo import | Implemented, not sufficiently verified | No Apollo key could be saved until #377 (merged 3 Dec, **not deployed**). Importing real contacts, lists or searches never verified; “search” is saved contacts only. |
-| WB2-025 Google Sheets import and pull new rows | Partially implemented | Tests against a stand-in. Scope is `spreadsheets.readonly`, wider than SEC-7 asks (decision open). Never tried against Google; deploy config names no Sheets credentials. |
+| WB2-025 Google Sheets import and pull new rows | Partially implemented | Tests against a stand-in. Only `spreadsheets.readonly` is requested, now explained in the app; **the security owner has not confirmed it**. Never tried against Google; deploy config names no Sheets credentials. **(decisions)** |
 | WB2-026 Inbound webhook | Complete and verified (locally) | Browser token, then live local calls: row added 200, wrong token 401, 1,001 rows 413, rate limit 429, nothing run. |
-| WB2-027 Suppression on import; runnable columns skip | Complete and verified (locally) | Suppression tests (43). Erasure gap left under SEC-8 for the “Delete person” path (112). |
+| WB2-027 Suppression on import; runnable columns skip | Complete and verified (locally) | Suppression tests. The “Delete person” gap under SEC-8 is addressed, awaiting approval. **(decisions)** |
 | WB2-028 Row source and filter | Complete and verified (locally) | Browser: source shown per row; filtering by webhook showed 1 of 121. |
 | WB2-030 Shared billing review; replace the stub | Blocked | **Interface sign-off pending; the stub is still in use on `develop`.** #380 proposes real holds, switched off. |
 | WB2-031 Workbook operations and own-key prices | Complete and verified (locally) | `api-pricing.workbook.test.ts` covers defaults, overrides and own-key prices. |
 | WB2-032 Ledger references | Complete and verified (locally) | Billing and reconciliation tests. |
 | WB2-033 Workspace and member monthly limits | Complete and verified (locally) | Tests. Set through the API only: **no screen** (none was tasked). |
-| WB2-040 Per-column waterfall in PAL | Complete and verified (locally) | Engine tests (as the task asks). **No provider serves LinkedIn profile or domain-from-name** (blocker C7). |
+| WB2-040 Per-column waterfall in PAL | Complete and verified (locally) | Engine tests (as the task asks). No provider serves LinkedIn profile or domain-from-name; those columns are no longer offered. **(decisions)** |
 | WB2-041 Remove the phone score gate | Complete and verified (locally) | Test: a lead scoring 10 is looked up. |
 | WB2-042 Managed waterfall order config | Complete and verified (locally) | Tests: audited, applies to new runs. Edited through the CustomerOps config API. |
 | WB2-043 Own-key providers | Partially implemented | Browser: a bad Hunter key is refused clearly and not shown back. **Kaspr and Cognism keys can’t be tested**; no key verified against a real data provider. |
@@ -150,7 +154,7 @@ The 70 tasks of `workbook-tasks.docx`. Unchanged rows keep the audit's evidence 
 | WB2-053 Run scopes | Complete and verified (locally) | Tests; browser first 10, all, failed, empty; confirmation before re-running filled cells. |
 | WB2-054 Dependent columns | Complete and verified (locally) | Engine tests. Not exercised in the browser. |
 | WB2-055 Live updates | Complete and verified (locally) | Tests; browser cells filled without reload; load p95 0.6–0.8 s. Server-sent events untried behind the deployed proxy (browser polls). |
-| WB2-056 Run-finished notifications | Implemented, not sufficiently verified | In-app notification seen in the browser run. Email after 10 minutes only in tests; real delivery and the email-by-default choice unconfirmed. |
+| WB2-056 Run-finished notifications | Implemented, not sufficiently verified | Default on, off and on again in Settings (tests and browser); no duplicates (tests). Email delivery never verified. **(decisions)** |
 | WB2-060 AI columns | Complete and verified (locally) | Tests; browser test-on-3 wrote nothing, run filled 10 cells, a malformed reply became an error. Real model and web research checked 3 Dec (one wrong answer). Web research allowance is 0 by default. |
 | WB2-061 Formula engine | Complete and verified (locally) | Engine and test vectors are byte-identical in both repos; tests including the pattern time limit; browser formula computed without a run. |
 | WB2-062 Add to sequence | Complete and verified (locally) | Tests; browser summary “Enrol N people…”, draft sequence refused with the reason. Rows without an email consent record are skipped; a successful enrolment was not run in the browser. |
@@ -162,22 +166,22 @@ The 70 tasks of `workbook-tasks.docx`. Unchanged rows keep the audit's evidence 
 | WB2-071 Grid | Implemented, not sufficiently verified | Browser: edit and undo, copy as TSV, rename, freeze, move, hide, counts. 60 fps at 100k only on a laptop; **no beta environment**, which the phase criterion names. |
 | WB2-072 Filter, sort, search, saved views | Complete and verified (locally) | Browser: filter, search, sort, save and reapply a view. |
 | WB2-073 Add rows menu for all sources | Partially implemented | **Pipedrive added here** to Add rows. Salesforce shown as not available. |
-| WB2-074 Add column menu with column picker | Partially implemented | **Fixed here:** Add to list now uses emails found by a Find work email column (default and picker). **Still open:** two columns no provider fills (C7, product decision). |
+| WB2-074 Add column menu with column picker | Complete and verified (locally) | Add to list uses found emails; the two columns nothing can fill are hidden and refused for new columns, existing ones kept (tests and browser). **(decisions)** |
 | WB2-075 Column settings panel | Complete and verified (locally) | Tests; browser inputs, source order, stop rule, per-row maximum, condition builder. Own-key drag order by tests. |
 | WB2-076 Run menu, preview, runs panel | Complete and verified (locally) | Browser: preview, short-balance choice (charged exactly 3 of 3), pause, resume, cancel. A skip reason shown twice is fixed in #210 (not merged). |
 | WB2-077 Cell states and side panel | Partially implemented | Panel verified. **AI cells showed internal codes (`model_only`)** as their badge. Fixed in #210, not merged. |
 | WB2-078 Export menu | Complete and verified (locally) | Browser: all rows, filtered rows, large emailed export. |
 | WB2-079 Empty state, templates, tour | Complete and verified (locally) | Browser: three starting points, template with columns, tour dismissed (remembered per browser). |
 | WB2-080 Copy pass | Complete and verified (locally) | Component tests; no old wording found in V2 sources; errors seen said what to do (except the unfillable columns, C7). |
-| WB2-081 Small-screen notice | Complete and verified (locally) | Browser at 1100 px: notice, view only, export still offered (that choice awaits confirmation). |
-| WB2-090 Streaming export, emailed over 10k | Implemented, not sufficiently verified | Browser with local storage and mail: 10,500 rows by emailed link, cancel sends nothing, logged. **Production storage and email never verified**; meaning of “starts within 5 s” undecided. |
+| WB2-081 Small-screen notice | Complete and verified (locally) | Export under 1280 px confirmed; browser at 1280, 1024, 768, 375 and 320 px without overflow. **(decisions)** |
+| WB2-090 Streaming export, emailed over 10k | Implemented, not sufficiently verified | Accepted and queued within 5 s locally; queue failure offers a retry. **Production storage, queue and email never verified.** **(decisions)** |
 | WB2-091 CSV injection protection | Complete and verified (locally) | Tests; browser export: 6 of 6 formula-like values prefixed. |
 | WB2-100 Read-only archive | Complete and verified (locally) | Browser: archived tab; old run and activate answer 409 naming Convert. |
 | WB2-101 Convert to new workbook | Complete and verified (locally) | Fixture tests (rows, columns, results, no charge). Browser: rows and people carried, balance unchanged; results not shown (the local old run failed). No real archived data. |
 | WB2-102 Removal plan | Blocked | Runbook and gate exist; **no removal code**; needs a GA date, six months or full conversion, and retention approval. |
 | WB2-110 Load test meets PRD §10 | Partially implemented | **Targets missed** (blocker C3). |
 | WB2-111 Nightly reconciliation of holds and charges | Blocked | Charges reconciled. **Holds can’t be checked on `develop`**; nightly run is missed on the server schedule (#380, #382 open). |
-| WB2-112 Security review, scan, fix high and critical | Partially implemented | Review highs fixed. **`develop` audit: backend 6 high; frontend 3 critical, 9 high.** M4 open, M6 partly, M5 awaits approval; no penetration test. |
+| WB2-112 Security review, scan, fix high and critical | Partially implemented | Review highs fixed. **`develop` audit: backend 6 high; frontend 3 critical, 9 high.** M4 awaits the security owner, M6 awaits privacy and security approval, M5 awaits approval; no penetration test. **(decisions)** |
 | WB2-113 Find-rate comparison | Blocked | **No real run.** Needs provider keys, 1,000 authorised records, spend approval. Simulated run: new waterfall 2 points lower on email. |
 | WB2-114 Usability test | Blocked | **0 of 5 sessions.** |
 | WB2-115 Help page and video | Implemented, not sufficiently verified | Browser: page, skip link, 149 s video plays with captions. No human accuracy sign-off or screen-reader check. |
@@ -190,16 +194,14 @@ The 70 tasks of `workbook-tasks.docx`. Unchanged rows keep the audit's evidence 
 | ROW-4, ACT-3 Salesforce | No connection to Salesforce exists | A Salesforce connected app (client id and secret) for OAuth, then an import source and push client like Pipedrive's | Salesforce admin; engineering |
 | ROW-4, ACT-3 Pipedrive, HubSpot push | Never run against a real account | A test Pipedrive account and token; a HubSpot app sign-in and push on a test portal | Whoever holds those accounts |
 | ROW-5 Apollo | Real import never run | An Apollo key with saved contacts, and #377 deployed | Release owner |
-| ROW-6, SEC-7 Sheets | Wider scope; never tried on Google | Security decision M4; Sheets credentials in the deploy config | Security owner; infrastructure |
+| ROW-6, SEC-7 Sheets | Scope not limited to chosen files; never tried on Google | Security owner to confirm `spreadsheets.readonly`; Sheets credentials in the deploy config | Security owner; infrastructure |
 | WF-3 own keys | Kaspr and Cognism untestable; none checked on a real provider | Provider test keys | Product |
-| Two enrichment columns no provider fills (`linkedin_profile`, `company_domain`) | Offered, return nothing | Hide them, or approve adapters (PRD §4 excludes new adapters) | Product owner (audit C7) |
-| SEC-8, M6 | A person removed with "Delete person" while an import runs can still be added (marked suppressed) | Decide what may be kept after a deletion to screen later lines, e.g. a one-way hash of the address | Security owner |
+| SEC-8, M6 | Built, keeping nothing about the deleted person | Approval, or a specified minimal record and retention (`../security/workbooks-v2-deletion-during-import.md`) | Privacy and security owners |
 | RUN-7 and §10 billing | Production holds off | Review and approve #380 | SahilPreet; interface review Sahil Sawal |
-| RUN-9 email | Default unconfirmed; delivery untested | Product confirmation; real mail check | Product; release owner |
+| RUN-9 email | Delivery untested; 10-minute rule kept | Real mail check; product to confirm the rule | Product; release owner |
 | GRID-1, GRID-2, §10 | Combined-load targets missed | Text index decision; capacity decision; then re-measure on stable hardware | WB2-003 owners; infrastructure |
-| EXP-1 "starts within 5 s" | No agreed meaning for emailed exports | Product decision | Product |
+| EXP-1 5 s acceptance | Not measured on a deployed environment | Product to confirm the test conditions; re-measure after deployment | Product; release owner |
 | MIG-4 | Removal of old routes | GA date, six months or full conversion; retention approval | Product; legal |
-| UX-6 | Export allowed under 1280 px awaits confirmation | Confirm | Product |
 | WB2-113, 114, 115, 116 | Find-rate comparison, usability sessions, help sign-off, rollout | Keys, sample and spend approval; five participants; reviewers; gates | Product; release owner |
 
 ## 6. Verification

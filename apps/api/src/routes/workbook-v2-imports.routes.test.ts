@@ -1064,4 +1064,97 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CSV import", () => {
       expect((await stored(b)).filter((r) => r.suppressed).map((r) => r.values.name)).toEqual(["Again"]);
     });
   });
+
+  // ── A person deleted while an import is under way (product decision, 4 December 2026) ──────────────────────────
+
+  describe("a person deleted in enrichment while an import is under way", () => {
+    const target = `deleted-${suffix}@x.com`;
+    /** A person this workspace holds, to delete. */
+    async function held(u: User, email = target) {
+      const prospectId = `del-${suffix}-${++n}`;
+      await db.insert(schema.prospectActivations).values({ workspaceId: u.workspaceId, prospectId, companyId: `co-${prospectId}`, snapshot: { prospectId, fullName: "Dee Leted", email } });
+      return prospectId;
+    }
+    const remove = (u: User, prospectId: string) => app.inject({ method: "DELETE", url: `/api/v1/enrichment/people/${prospectId}`, remoteAddress: u.ip, headers: u.headers });
+    const deleted = async (u: User, prospectId: string) => {
+      const res = await remove(u, prospectId);
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json() as { workbookImportsStopped: number };
+    };
+    const everything = async (u: User, b: Book, importId: string) => {
+      const done = await status(u, b.id, importId);
+      const skipped = done.report.available ? (await report(u, b.id, importId)).join("\n") : "";
+      return `${JSON.stringify((await stored(b)).map((r) => r.values))}\n${skipped}\n${JSON.stringify(await issuesOf(importId))}`.toLowerCase();
+    };
+
+    it("stops an import waiting for its worker that would add them, keeping nothing of them, and records that it did", async () => {
+      const u = await user();
+      const b = await book(u);
+      const person = await held(u);
+      const id = await queuedImport(u, b, [...people(1_100, "w"), `Dee,${target.toUpperCase()}`]);
+      expect(await deleted(u, person)).toMatchObject({ workbookImportsStopped: 1 });
+      await work(id);
+      await work(id, true);
+      const done = await status(u, b.id, id);
+      expect(done).toMatchObject({ status: "failed", error: { code: "PERSON_DELETED" }, counts: { imported: 0 } });
+      expect(done.error!.message).toContain("If you import again, it is a new import");
+      expect(await stored(b)).toEqual([]);
+      expect(await everything(u, b, id)).not.toContain("deleted-");
+      expect((await recordOf(id)).fileKey).toBeNull();
+      expect(await filesOf(id)).not.toContain("upload.csv");
+      const audited = await db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, u.workspaceId), eq(auditLogs.action, "workbook.person.erased")));
+      expect(audited.map((a) => a.afterState)).toEqual([expect.objectContaining({ importsStopped: 1 })]);
+      expect(JSON.stringify(audited)).not.toContain("deleted-");
+      // Nothing is held about them to stop a later import: asking again is the person's own choice.
+      const again = await queuedImport(u, b, [`Dee,${target}`, ...people(1_100, "x")]);
+      await work(again);
+      expect(await status(u, b.id, again)).toMatchObject({ status: "completed", counts: { imported: 1_101 } });
+    });
+
+    it("leaves an import that has nothing of them still to add, and another workspace's imports", async () => {
+      const u = await user();
+      const other = await user();
+      const [b, theirs] = [await book(u), await book(other)];
+      const person = await held(u);
+      await held(other);
+      const unrelated = await queuedImport(u, b, people(1_100, "u"));
+      const foreign = await queuedImport(other, theirs, [...people(1_100, "f"), `Dee,${target}`]);
+      // Already past their line: the deletion takes the row, and the rest carries on.
+      const passed = await queuedImport(u, b, withBoomAt([`Dee,${target}`, ...people(4_000, "y")], 2_499));
+      await failingAtBoom(() => expect(work(passed)).rejects.toThrow());
+      expect(await deleted(u, person)).toMatchObject({ workbookImportsStopped: 0 });
+      for (const id of [unrelated, foreign, passed]) await work(id);
+      expect(await status(u, b.id, unrelated)).toMatchObject({ status: "completed", counts: { imported: 1_100 } });
+      expect(await status(other, theirs.id, foreign)).toMatchObject({ status: "completed", counts: { imported: 1_101 } });
+      expect(await status(u, b.id, passed)).toMatchObject({ status: "completed" });
+      expect(JSON.stringify((await stored(b)).map((r) => r.values))).not.toContain("deleted-");
+    });
+
+    it.each([
+      ["in the chunk being written", 10],
+      ["in a chunk still to come", 1_700],
+    ])("does not let workers already running add them: their line is %s", async (_where, at) => {
+      const u = await user();
+      const b = await book(u);
+      const person = await held(u);
+      const rows = people(2_500, `c${at}-`);
+      rows[at] = `Dee,${target}`;
+      const id = await queuedImport(u, b, rows);
+      let running: Promise<unknown>[] = [];
+      let deletion: ReturnType<typeof remove> | undefined;
+      // Holding the workbook stops a worker in the middle of its first chunk, with the deletion arriving behind it.
+      await sql.begin(async (hold) => {
+        await hold`select id from workbooks where id = ${b.id} for no key update`;
+        running = [work(id), work(id)];
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        deletion = remove(u, person).then((r) => r);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      });
+      await Promise.all(running);
+      const res = await deletion!;
+      expect(res.statusCode, res.body).toBe(200);
+      await work(id, true);
+      expect(await everything(u, b, id)).not.toContain("deleted-");
+    });
+  });
 });

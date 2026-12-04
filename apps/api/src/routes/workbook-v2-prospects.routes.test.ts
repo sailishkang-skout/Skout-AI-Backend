@@ -873,4 +873,109 @@ describe.skipIf(!hasDatabase)("Workbooks V2 rows from Skout prospects", () => {
       expect(rows.filter((r) => r.suppressed).map((r) => r.prospectId)).toEqual([doc.prospectId]);
     });
   });
+
+  // ── A person deleted while an addition is under way (product decision, 4 December 2026) ───────────────────────
+
+  describe("a person deleted in enrichment while rows are being added", () => {
+    const remove = async (u: User, prospectId: string) => {
+      const res = await app.inject({ method: "DELETE", url: `/api/v1/enrichment/people/${prospectId}`, remoteAddress: u.ip, headers: u.headers });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json() as { workbookImportsStopped: number };
+    };
+    const activationsOf = (u: User, prospectId: string) => db.select().from(prospectActivations).where(and(eq(prospectActivations.workspaceId, u.workspaceId), eq(prospectActivations.prospectId, prospectId)));
+    async function waiting(u: User, workbookId: string, source: unknown) {
+      const res = await add(u, workbookId, source, { all: true });
+      expect(res.statusCode, res.body).toBe(202);
+      return res.json().data.id as string;
+    }
+
+    it("takes them out of an addition waiting for its worker, which carries on with everyone else", async () => {
+      const u = await user();
+      const b = await workbook(u);
+      const p = await people(u, 1_100, "del");
+      const id = await waiting(u, b.id, { type: "list", listId: await list(u, p.map((x) => x.id)) });
+      expect(await remove(u, p[3]!.id)).toMatchObject({ workbookImportsStopped: 0 });
+      await work(id);
+      expect((await status(u, b.id, id)).counts).toMatchObject({ imported: 1_099, skipped: 1 });
+      expect((await stored(b.id)).map((r) => r.prospectId)).not.toContain(p[3]!.id);
+      expect(await activationsOf(u, p[3]!.id)).toEqual([]);
+      expect((await report(u, b.id, id)).join("\n")).not.toContain(p[3]!.id);
+    });
+
+    it("does not add them from what a worker had already read when they were deleted", async () => {
+      const u = await user();
+      const b = await workbook(u);
+      // A Search selection, from the index, which still has them after the deletion. A list would also lose them as a member.
+      const [wanted, other] = DEMO.slice(0, 2).map((d) => d.prospectId);
+      await db.insert(prospectActivations).values({ workspaceId: u.workspaceId, prospectId: wanted!, companyId: "co", snapshot: { prospectId: wanted } });
+      const absent = Array.from({ length: 1_000 }, (_, i) => `absent-${suffix}-${i}`);
+      const res = await add(u, b.id, { type: "search" }, { prospectIds: [wanted!, other!, ...absent] });
+      expect(res.statusCode, res.body).toBe(202);
+      const id = res.json().data.id as string;
+      const real = prospectDirectory(config);
+      let gone = false;
+      await runImportJob(db, storage(), id, false, {
+        ...real,
+        byIds: async (ids) => {
+          const found = await real.byIds(ids);
+          if (!gone) {
+            gone = true;
+            await remove(u, wanted!);
+          }
+          return found;
+        },
+      });
+      expect(gone).toBe(true);
+      expect((await stored(b.id)).map((r) => r.prospectId)).toEqual([other]);
+      expect(await activationsOf(u, wanted!)).toEqual([]);
+    });
+
+    it.each(["before its worker starts", "while its matches are being read"])("stops a smart list still to be read, which has no selection to take them out of: deleted %s", async (when) => {
+      const u = await user();
+      const b = await workbook(u);
+      const wanted = DEMO[5]!.prospectId;
+      await db.insert(prospectActivations).values({ workspaceId: u.workspaceId, prospectId: wanted, companyId: "co", snapshot: { prospectId: wanted } });
+      const id = await waiting(u, b.id, { type: "smart_list", smartListId: await smartList(u, {}) });
+      const real = prospectDirectory(config);
+      if (when === "before its worker starts") {
+        expect(await remove(u, wanted)).toMatchObject({ workbookImportsStopped: 1 });
+        await work(id);
+      } else {
+        await runImportJob(db, storage(), id, false, {
+          ...real,
+          async *matching(filters, cap) {
+            yield* real.matching(filters, cap);
+            await remove(u, wanted);
+          },
+        });
+      }
+      expect(await status(u, b.id, id)).toMatchObject({ status: "failed", error: { code: "PERSON_DELETED" }, counts: { imported: 0 } });
+      expect(await stored(b.id)).toEqual([]);
+      expect(await activationsOf(u, wanted)).toEqual([]);
+    });
+
+    it("takes someone erased by a data subject request out of what a worker had already read", async () => {
+      const u = await user();
+      const b = await workbook(u);
+      const p = await people(u, 1_001, "dsar");
+      const id = await waiting(u, b.id, { type: "list", listId: await list(u, p.map((x) => x.id)) });
+      const real = prospectDirectory(config);
+      let erased = false;
+      await runImportJob(db, storage(), id, false, {
+        ...real,
+        byIds: async (ids) => {
+          if (!erased) {
+            erased = true;
+            const send = (method: "POST" | "PATCH", url: string, payload: object) => app.inject({ method, url, remoteAddress: u.ip, headers: u.headers, payload });
+            const made = await send("POST", "/api/v1/dsar", { requestType: "erasure", subjectId: p[2]!.id, subjectEmail: `nobody-${suffix}@x.com` });
+            expect(made.statusCode, made.body).toBeLessThan(300);
+            const done = await send("PATCH", `/api/v1/dsar/${made.json().data?.id ?? made.json().id}`, { status: "completed" });
+            expect(done.statusCode, done.body).toBe(200);
+          }
+          return real.byIds(ids);
+        },
+      });
+      expect((await stored(b.id)).map((r) => r.prospectId)).not.toContain(p[2]!.id);
+    });
+  });
 });
