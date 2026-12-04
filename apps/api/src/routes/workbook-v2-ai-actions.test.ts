@@ -836,6 +836,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 AI, formulas and actions", () => {
     const contactColumn = (b: Book, extra: object = {}) =>
       b.add("Push", { type: "action", operation: "push_to_crm", config: { provider: "hubspot", object: "contact", mapping: [{ crmField: "email", ...ref(b, "Email") }, { crmField: "firstname", ...ref(b, "Name") }], ...extra } });
     const writes = () => hubspot.calls.filter((c) => c.method === "PATCH" || (c.method === "POST" && !c.path.endsWith("/search")));
+    const pushes = async (u: User, b: Book) => ((await call(u, "GET", `/${b.id}/activity?limit=100`)).json().data as Array<{ type: string; details: Record<string, unknown> }>).filter((e) => e.type === "crm_push").map((e) => e.details);
     const fromCrm = (b: Book, row: number, id: string, extra: Record<string, unknown> = {}) =>
       db.update(workbookRows).set({ crmRef: { provider: "hubspot", object: "contact", id, accountId: hubspot.portal, ...extra } }).where(eq(workbookRows.id, b.rows[row]!));
 
@@ -853,6 +854,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 AI, formulas and actions", () => {
       const id = await contactColumn(b);
       expect(await preview(u, b, id)).toMatchObject({ actionTarget: "HubSpot contacts", rows: { toRun: 6, skipped: { missingInput: 1 } }, dataCredits: { max: 0 } });
       expect(await run(u, b, id)).toMatchObject({ creditsUsed: 0, counts: { found: 4, error: 2, skipped: 1 } });
+      // WB-5: the workbook's activity says what was pushed.
+      expect(await pushes(u, b)).toEqual([expect.objectContaining({ provider: "hubspot", status: "completed", attempted: 6, succeeded: 4, failed: 2, skipped: 1 })]);
       expect(await outcomes(b, "Push")).toEqual([
         ["found", "Updated"], ["found", "Updated"], ["found", "Created"], ["found", "Updated"], ["error", "ambiguous_match"], ["error", "crm_record_missing"], ["needs_input", "needs_match_key"],
       ]);
@@ -868,6 +871,17 @@ describe.skipIf(!hasDatabase)("Workbooks V2 AI, formulas and actions", () => {
       await run(u, b, id);
       expect(hubspot.records.contacts).toHaveLength(5);
       expect(await charges(u)).toEqual([]);
+    });
+
+    it("records a push that was cancelled part way, with what had been sent", async () => {
+      const u = await connected();
+      const b = await book(u, ["Name", "Email"], [["A", "a@acme.com"], ["B", "b@acme.com"]]);
+      const id = await contactColumn(b);
+      const runId = await start(u, b, id);
+      expect(await pushes(u, b)).toEqual([]);
+      await call(u, "POST", `/${b.id}/runs/${runId}/cancel`);
+      expect(await pushes(u, b)).toEqual([expect.objectContaining({ status: "cancelled", attempted: 0, succeeded: 0, failed: 0 })]);
+      expect(writes()).toEqual([]);
     });
 
     it("never uses a record id from another CRM, account or kind of record", async () => {
