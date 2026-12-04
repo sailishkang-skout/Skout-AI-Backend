@@ -284,8 +284,9 @@ jobs:
             echo "image prune failed (attempt $attempt of 4); retrying in 60s"
             sleep 60
           done
-          # The manager's disk; "df" here would measure the runner's.
-          docker system df
+          # The manager's disk; "df" here would measure the runner's. Only a report: a node that can't give it
+          # (a broken container record did exactly that on 4 December) must not stop the deploy.
+          docker system df || echo "::warning::The disk report failed. Check the manager's containers: docs/ops/staging-deploy-recovery.md."
 
       - name: Note time for point-in-time restore
         run: echo "Managed Postgres keeps PITR backups; restore point if needed is before $(date -u +%FT%TZ)"

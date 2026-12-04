@@ -2,7 +2,26 @@
 
 Written for: the operator with Google Cloud access to the staging project, and whoever reviews the deploy changes.
 
-**State: not yet deployed.** Nothing has been deployed since 3 December 11:57 UTC. The likely cause is found (below) and the deploy workflow is changed for it, but no deploy has run with the change. The server has not been inspected. Treat it as production: `www.skoutai.io/app` is served by it.
+**State: not yet deployed.** Nothing has been deployed since 3 December 11:57 UTC. The tunnel change (#383) was merged and works; the first deploy with it then stopped at a later step (next section). The server has not been inspected. Treat it as production: `www.skoutai.io/app` is served by it.
+
+## 4 December, 07:08–07:25 UTC: the first deploy through the tunnel
+
+Run [47286832231](https://github.com/sailishkang-skout/Skout-AI-Backend/actions/runs/47286832231), merge of #383. Images built, the tunnel opened and the manager answered. In *Free disk on the cluster* the prune succeeded (11.72 GB reclaimed), then the disk report after it failed:
+
+```
+Error response from daemon: failed to retrieve container list: rw layer snapshot not found for container cc85556cec51c9d2f220bae84e97b8aad11d5de9afc9dc6ff17384be3f649e53
+```
+
+Migrations and the stack deploy were skipped. API, CRM, sign-in and signing keys answered 200 afterwards. The report is now allowed to fail, with a warning. **The broken container record has not been looked at**, and whether it affects the next prune is not known. An operator should check it on the manager:
+
+```bash
+docker ps -a                       # may fail with the same message
+docker inspect cc85556cec51c9d2f220bae84e97b8aad11d5de9afc9dc6ff17384be3f649e53
+docker rm -f cc85556cec51c9d2f220bae84e97b8aad11d5de9afc9dc6ff17384be3f649e53   # only if it belongs to no running service
+docker system df                   # should answer again
+```
+
+If it cannot be removed, stop and decide before anything more: restarting Docker interrupts the running services.
 
 ## Likely cause, found 4 December
 

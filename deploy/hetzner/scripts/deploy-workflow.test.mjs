@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,4 +60,17 @@ test("no line of a script falls out of the workflow's indentation", () => {
   // A line break typed inside a quoted string does exactly that, and GitHub then refuses the whole file.
   const stray = workflow.split("\n").filter((line) => line && !/^(\s|#|name:|on:|permissions:|concurrency:|env:|jobs:)/.test(line));
   assert.deepEqual(stray, []);
+});
+
+test("a disk report that fails does not stop a deploy, and a prune that keeps failing still does", () => {
+  const script = step("Free disk on the cluster").split("run: |\n")[1];
+  // The step's own script, as the runner runs it, against a stand-in for docker.
+  const run = (docker) => spawnSync("bash", ["-e", "-c", `docker() { ${docker}; }\nsleep() { :; }\n${script}`], { encoding: "utf8" });
+  const broken = run('if [ "$1 $2" = "system df" ]; then echo "rw layer snapshot not found for container" >&2; return 1; fi');
+  assert.equal(broken.status, 0, broken.stderr);
+  assert.match(broken.stdout, /::warning::The disk report failed/);
+  const healthy = run(":");
+  assert.equal(healthy.status, 0, healthy.stderr);
+  assert.doesNotMatch(healthy.stdout, /::warning::/);
+  assert.notEqual(run("return 1").status, 0);
 });
