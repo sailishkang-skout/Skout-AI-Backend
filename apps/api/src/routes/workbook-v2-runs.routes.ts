@@ -44,7 +44,7 @@ const runBody = z
  */
 export async function workbookV2RunRoutes(app: FastifyInstance) {
   const { authorize, handle } = workbookRouteHelpers(app);
-  const deps = (db: NonNullable<typeof app.db>) => ({ queue: workbookV2RunQueue(app.config), holds: workbookCreditHolds(db, app.config.NODE_ENV) });
+  const deps = (db: NonNullable<typeof app.db>) => ({ queue: workbookV2RunQueue(app.config), holds: workbookCreditHolds(db, app.config.NODE_ENV, app.config.WORKBOOK_CREDIT_HOLDS) });
 
   app.post(
     "/workbooks-v2/:id/runs/preview",

@@ -86,6 +86,8 @@ export interface ChargeInput {
   result: Pick<ColumnResult, "operation" | "status" | "credits">;
   /** What other reservations still hold against the limits; the caller's own reservation is left out. */
   held?: { workspace: number; member: number };
+  /** The stored hold this charge draws on, so that the ledger doesn't count it against itself. */
+  settlesHoldId?: string;
 }
 
 /**
@@ -136,6 +138,7 @@ export async function chargeWorkbookCell(db: Db, input: ChargeInput): Promise<Ce
     try {
       await postCreditTransaction(tx, {
         workspaceId,
+        ...(input.settlesHoldId ? { settlesHoldId: input.settlesHoldId } : {}),
         amount: -result.credits,
         kind: "consume",
         category: "data",

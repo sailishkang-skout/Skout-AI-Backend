@@ -4,12 +4,20 @@ import { createLogger, withSpan } from "@skout/observability";
 import type { Env } from "../config/env.js";
 import { isRedisAvailable, redisBullMqConnection } from "../lib/redis.js";
 import { releaseExpiredHolds } from "../services/api-credits.service.js";
+import { createSharedWorkbookCreditHolds } from "../services/workbook-shared-holds.js";
 
 const log = createLogger("credit-hold-sweeper.worker");
 
 const QUEUE_NAME = "credit-hold-sweeper";
 /** Every minute, so an expired hold is freed at most about a minute after its 15-minute expiry. */
 const CRON = "* * * * *";
+
+/** WB2-030: releases workbook holds past their expiry whose run no worker holds, and logs each one. */
+export async function runWorkbookHoldSweep(db: Db, now: Date = new Date()) {
+  const released = await createSharedWorkbookCreditHolds(db, { now: () => now }).releaseExpired();
+  for (const h of released) log.warn("released an expired workbook credit hold", { holdId: h.holdId, runId: h.runId, released: h.released });
+  return released.length;
+}
 
 /** PAPI-032: releases credit holds past their expiry and logs each one. */
 export async function runCreditHoldSweep(db: Db, now: Date = new Date()) {
@@ -51,6 +59,8 @@ export async function startCreditHoldSweeperWorker(config: Env) {
     async () => {
       await withSpan("credit-hold-sweeper.tick", async () => {
         await runCreditHoldSweep(db);
+        // Harmless where shared holds are off: there are none to release.
+        await runWorkbookHoldSweep(db);
       });
     },
     { connection, concurrency: 1 }
