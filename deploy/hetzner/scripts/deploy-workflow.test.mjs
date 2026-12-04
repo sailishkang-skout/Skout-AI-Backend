@@ -44,3 +44,19 @@ test("migrations run before the deploy, and the health checks after it", () => {
   const order = ["Run migrations", "Deploy stack", "Wait for services to converge", "Fail if any service rolled back", "Smoke test", "Roll back on failure"].map((name) => workflow.indexOf(`- name: ${name}\n`));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
 });
+
+test("SSH goes through an IAP tunnel when Google sign-in is set up, and the host key is still checked", () => {
+  assert.match(workflow, /\n  id-token: write\n/);
+  for (const name of ["Sign in to Google Cloud for the IAP tunnel", "Open the IAP tunnel to the Swarm manager"]) assert.match(step(name), /if: \$\{\{ vars\.GCP_WORKLOAD_IDENTITY_PROVIDER != '' \}\}/);
+  assert.ok(workflow.indexOf("- name: Open the IAP tunnel to the Swarm manager") < workflow.indexOf("- name: Configure SSH to the Swarm manager"));
+  assert.match(step("Configure SSH to the Swarm manager"), /HostKeyAlias %s/);
+  // Without the variables the runner connects directly, as before.
+  assert.match(step("Configure SSH to the Swarm manager"), /DOCKER_HOST=ssh:\/\/\$\{SSH_USER\}@\$\{MANAGER_IP\}/);
+  assert.doesNotMatch(workflow, /StrictHostKeyChecking[ =]+no/i);
+});
+
+test("no line of a script falls out of the workflow's indentation", () => {
+  // A line break typed inside a quoted string does exactly that, and GitHub then refuses the whole file.
+  const stray = workflow.split("\n").filter((line) => line && !/^(\s|#|name:|on:|permissions:|concurrency:|env:|jobs:)/.test(line));
+  assert.deepEqual(stray, []);
+});

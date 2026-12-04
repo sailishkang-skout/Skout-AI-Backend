@@ -2,7 +2,22 @@
 
 Written for: the operator with Google Cloud access to the staging project, and whoever reviews the deploy changes.
 
-**State: blocked.** Nothing has been deployed since 3 December 11:57 UTC. The server has not been inspected: that needs the access this page is written for. Treat this server as production: `www.skoutai.io/app` is served by it.
+**State: not yet deployed.** Nothing has been deployed since 3 December 11:57 UTC. The likely cause is found (below) and the deploy workflow is changed for it, but no deploy has run with the change. The server has not been inspected. Treat it as production: `www.skoutai.io/app` is served by it.
+
+## Likely cause, found 4 December
+
+**Port 22 was closed to GitHub's runners before the workflow that goes round it was merged.**
+
+| Evidence | Source |
+|---|---|
+| The pen test of 3 December found port 22 open to the whole internet (PT-5). Its fix, in the unmerged pull request #379, closes it and deploys through a Google IAP tunnel | `docs/ops/ssh-via-iap.md` on that branch |
+| The four variables that fix needs (`GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_DEPLOY_SERVICE_ACCOUNT`, `GCP_INSTANCE`, `GCP_ZONE`) were added to `hetzner-staging` on 3 December at 11:59 UTC, three minutes after the last successful deploy ended. Its runbook sets them after `terraform apply` | GitHub environment variables |
+| The next deploy that reached SSH, at 13:12 UTC, timed out on port 22 | run 47110992527 |
+| On 4 December at 12:00 IST the server was up (HTTPS and health 200) and port 22 timed out from outside, from a network that reaches other hosts on port 22 | checked from a laptop |
+
+**Not confirmed on Google Cloud:** whoever applied the change, or an operator with access, should confirm that `skout-staging-ssh` no longer admits `0.0.0.0/0` and that `skout-staging-ssh-iap` exists.
+
+The deploy workflow now opens the tunnel when those variables are set, with the same steps as #379; the SSH key and host key check are unchanged. #379 itself cannot deploy as it stands: its workflow file does not parse (a line break inside the `printf` of `API_KEY_ENCRYPTION_KEY`, near line 171), which is why GitHub recorded a failed run 47268057099 with no jobs. Whichever of the two merges second has to keep one copy of the tunnel steps.
 
 ## What happened
 
