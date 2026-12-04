@@ -20,6 +20,7 @@ import { availableCredits } from "../../services/api-credits.service.js";
 import { publicApiPlugin } from "../plugin.js";
 import { createPublicIdCodec } from "../ids.js";
 import { createEmailFindEndpoint, createPhoneFindEndpoint } from "./contacts.js";
+import { TEST_IP_ALLOWLIST, signLiveRequests } from "../../test/sign-live-requests.js";
 
 /** PAPI-055/056: POST /contacts/email/find and /contacts/phone/find on real Postgres; OpenSearch and the provider waterfall faked. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -79,7 +80,7 @@ maybe("email and phone find endpoints (PAPI-055, PAPI-056)", () => {
     await db.insert(schema.workspaceApiSettings).values({ workspaceId: ws, addonEnabled: true });
     await postCreditTransaction(db, { workspaceId: ws, amount: 100, kind: "purchase", action: "test" });
     const mk = (type: "live" | "test", scopes: string[]) =>
-      createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId: u!.id }, { name: type, type, scopes });
+      createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId: u!.id }, { ipAllowlist: TEST_IP_ALLOWLIST, name: type, type, scopes });
     return {
       ws,
       key: (await mk("live", ["contacts:reveal"])).key,
@@ -113,6 +114,7 @@ maybe("email and phone find endpoints (PAPI-055, PAPI-056)", () => {
     app.decorate("db", db);
     app.decorate("publicKeyCache", null);
     registerPublicApiAuth(app, { limiter: createMemoryFailedAuthLimiter({ perMinute: 1000, blockMinutes: 15 }) });
+    signLiveRequests(app);
     await app.register(publicApiPlugin, {
       prefix: "/api/public/v1",
       deps: {

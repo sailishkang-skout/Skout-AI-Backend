@@ -10,11 +10,14 @@ import {
   parsePublicApiKey,
   revokePublicApiKey,
   rotatePublicApiKey,
+  updatePublicApiKey,
   verifyPublicApiKey,
   type KeyServiceConfig,
 } from "./public-api-keys.service.js";
 import { generateApiKey, keyMatches } from "./cops-api-credentials.service.js";
 import { getAddonStatus } from "./public-api-addon.service.js";
+import { TEST_IP_ALLOWLIST } from "../test/sign-live-requests.js";
+import { decryptApiKeyCopy, keyEncryptionRing, processKeyEncryptionRing } from "../public-api/key-encryption.js";
 
 const PEPPER = randomBytes(32).toString("base64");
 const DAY = 86_400_000;
@@ -66,7 +69,7 @@ maybe("public API key service (Postgres)", () => {
   let userId: string;
   const actor = () => ({ workspaceId: ws, userId });
   const create = (over: Partial<Parameters<typeof createPublicApiKey>[3]> = {}, now?: Date) =>
-    createPublicApiKey(db, cfg, actor(), { name: "Server key", type: "live", scopes: ["search:read"], ...over }, now);
+    createPublicApiKey(db, cfg, actor(), { ipAllowlist: TEST_IP_ALLOWLIST, name: "Server key", type: "live", scopes: ["search:read"], ...over }, now);
 
   beforeAll(async () => {
     ws = randomUUID();
@@ -82,12 +85,18 @@ maybe("public API key service (Postgres)", () => {
     await sql.end();
   });
 
-  it("creates a key, returns it once, stores only its HMAC, and verifies it", async () => {
+  it("creates a key, returns it once, stores its HMAC and an encrypted copy for signatures, and verifies it", async () => {
     const created = await create({ scopes: ["search:read", "search:read", "people:read"], ipAllowlist: ["203.0.113.0/24", "2001:db8::1"] });
     expect(created.key).toMatch(/^sk_live_/);
-    expect(created).toMatchObject({ status: "active", scopes: ["search:read", "people:read"], masked_key: expect.stringMatching(/••••$/) });
+    expect(created).toMatchObject({ status: "active", can_sign: true, scopes: ["search:read", "people:read"], masked_key: expect.stringMatching(/••••$/) });
     const [row] = await db.select().from(schema.apiKeys).where(eq(schema.apiKeys.id, created.id));
     expect(JSON.stringify(row)).not.toContain(created.key);
+    expect(JSON.stringify(row)).not.toContain(created.key.slice(21));
+    // F-6: the copy opens only with API_KEY_ENCRYPTION_KEY, and carries its version.
+    expect(row!.signingKeyEnc).toMatch(/^k1:/);
+    expect(decryptApiKeyCopy(row!.signingKeyEnc, processKeyEncryptionRing()!)).toBe(created.key);
+    const other = keyEncryptionRing({ API_KEY_ENCRYPTION_KEY: randomBytes(32).toString("base64") })!;
+    expect(decryptApiKeyCopy(row!.signingKeyEnc, other)).toBeNull();
     const listed = await listPublicApiKeys(db, ws);
     expect(JSON.stringify(listed)).not.toContain(created.key);
     const ok = await verifyPublicApiKey(db, cfg, created.key);
@@ -103,14 +112,15 @@ maybe("public API key service (Postgres)", () => {
   it("refuses a wrong secret and an unknown prefix with the same error", async () => {
     const created = await create();
     const wrongSecret = created.key.slice(0, -4) + (created.key.endsWith("AAAA") ? "BBBB" : "AAAA");
-    expect(await verifyPublicApiKey(db, cfg, wrongSecret)).toEqual({ ok: false, error: "authentication_failed" });
+    expect(await verifyPublicApiKey(db, cfg, wrongSecret)).toEqual({ ok: false, error: "authentication_failed", keyFound: true });
     const unknown = generatePublicApiKey("live", PEPPER).key;
-    expect(await verifyPublicApiKey(db, cfg, unknown)).toEqual({ ok: false, error: "authentication_failed" });
-    expect(await verifyPublicApiKey(db, cfg, "not-a-key")).toEqual({ ok: false, error: "authentication_failed" });
+    expect(await verifyPublicApiKey(db, cfg, unknown)).toEqual({ ok: false, error: "authentication_failed", keyFound: false });
+    expect(await verifyPublicApiKey(db, cfg, "not-a-key")).toEqual({ ok: false, error: "authentication_failed", keyFound: false });
     // The same secret under a different pepper doesn't match either.
     expect(await verifyPublicApiKey(db, { ...cfg, pepper: randomBytes(32).toString("base64") }, created.key)).toEqual({
       ok: false,
       error: "authentication_failed",
+      keyFound: true,
     });
     await revokePublicApiKey(db, actor(), created.id, "cleanup");
   });
@@ -118,13 +128,13 @@ maybe("public API key service (Postgres)", () => {
   it("reports an expired key and a revoked key", async () => {
     const past = new Date(Date.now() - 10 * DAY);
     const expiring = await create({ expiresInDays: 5 }, past);
-    expect(await verifyPublicApiKey(db, cfg, expiring.key)).toEqual({ ok: false, error: "key_expired" });
+    expect(await verifyPublicApiKey(db, cfg, expiring.key)).toEqual({ ok: false, error: "key_expired", keyFound: true });
 
     const revoked = await create();
     await expect(revokePublicApiKey(db, actor(), revoked.id, " ")).rejects.toThrow(/reason/);
     const view = await revokePublicApiKey(db, actor(), revoked.id, "leaked in a log");
     expect(view).toMatchObject({ status: "revoked", revoke_reason: "leaked in a log" });
-    expect(await verifyPublicApiKey(db, cfg, revoked.key)).toEqual({ ok: false, error: "key_revoked" });
+    expect(await verifyPublicApiKey(db, cfg, revoked.key)).toEqual({ ok: false, error: "key_revoked", keyFound: true });
   });
 
   it("rejects a 91-day expiry and caps rotation grace at the old key's own expiry", async () => {
@@ -145,13 +155,13 @@ maybe("public API key service (Postgres)", () => {
     expect(old.status).toBe("grace");
     expect(old.replaced_by).toBe(replacement.id);
     expect((await verifyPublicApiKey(db, cfg, created.key, new Date(now.getTime() + 23 * 3_600_000))).ok).toBe(true);
-    expect(await verifyPublicApiKey(db, cfg, created.key, new Date(now.getTime() + 25 * 3_600_000))).toEqual({ ok: false, error: "key_revoked" });
+    expect(await verifyPublicApiKey(db, cfg, created.key, new Date(now.getTime() + 25 * 3_600_000))).toEqual({ ok: false, error: "key_revoked", keyFound: true });
     expect((await verifyPublicApiKey(db, cfg, replacement.key)).ok).toBe(true);
     await expect(rotatePublicApiKey(db, cfg, actor(), created.id, 24)).rejects.toMatchObject({ statusCode: 409 });
 
     const immediate = await rotatePublicApiKey(db, cfg, actor(), replacement.id, 0);
     expect(immediate.old.status).toBe("revoked");
-    expect(await verifyPublicApiKey(db, cfg, replacement.key)).toEqual({ ok: false, error: "key_revoked" });
+    expect(await verifyPublicApiKey(db, cfg, replacement.key)).toEqual({ ok: false, error: "key_revoked", keyFound: true });
     await expect(rotatePublicApiKey(db, cfg, actor(), immediate.replacement.id, 12)).rejects.toMatchObject({ statusCode: 422 });
     for (const id of [old.id, immediate.replacement.id]) await revokePublicApiKey(db, actor(), id, "cleanup");
   });
@@ -176,6 +186,28 @@ maybe("public API key service (Postgres)", () => {
     await expect(create({ ipAllowlist: ["10.0.0.0/33"] })).rejects.toMatchObject({ statusCode: 422 });
     await expect(create({ ipAllowlist: ["example.com"] })).rejects.toMatchObject({ statusCode: 422 });
     await expect(create({ dailyCreditCap: -1 })).rejects.toMatchObject({ statusCode: 422 });
+  });
+
+  it("requires an IP allowlist on every key, no wider than /8 or /32 (F-6)", async () => {
+    for (const type of ["live", "test"] as const) {
+      await expect(create({ type, ipAllowlist: [] })).rejects.toMatchObject({ statusCode: 422 });
+      await expect(create({ type, ipAllowlist: undefined })).rejects.toMatchObject({ statusCode: 422 });
+    }
+    for (const wide of ["0.0.0.0/0", "10.0.0.0/7", "::/0", "2001:db8::/31"]) {
+      await expect(create({ ipAllowlist: [wide] })).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("too wide") });
+    }
+    const k = await create({ ipAllowlist: ["10.0.0.0/8", "2001:db8::/32"] });
+    await expect(updatePublicApiKey(db, actor(), k.id, { ipAllowlist: [] })).rejects.toMatchObject({ statusCode: 422 });
+    expect((await updatePublicApiKey(db, actor(), k.id, { ipAllowlist: ["198.51.100.4"] })).ip_allowlist).toEqual(["198.51.100.4"]);
+
+    // A key from before F-6 with no allowlist can be fixed with an update, but not rotated as it is.
+    await db.update(schema.apiKeys).set({ ipAllowlist: [], signingKeyEnc: null }).where(eq(schema.apiKeys.id, k.id));
+    expect((await listPublicApiKeys(db, ws)).find((x) => x.id === k.id)).toMatchObject({ can_sign: false, ip_allowlist: [] });
+    await expect(rotatePublicApiKey(db, cfg, actor(), k.id, 0)).rejects.toMatchObject({ statusCode: 409 });
+    await updatePublicApiKey(db, actor(), k.id, { ipAllowlist: ["198.51.100.4"] });
+    const rotated = await rotatePublicApiKey(db, cfg, actor(), k.id, 0);
+    expect(rotated.replacement).toMatchObject({ can_sign: true, ip_allowlist: ["198.51.100.4"] });
+    await revokePublicApiKey(db, actor(), rotated.replacement.id, "cleanup");
   });
 
   it("allows test keys only for a trial workspace, and nothing once the add-on is off (PAPI-020)", async () => {

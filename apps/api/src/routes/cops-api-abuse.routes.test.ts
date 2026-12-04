@@ -10,6 +10,7 @@ import {
   spikeEventId,
 } from "../services/api-spike-alert.service.js";
 import { edgeCountry } from "../public-api/plugin.js";
+import { TEST_IP_ALLOWLIST } from "../test/sign-live-requests.js";
 
 const spikeLogs = vi.hoisted(() => [] as Record<string, unknown>[]);
 vi.mock("@skout/observability", async (importOriginal) => {
@@ -151,7 +152,7 @@ maybe("PAPI-094 CustomerOps API abuse dashboard", () => {
         app.db!,
         cfg,
         { workspaceId: customerWs, userId: owner.userId },
-        { name: `Hot ${suffix}`, type: "live", scopes: ["people:read"] },
+        { ipAllowlist: TEST_IP_ALLOWLIST, name: `Hot ${suffix}`, type: "live", scopes: ["people:read"] },
       )
     ).id;
     quietKey = (
@@ -159,7 +160,7 @@ maybe("PAPI-094 CustomerOps API abuse dashboard", () => {
         app.db!,
         cfg,
         { workspaceId: customerWs, userId: owner.userId },
-        { name: `Quiet ${suffix}`, type: "test", scopes: ["people:read"] },
+        { ipAllowlist: TEST_IP_ALLOWLIST, name: `Quiet ${suffix}`, type: "test", scopes: ["people:read"] },
       )
     ).id;
     await app.db!.execute(

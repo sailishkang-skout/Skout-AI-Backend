@@ -41,15 +41,13 @@ maybe("public API routes match openapi/v1.json (PAPI-101)", () => {
       PUBLIC_API_ENABLED: "true",
     });
     await app.ready();
-    // printRoutes lists every route with its full path; keep the public ones.
-    for (const line of app.printRoutes({ commonPrefix: false }).split("\n")) {
-      const m = line.match(/(\/api\/public\/v1\/\S*) \(([A-Z, ]+)\)/);
-      if (!m) continue;
-      const route =
-        m[1]!.slice(PREFIX.length).replace(/:([A-Za-z_]+)/g, "{$1}") || "/";
-      // Fastify adds a HEAD route for every GET (exposeHeadRoutes); it isn't a separate operation.
-      for (const method of m[2]!.split(",").map((s) => s.trim()))
-        if (method !== "HEAD") served.add(`${method} ${route}`);
+    // Every registered route with its full path; keep the public ones.
+    for (const { url, methods } of app.routeTable()) {
+      if (!url.startsWith(`${PREFIX}/`) || url.endsWith("/*")) continue;
+      const route = url.slice(PREFIX.length).replace(/:([A-Za-z_]+)/g, "{$1}") || "/";
+      // Fastify adds a HEAD route for every GET (exposeHeadRoutes); it isn't a separate operation. OPTIONS
+      // only answers 405 or 404 (PT-3).
+      for (const method of methods) if (method !== "HEAD" && method !== "OPTIONS") served.add(`${method} ${route}`);
     }
   }, 60000);
 

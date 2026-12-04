@@ -1,6 +1,6 @@
 # GitHub secret scanning partner application (PAPI-110)
 
-**Not sent.** Send it once the endpoint is live in production. Sailish or Aditya sends it, because it accepts GitHub's
+**Not sent, on hold** until there is a production host (Aditya, 2026-12-03). Send it once the endpoint is live in production. Sailish or Aditya sends it, because it accepts GitHub's
 terms of participation for the company (decided in review, 2026-12-02).
 
 Checked on 2026-12-03: the endpoint is live on staging. `POST https://stg.skoutai.io/api/v1/integrations/github/secret-scanning`

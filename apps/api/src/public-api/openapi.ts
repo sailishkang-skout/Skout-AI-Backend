@@ -420,7 +420,8 @@ export function buildOpenApiSpec(
       termsOfService: "https://www.skoutai.io/legal/api-terms",
     },
     servers: [{ url: OPENAPI_SERVER_URL, description: "Production" }],
-    security: [{ apiKey: [] }],
+    // Either: a signed request (live and test keys), or a test key as Bearer (the docs' "Try it").
+    security: [{ apiKey: [] }, { signedRequest: [] }],
     tags: (Object.keys(TAG_DESCRIPTIONS) as Tag[])
       .filter((t) => usedTags.has(t))
       .map((name) => ({ name, description: TAG_DESCRIPTIONS[name] })),
@@ -431,7 +432,22 @@ export function buildOpenApiSpec(
           type: "http",
           scheme: "bearer",
           description:
-            "`Authorization: Bearer sk_live_…` (live data, spends credits) or `sk_test_…` (sample data, free). Send keys only from your servers.",
+            "Test keys only: `Authorization: Bearer sk_test_…` (sample data, free). Live keys are never sent; they sign each request (signedRequest).",
+        },
+        signedRequest: {
+          type: "apiKey",
+          in: "header",
+          name: "Authorization",
+          description: [
+            "Live keys (and, if you like, test keys) sign each request instead of sending the key, so a captured request is useless to anyone else.",
+            "",
+            "`Authorization: Skout-HMAC-SHA256 key=sk_live_<prefix>, ts=<unix seconds>, nonce=<16-64 letters, digits, - or _>, sig=<hex>`",
+            "`X-Skout-Content-SHA256: <hex SHA-256 of the body; of an empty string when there is none>`",
+            "",
+            "`sig` is the hex HMAC-SHA256, keyed with the full API key, of these six lines joined by a newline (`\\n`):",
+            "`SKOUT-HMAC-SHA256`, the method in capitals, the path and query exactly as sent, `ts`, `nonce` and the body hash.",
+            "`ts` must be within 5 minutes of Skout's clock, and each nonce works once.",
+          ].join("\n"),
         },
       },
       parameters: {

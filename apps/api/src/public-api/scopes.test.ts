@@ -14,6 +14,7 @@ import { createPublicIdCodec } from "./ids.js";
 import { assertEndpointScope, PUBLIC_API_SCOPE_MAP, scopeKey } from "./scopes.js";
 import { createPublicEndpoints } from "./index.js";
 import type { PublicEndpoint } from "./pipeline.js";
+import { TEST_IP_ALLOWLIST, signLiveRequests } from "../test/sign-live-requests.js";
 
 describe("the static scope map (PAPI-045, PRD §7.3)", () => {
   it("lists every v1 endpoint with its PRD scope, and every scope is a real one", () => {
@@ -90,15 +91,16 @@ maybe("every endpoint, with and without its scope (PAPI-045)", () => {
     const actor = { workspaceId: ws, userId };
     for (const scope of PUBLIC_API_SCOPES) {
       const others = PUBLIC_API_SCOPES.filter((s) => s !== scope);
-      without.set(scope, (await createPublicApiKey(db, cfg, actor, { name: `no ${scope}`, type: "test", scopes: others })).key);
+      without.set(scope, (await createPublicApiKey(db, cfg, actor, { ipAllowlist: TEST_IP_ALLOWLIST, name: `no ${scope}`, type: "test", scopes: others })).key);
     }
-    allScopes = (await createPublicApiKey(db, cfg, actor, { name: "all", type: "test", scopes: [...PUBLIC_API_SCOPES] })).key;
+    allScopes = (await createPublicApiKey(db, cfg, actor, { ipAllowlist: TEST_IP_ALLOWLIST, name: "all", type: "test", scopes: [...PUBLIC_API_SCOPES] })).key;
 
     app = Fastify({ genReqId: () => randomUUID() });
     app.decorate("config", { API_KEY_PEPPER: PEPPER, PUBLIC_API_MAX_ACTIVE_KEYS: 30 } as never);
     app.decorate("db", db);
     app.decorate("publicKeyCache", null);
     registerPublicApiAuth(app, { limiter: createMemoryFailedAuthLimiter({ perMinute: 1000, blockMinutes: 15 }) });
+    signLiveRequests(app);
     await app.register(publicApiPlugin, {
       prefix: "/api/public/v1",
       deps: {
