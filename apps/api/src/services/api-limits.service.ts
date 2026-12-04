@@ -62,7 +62,7 @@ async function spentSince(db: Db, where: ReturnType<typeof and>, since: Date): P
 
 async function heldNow(db: Db, where: ReturnType<typeof and>, now: Date): Promise<number> {
   const [row] = await db
-    .select({ held: sql<number>`coalesce(sum(${creditHolds.amount}), 0)::int` })
+    .select({ held: sql<number>`coalesce(sum(${creditHolds.amount} - ${creditHolds.charged}), 0)::int` })
     .from(creditHolds)
     .where(and(where, eq(creditHolds.status, "held"), gt(creditHolds.expiresAt, now)));
   return row?.held ?? 0;

@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import type { Db } from "./client.js";
+import { STALE_HOLD_GRACE_MS } from "./credit-ledger.js";
 
 /**
  * WB2-111: Workbooks V2 charges checked against the runs they were for (Workbooks PRD BILL-1 to BILL-4, §10). Part of
@@ -7,8 +8,8 @@ import type { Db } from "./client.js";
  * or edited. A difference is a finding for a person to correct with a compensating entry, as for every other mismatch.
  *
  * Sources compared: the ledger (entries referencing `workbook:<id>:run:<id>:row:<id>:column:<id>`, and entries that
- * compensate them), `workbook_runs`, `workbook_run_rows`, `workbook_cells`, and any open holds the reservation system
- * can list.
+ * compensate them), `workbook_runs`, `workbook_run_rows`, `workbook_cells`, workbook holds stored in `credit_holds`, and
+ * any open holds the reservation system can list.
  */
 export const WORKBOOK_PROBLEMS = {
   malformed_reference: "A workbook charge whose reference doesn't name a workbook, run, row and column",
@@ -25,6 +26,11 @@ export const WORKBOOK_PROBLEMS = {
   action_mismatch: "A charge labelled with another operation",
   hold_open_after_run: "A hold still open for a run that is not working",
   stalled_run: "A run marked running that nothing has worked on",
+  hold_charge_mismatch: "What a run's stored holds say was charged differs from the ledger, or a charge was made with no hold",
+  duplicate_hold: "Two unsettled holds for the same block of a run",
+  hold_expired: "A stored hold long past its expiry that nothing released",
+  hold_state_invalid: "A stored hold released although something was charged on it, or committed with nothing charged",
+  refund_over_charge: "Compensating entries returned more than a charge took",
 } as const;
 export type WorkbookProblem = keyof typeof WORKBOOK_PROBLEMS;
 
@@ -61,8 +67,8 @@ export interface WorkbookReconciliation {
     creditsCharged: number;
     creditsCorrected: number;
     /**
-     * `not_available`: the reservation system could not list its holds, so none were checked. `stand_in`: only the
-     * non-production stand-in's holds, which live in one process's memory, were looked at: not a check of holds.
+     * `not_available`: the reservation system could not list its holds, so none were checked. `stand_in` is only in
+     * records from before holds were stored, when a night saw at most one process's memory: not a check of holds.
      */
     holds: "checked" | "stand_in" | "not_available";
     openHolds: number;
@@ -89,7 +95,7 @@ export async function reconcileWorkbookCredits(db: Db, opts: ReconcileOptions = 
   );
 }
 
-type ReconcileOptions = { workspaceId?: string; now?: Date; openHolds?: OpenWorkbookHold[] | null; holdsFromStandIn?: boolean };
+type ReconcileOptions = { workspaceId?: string; now?: Date; openHolds?: OpenWorkbookHold[] | null };
 
 const TEMPORARY = ["wb_recon_entry", "wb_recon_back", "wb_recon_charge", "wb_recon_cell"];
 
@@ -182,6 +188,12 @@ async function compare(db: Db, opts: ReconcileOptions): Promise<WorkbookReconcil
 
   for (const r of await q(sql`${charges}
     select *, 1 as expected, entries as actual, action as operation, net * entries <= gross as corrected from cells where entries > 1`)) add("duplicate_charge", r);
+
+  // `expected` is what the charge took, `actual` what compensating entries gave back.
+  for (const r of await q(sql`${charges}
+    select workspace_id, parts[1]::uuid as workbook_id, parts[2]::uuid as run_id, parts[3]::bigint as row_id, parts[4]::uuid as column_id,
+           id as transaction_id, action as operation, gross as expected, gross - net as actual
+    from charge where net < 0`)) add("refund_over_charge", r);
 
   // Charges set against what happened to the row.
   const rows = await q(sql`${charges}
@@ -288,6 +300,8 @@ async function compare(db: Db, opts: ReconcileOptions): Promise<WorkbookReconcil
     if (!working) add("hold_open_after_run", { workspace_id: hold.workspaceId, workbook_id: run?.workbook_id, run_id: hold.runId, column_id: run?.column_id, hold_id: hold.holdId, expected: 0, actual: hold.remaining });
   }
 
+  await compareStoredHolds(q, add, { workspaceId: opts.workspaceId, now, inUse: holds !== null });
+
   const [totals] = await q(sql`${charges}
     select coalesce(sum(entries), 0)::int as charges, coalesce(sum(gross), 0)::int as charged, coalesce(sum(gross - net), 0)::int as corrected from cells`);
   const [runs] = await q(sql`select count(*)::int as n from workbook_runs r join workbooks b on b.id = r.workbook_id where true ${ws("b.workspace_id")}`);
@@ -298,11 +312,63 @@ async function compare(db: Db, opts: ReconcileOptions): Promise<WorkbookReconcil
       charges: Number(totals!.charges),
       creditsCharged: Number(totals!.charged),
       creditsCorrected: Number(totals!.corrected),
-      holds: holds === null ? "not_available" : opts.holdsFromStandIn ? "stand_in" : "checked",
+      holds: holds === null ? "not_available" : "checked",
       openHolds: open.length,
       chargesForDeletedColumns,
     },
   };
+}
+
+/**
+ * Workbook holds stored in `credit_holds` (WB2-030), against the ledger. A hold's `charged` total and its ledger entries
+ * are written in one transaction, so on the one snapshot these run on they agree unless something is wrong. Where there
+ * are no stored holds there is nothing to compare.
+ */
+async function compareStoredHolds(
+  q: (query: ReturnType<typeof sql>) => Promise<Row[]>,
+  add: (problem: WorkbookProblem, r: Row, more?: Partial<WorkbookFinding>) => void,
+  opts: { workspaceId?: string; now: Date; inUse: boolean }
+) {
+  const ws = (column: string) => (opts.workspaceId ? sql`and ${sql.raw(column)} = ${opts.workspaceId}::uuid` : sql``);
+  const stored = sql`with stored as (
+      select h.workspace_id, h.run_id, sum(h.charged)::int as charged from credit_holds h where h.source = 'workbook' ${ws("h.workspace_id")} group by 1, 2
+    ), ledger as (
+      select workspace_id, run_id, sum(gross)::int as gross, sum(net)::int as net from wb_recon_cell group by 1, 2
+    )`;
+  for (const r of await q(sql`${stored}
+    select s.workspace_id, r.workbook_id, s.run_id, r.column_id, s.charged as expected, coalesce(l.gross, 0) as actual, coalesce(l.net, 0) = s.charged as corrected
+    from stored s left join ledger l on l.workspace_id = s.workspace_id and l.run_id = s.run_id left join workbook_runs r on r.id = s.run_id
+    where s.charged <> coalesce(l.gross, 0)`)) add("hold_charge_mismatch", r);
+  // A charged run with no hold at all. Only where runs may hold credits, and only for runs newer than the workspace's
+  // first stored hold: charges from before holds were stored never had any.
+  if (opts.inUse) {
+    for (const r of await q(sql`${stored}
+      select l.workspace_id, r.workbook_id, l.run_id, r.column_id, 0 as expected, l.gross as actual, l.net = 0 as corrected
+      from ledger l join workbook_runs r on r.id = l.run_id
+      where not exists (select 1 from stored s where s.workspace_id = l.workspace_id and s.run_id = l.run_id)
+        and r.created_at >= (select min(h.created_at) from credit_holds h where h.source = 'workbook' and h.workspace_id = l.workspace_id)`)) add("hold_charge_mismatch", r);
+  }
+
+  for (const r of await q(sql`
+    select h.workspace_id, r.workbook_id, h.run_id, r.column_id, min(h.id::text) as hold_id, 1 as expected, count(*)::int as actual
+    from credit_holds h left join workbook_runs r on r.id = h.run_id
+    where h.source = 'workbook' and h.status = 'held' ${ws("h.workspace_id")}
+    group by h.workspace_id, r.workbook_id, h.run_id, r.column_id, h.chunk having count(*) > 1`)) add("duplicate_hold", r);
+
+  // Releases and commits that don't add up: a hold is committed when something was charged on it and released when
+  // nothing was. (That it is settled exactly when no longer held is a database constraint.)
+  for (const r of await q(sql`
+    select h.workspace_id, r.workbook_id, h.run_id, r.column_id, h.id as hold_id, h.amount as expected, h.charged as actual
+    from credit_holds h left join workbook_runs r on r.id = h.run_id
+    where h.source = 'workbook' ${ws("h.workspace_id")}
+      and ((h.status = 'released' and h.charged > 0) or (h.status = 'committed' and h.charged = 0))`)) add("hold_state_invalid", r);
+
+  // The same grace as the public API's holds: this long past expiry, the sweeper is not doing its work.
+  const staleBefore = new Date(opts.now.getTime() - STALE_HOLD_GRACE_MS).toISOString();
+  for (const r of await q(sql`
+    select h.workspace_id, r.workbook_id, h.run_id, r.column_id, h.id as hold_id, 0 as expected, h.amount - h.charged as actual
+    from credit_holds h left join workbook_runs r on r.id = h.run_id
+    where h.source = 'workbook' and h.status = 'held' and h.expires_at < ${staleBefore}::timestamptz ${ws("h.workspace_id")}`)) add("hold_expired", r);
 }
 
 /** What names one finding from one day to the next. */

@@ -344,7 +344,7 @@ export async function copsAccessRoutes(app: FastifyInstance, opts: { db: Db; dep
       const parsed = featuresSchema.safeParse(request.body ?? {});
       if (!parsed.success) return invalid(reply, ctx.requestId, parsed.error);
       const before = (await loadWorkspaceAccess(db, request.params.id)).features;
-      if (parsed.data.features.workbooks_v2 && !before.workbooks_v2 && !parsed.data.accept_old_workbooks_read_only && (await wouldStrandOldWorkbooks(db, request.params.id, app.config.NODE_ENV))) {
+      if (parsed.data.features.workbooks_v2 && !before.workbooks_v2 && !parsed.data.accept_old_workbooks_read_only && (await wouldStrandOldWorkbooks(db, request.params.id, app.config.NODE_ENV, app.config.WORKBOOK_CREDIT_HOLDS))) {
         return reply.status(copsErrorStatus("BUSINESS_STATE_CONFLICT")).send(copsErrorBody({ code: "BUSINESS_STATE_CONFLICT", message: STRANDED_MESSAGE, requestId: ctx.requestId }));
       }
       await db.transaction(async (tx) => applyPlanAndFeatures(tx as unknown as Db, request.params.id, { features: parsed.data.features }));

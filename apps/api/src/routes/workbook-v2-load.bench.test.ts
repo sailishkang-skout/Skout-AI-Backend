@@ -10,7 +10,7 @@ import { loadEnv, type Env } from "../config/env.js";
 import { buildApp } from "../app.js";
 import { seedBenchWorkbook } from "../test/workbook-rows-dataset.js";
 import { RUN_TEST_PROVIDERS, fakeFetch, phoneFor, type FakeProvider } from "../test/workbook-run-providers.js";
-import { createStubWorkbookCreditHolds } from "../services/workbook-credit-holds.js";
+import { createSharedWorkbookCreditHolds } from "../services/workbook-shared-holds.js";
 import { processRunChunk } from "../services/workbook-run-engine.js";
 import { csvChunks, runExportJob } from "../services/workbook-exports.service.js";
 import { importStorage } from "../services/workbook-import-storage.js";
@@ -21,7 +21,7 @@ import { useWorkbookExportQueue } from "../workers/workbook-export.queue.js";
 /**
  * WB2-110: a 100,000-row workbook with three enrichment columns running at once while five people scroll, search and
  * filter it, against the PRD §10 targets. Real HTTP, a real queue and the real run workers (in this process, as they are
- * deployed); the data provider is a stand-in at its address, and credits are held by the non-production stand-in.
+ * deployed); the data provider is a stand-in at its address, and credits are held in the shared reservation table.
  *
  * Skipped unless asked for. Use a throwaway database and a throwaway Redis:
  *   LOAD_BENCHMARK=1 WORKBOOK_LOAD_REDIS_URL=redis://localhost:56379 DATABASE_URL=postgresql://.../wb_load \
@@ -151,7 +151,7 @@ describe.skipIf(!enabled)("WB2-110 load: three enrichment columns and five users
     const ids = (await sql`select id from workbook_rows where workbook_id = ${workbookId} order by position desc limit 1000`).map((r) => Number(r.id));
     const preview = await api("POST", "/runs/preview", { columnId: column, scope: "selected", rowIds: ids });
     const started = await api("POST", "/runs", { columnId: column, scope: "selected", rowIds: ids, previewToken: preview.json.data.previewToken });
-    const holds = createStubWorkbookCreditHolds(db, { nodeEnv: "test" });
+    const holds = createSharedWorkbookCreditHolds(db);
     // One row at a time with a provider that answers at once: what is left is Skout's own work.
     provider.delayMs = 0;
     const began = performance.now();

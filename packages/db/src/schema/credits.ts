@@ -77,12 +77,19 @@ export const creditHolds = pgTable(
     workspaceId: uuid("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
-    apiKeyId: uuid("api_key_id")
-      .notNull()
-      .references(() => apiKeys.id, { onDelete: "cascade" }),
-    /** The public API request id (X-Request-Id). */
+    /** The public API key; null for a workbook run's hold. */
+    apiKeyId: uuid("api_key_id").references(() => apiKeys.id, { onDelete: "cascade" }),
+    /** The public API request id (X-Request-Id), or `workbook:<run>:chunk:<n>`. */
     requestId: text("request_id").notNull(),
     amount: integer("amount").notNull(),
+    /** api | workbook (WB2-030). */
+    source: text("source").notNull().default("api"),
+    /** Workbook holds: the run, which block of its rows, and the member whose monthly limit applies. */
+    runId: uuid("run_id"),
+    chunk: integer("chunk"),
+    userId: uuid("user_id"),
+    /** Workbook holds are charged a value at a time; what is still held is amount - charged. API holds stay 0. */
+    charged: integer("charged").notNull().default(0),
     /** held | committed | released */
     status: text("status").notNull().default("held"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),

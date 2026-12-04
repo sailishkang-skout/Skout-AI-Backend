@@ -1,9 +1,29 @@
 # Request to the shared billing team: credit holds for Workbooks V2
 
-Written for: the owners of the shared reservation system (SahilPreet; interface review by Sahil Sawal). **Not yet sent or agreed.**
+Written for: the owners of the shared reservation system (SahilPreet; interface review by Sahil Sawal). **Not yet agreed.** A proposed implementation now exists for review, switched off: see below.
+
+## Proposed implementation (3 December 2026)
+
+Everything in the table below is implemented, and the in-memory stand-in is removed: outside production runs use the shared holds; production stays off until `WORKBOOK_CREDIT_HOLDS=shared` is approved. How it works: [`workbooks-v2-billing.md`](workbooks-v2-billing.md).
+
+| Question below | Proposed answer, for the owner to accept or change |
+|---|---|
+| 1. Extend `credit_holds`, or a separate table? | Extended: one table keeps one wallet total |
+| 2. Heartbeat, or sweeper skipping runs? | Both: the heartbeat extends the hold, and the sweeper also skips a run whose worker lease is live |
+| 3. Who delivers the reconciliation checks? | Delivered with it |
+
+| Acceptance below | Evidence | Limit |
+|---|---|---|
+| Engine scenarios pass against the real system, including a killed worker, retries and duplicate delivery | `workbook-v2-runs.engine.test.ts`, which uses only the shared holds | Tests on a local Postgres, stand-in providers |
+| Holds visible from another process and after a restart | `scripts/workbook-billing-integration.ts`: the API and workers killed outright, restarted, the same hold read and settled | Local processes; no deployed environment, no two API servers |
+| Planted open, expired, released, duplicated, missing and stalled holds are reported; reconciliation changes nothing | `workbook-shared-holds.db.test.ts`, `workbook-reconciliation.test.ts` | |
+
+Found while building it: with stored holds, a killed worker's hold stayed open after the run finished or was cancelled. The next worker now frees it, and a cancel frees it at once.
+
+The rest of this page is the request as it was written before the proposal.
 
 ## Why it blocks release
-- Workbooks V2 runs cannot start in production: the only reservation system for them is an in-memory stand-in that refuses to run there.
+- Workbooks V2 runs cannot start in production until the proposal above is approved and switched on.
 - Nightly reconciliation cannot check holds (PRD §10: "nightly reconciliation covers workbook holds"), so the beta gate "clean for 7 consecutive days" cannot start counting.
 
 ## What is needed in `credit_holds` / `api-credits.service.ts`

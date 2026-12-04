@@ -47,7 +47,7 @@ export async function sweepWorkbookV2Runs(deps: Pick<EngineDeps, "db" | "holds" 
 }
 
 async function startWorkbookV2RunWorker(config: Env, db: ReturnType<typeof createDb>["db"]): Promise<() => Promise<void>> {
-  const holds = workbookCreditHolds(db, config.NODE_ENV);
+  const holds = workbookCreditHolds(db, config.NODE_ENV, config.WORKBOOK_CREDIT_HOLDS);
   if (!holds) {
     log.warn("Workbooks V2 enrichment runs are paused — the shared credit reservation system doesn't support workbooks yet (WB2-030); AI and action runs work");
   }

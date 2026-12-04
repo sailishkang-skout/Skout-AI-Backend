@@ -45,7 +45,7 @@ export class InsufficientApiCreditsError extends HttpError {
 }
 
 /** Locks the workspace wallet (creating it on first use) and returns its balance. */
-async function lockWallet(tx: Db, workspaceId: string): Promise<number> {
+export async function lockWallet(tx: Db, workspaceId: string): Promise<number> {
   await tx.insert(creditBalances).values({ workspaceId, balance: 0 }).onConflictDoNothing();
   const [wallet] = await tx
     .select({ balance: creditBalances.balance })
@@ -58,7 +58,7 @@ async function lockWallet(tx: Db, workspaceId: string): Promise<number> {
 /** Credits held by unexpired, unsettled holds. */
 export async function activeHoldTotal(db: Db, workspaceId: string, now = new Date()): Promise<number> {
   const [row] = await db
-    .select({ total: sql<number>`coalesce(sum(${creditHolds.amount}), 0)::int` })
+    .select({ total: sql<number>`coalesce(sum(${creditHolds.amount} - ${creditHolds.charged}), 0)::int` })
     .from(creditHolds)
     .where(and(eq(creditHolds.workspaceId, workspaceId), eq(creditHolds.status, "held"), gt(creditHolds.expiresAt, now)));
   return row?.total ?? 0;
@@ -125,6 +125,7 @@ async function lockHold(tx: Db, holdId: string) {
   if (!peek) throw new HttpError("Credit hold not found", 404);
   await lockWallet(tx, peek.workspaceId); // wallet first, then the hold
   const [hold] = await tx.select().from(creditHolds).where(eq(creditHolds.id, holdId)).for("update").limit(1);
+  if (hold!.source !== "api") throw new HttpError("Credit hold not found", 404);
   return hold!;
 }
 
@@ -176,10 +177,10 @@ async function commitHold(
         kind: "consume",
         action: `api.${operation}`,
         category: "data",
-        apiKeyId: hold.apiKeyId,
+        apiKeyId: hold.apiKeyId!,
         referenceId: hold.requestId,
         idempotencyKey: apiChargeIdempotencyKey(hold.workspaceId, hold.requestId),
-        actor: { type: "integration", id: hold.apiKeyId },
+        actor: { type: "integration", id: hold.apiKeyId! },
         settlesHoldId: hold.id,
       });
       balance = posted.balance;
@@ -228,7 +229,7 @@ export async function releaseExpiredHolds(db: Db, now = new Date(), batch = 500)
     update ${creditHolds} set status = 'released', settled_at = ${now.toISOString()}::timestamptz
     where id in (
       select id from ${creditHolds}
-      where status = 'held' and expires_at <= ${now.toISOString()}::timestamptz
+      where status = 'held' and source = 'api' and expires_at <= ${now.toISOString()}::timestamptz
       order by expires_at
       limit ${batch}
       for update skip locked
