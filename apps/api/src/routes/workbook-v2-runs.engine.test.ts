@@ -783,6 +783,32 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
 
   // ── Billing under competition and interruption (WB2-030, WB2-052) ──────────
 
+  describe("database connections under load (WB2-110)", () => {
+    it("writes a run's rows one at a time, so they never queue in the database for the run's own row", async () => {
+      const u = await user();
+      const b = await book(u, names(10));
+      const { runId } = await start(u, b);
+      let open = 0;
+      let most = 0;
+      const watched = new Proxy(db, {
+        get: (target, name) =>
+          name !== "transaction"
+            ? Reflect.get(target, name, target)
+            : async (write: Parameters<typeof db.transaction>[0]) => {
+                most = Math.max(most, (open += 1));
+                try {
+                  return await target.transaction(write);
+                } finally {
+                  open -= 1;
+                }
+              },
+      });
+      expect(await work(u, runId, engine({ db: watched, concurrency: 5 }))).toEqual({ state: "completed" });
+      expect(most).toBe(1);
+      await expectChargedOnce(u, b);
+    });
+  });
+
   describe("billing under competition and interruption", () => {
     const funds = (u: User, amount: number) => db.update(creditBalances).set({ balance: amount }).where(eq(creditBalances.workspaceId, u.workspaceId));
     const stillHeld = async (u: User) => (await db.select().from(creditHolds).where(and(eq(creditHolds.workspaceId, u.workspaceId), eq(creditHolds.status, "held")))).length;

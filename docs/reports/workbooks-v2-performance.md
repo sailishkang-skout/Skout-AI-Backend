@@ -4,6 +4,106 @@ WB2-110; PRD §10. Measured 1–2 December 2026.
 
 > Newer measurements, 3 December 2026 (load in four database setups, single user, and grid frame rate including during a run): [`workbooks-v2-116-release-readiness.md`](workbooks-v2-116-release-readiness.md). The gate is still not met.
 
+## Follow-up, 3–4 December 2026: 100,000 rows under load and in a browser
+
+**Not complete.** One cause of slow requests under load is fixed. Sort, filter, search and the largest request still miss their target under the combined load. Everything below is local; nothing was deployed or enabled.
+
+### Where it was measured
+- Apple M3 laptop (8 cores, 16 GB) **on battery, 65% falling to 34%**, with a browser, chat and editor open and other development containers running (one using up to 0.6 of a core).
+- PostgreSQL 16.15 in a container, **2 CPUs, 2 GB**, `shared_buffers` 512 MB; Redis 7; API, run workers and test clients in one Node 24 process with the default pool of **10 database connections**; stand-in provider at 100 ms.
+- 100,000 rows × 23 columns, three enrichment columns running, five users, one live follower, one export, 180 s; a worker replaced half way. "With import" adds a 100,000-row CSV import into a second workbook.
+- Code: `develop` 3af67f48 (stand-in credit holds), and the branch with shared credit holds (#380, aa7ad465), without and with this change.
+- **This machine was about twice as slow as earlier the same day.** The same `develop` measured then: window 95, sort 481, filter 780, search 849, largest 1,174 ms ([release readiness](workbooks-v2-116-release-readiness.md)). Compare columns within the table below only.
+
+### Combined load, p95 ms
+**Bold** misses the target. One run per column.
+
+| Target (PRD §10) | Limit | `develop` | #380 | #380 + fix | #380 + fix, again | #380, with import | #380 + fix, with import |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| 200-row window | 300 | 228 | **513** | 216 | 250 | **610** | **505** |
+| Sort | 1,500 | 1,087 | **2,105** | **1,852** | **2,827** | **2,897** | **2,768** |
+| Filter | 1,500 | **1,985** | **2,717** | **3,291** | **2,893** | **4,364** | **4,286** |
+| Search | 1,500 | **1,604** | **2,097** | **2,285** | **1,886** | **3,626** | **3,938** |
+| Largest request | 1,500 | **2,169** | **2,453** | **2,209** | **2,315** | **5,072** | **6,230** |
+| Live updates | 2,000 | 589 | 840 | 583 | 582 | 996 | 771 |
+| Skout processing per row | 50 | 16.7 | 17.9 | 18.9 | 20.1 | 20.7 | 20.8 |
+| Import of 100k, upload to complete | 120 s | | | | | 54.7 s | 69.1 s |
+| Rows processed a second | | 39 | 26 | 27 | 25 | 20 | 17 |
+| Connections waiting on a lock, mean / peak (pool of 10) | | 3.8 / 9 | 4.7 / 9 | 0.4 / 1 | 0.5 / 2 | 4.4 / 8 | 0.5 / 3 |
+| Database CPU, mean / peak (limit 200%) | | 133 / 209 | 144 / 277 | 145 / 237 | 153 / 298 | 155 / 250 | 157 / 215 |
+
+p50 and p99 for every request kind are in `data/wb2-blocker2-*.json`; for #380 + fix (first run) window 54 / 349, sort 910 / 2,135, filter 1,183 / 3,693, search 1,212 / 2,713, largest 1,215 / 3,052.
+
+### Root causes
+
+| Failure | Cause | State |
+|---|---|---|
+| Row-run lock waits; slow windows under load | A block's five rows each opened a write transaction that locks the run's row, so they queued **in the database**, each holding one of the process's 10 connections, which people's requests share. `select … from workbook_runs … for update` took 653 s (`develop`) and 845 s (#380) of statement time in one run | **Fixed**: a block's run-locking writes take turns in the process (`inTurns` in `workbook-run-engine.ts`). The locks, their order and each transaction are unchanged. The statement left the 15 most expensive |
+| Sort, filter, search and largest request | Each reads whole columns: a sequential scan of the 2,000,000-cell partition for each sorted or filtered column; search compares every cell; the largest request reads 862,754 matching cells. Alone on 2 CPUs, warm: sort 174–187 ms, filter 274–299, search 324–347, largest 543–586. Under load they share two database CPUs with five users and the runs | **Open** |
+| Run start (preview and start, 14–24 s under load) | The preview plans all 100,000 rows in windows of 500; the start plans them again under the workbook's lock and writes 100,000 run rows | **Open**; PRD sets no limit |
+| Fewer rows a second with shared holds (39 → 26) | Each charge keeps the workspace's wallet row locked to the end of the row's write, and sums open holds; the wallet lock took 59–74 s of statement time a run | **Open**; shared billing, for its owner. Per-row processing stays within target |
+
+**Change:** `apps/api/src/services/workbook-run-engine.ts` only, with a test that fails without it (five write transactions at once before, one after). **No migration, index or setting. No frontend change.**
+
+### Browser, 100,000 rows × 21 columns
+Production web build, Chromium 149 headless at 1440 × 900, Apple M3 GPU, **one user**, same database limits. The second column has one enrichment column running; **the five-user combined load was not running behind the browser.** Reproduce: `scripts/perf/workbooks-v2-browser.mjs`. Raw: `data/wb2-blocker2-browser-*.json`; CPU profiles of the fling: `data/wb2-blocker2-browser-*.cpuprofile.gz` (open in Chrome DevTools).
+
+| | Quiet | While a run updates cells |
+|---|--:|--:|
+| Frames a second: steady, fast, fling (35,795 rows), sideways | 60, 60, 60, 60 | 60, 60, 60, 60 |
+| Frame time p95 / longest | 17.7 / 34.1 ms | 17.7 / 33.3 ms |
+| Long tasks (over 50 ms) | none | none |
+| Main thread idle during the fling (CPU profile) | 88.6% | 87.9% |
+| JavaScript heap after forced collection: opened → after fling → end | 9 → 99 → 104 MB | 10 → 99 → 103 MB |
+| DOM nodes: opened → end | 749 → 778 | 751 → 780 |
+| Window requests during the 30 s fling, p50 / p95 | 358; 29 / 94 ms | 358; 28 / 81 ms |
+| Jump to a far, unloaded row until its rows arrive | 80–149 ms | 93–207 ms |
+| Search, typed to rows | 0.8–1.1 s | 1.1–1.3 s |
+| Live updates, cell written to browser, p50 / p95 / max | | 263 / 521 / 1,205 ms (1,108 cells) |
+| Open to first rows | 0.9 s | 0.9 s |
+
+No frontend bottleneck was found that costs frames. Two things to watch: loaded windows stay cached for five minutes, so heap grows with the distance scrolled (about 90 MB for 36,000 rows; release afterwards was not measured); every window flung past is requested. React render counts were not measured (production build). Editing, selection, copy and paste, undo and saved views were not re-exercised in a browser; their code did not change. Software rendering was not repeated.
+
+### Export, as a person waits
+100,000 rows over the 10,000 limit, so the file is made in the background.
+
+| Moment | Browser, quiet (every column, 30 MB) | Browser, a run working | Combined load, API (8 columns, 7.9 MB; the five runs of #380, with and without the fix and an import) |
+|---|--:|--:|--:|
+| 1. Click Export → progress shown / request accepted | 121 ms | 101 ms | 58–995 ms |
+| 2. Click → file ready | 12.6 s shown | 12.5 s shown | 5.9–19.1 s (17.8–19.1 s with an import) |
+| 3. Click Download → file saved / first byte once ready | 131 ms | 113 ms | 11–399 ms |
+
+The screen asks for the export's state every 2 s. Email delivery was not measured.
+
+**Product decision needed.** PRD §10: "A 100k-row CSV export starts streaming within 5 s". EXP-1: exports over 10,000 rows "are emailed as a link". The two do not describe one moment. If it means visible progress, it is met (about 0.1 s, one user). If it means the file is ready or downloading, **it is not met**. A direct streamed download for large exports would change EXP-1. Decision: ______ By: ______
+
+### Integrity during the load runs
+Six runs: 29,360 found cells checked, **0 wrong**; in every run charges equal distinct charged cells, reconciliation reports **0 findings** and user requests had **0 errors**, with a worker replaced half way. Tenant isolation, row ordering and pagination, export cancel and retry are covered by the test suite, not by the load run.
+
+### Targets now
+
+| Target | Under the combined load, with this change |
+|---|---|
+| 200-row window < 300 ms | met in two runs; **missed with an import** |
+| Sort, filter, search, largest < 1.5 s | **missed** |
+| Import < 2 min | met |
+| Live updates ≤ 2 s | met |
+| Under 50 ms a row | met |
+| Export starts within 5 s | **not decided** |
+| 60 FPS | met with one user and one column running; **not measured under the combined load** |
+
+### Next, in order
+
+| Blocker | Next step | Owner |
+|---|---|---|
+| Search | The text index of [the experiment](workbooks-v2-search-index-experiment.md): a typical single search 310–370 → 12–19 ms, +30% cell storage, slower cell writes | decision of WB2-003 (not named) |
+| Sort, filter, largest | Try answering filters and sort keys in one pass over the cells (**not tried**); measure again | engineering |
+| Two database CPUs | Capacity decision; measure on a production-like environment on stable hardware | infrastructure (not named) |
+| Export definition | Decide, above | product (not named) |
+| Wallet lock per charge | Review how long a charge holds the wallet | SahilPreet (shared billing) |
+| Run start | Avoid planning every row twice | engineering |
+| Browser under the combined load; repeat all runs on mains power | Measure | engineering |
+
 ## Closure work, 2 December 2026
 
 **Still not complete.** Under combined load at 2 database CPUs, search and the largest request still miss their target, and export start has no agreed meaning. The sections after this one are the original report, unchanged.

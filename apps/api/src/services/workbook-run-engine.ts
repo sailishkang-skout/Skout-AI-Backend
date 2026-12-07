@@ -527,11 +527,27 @@ interface Chunk {
   settings: RunSettings;
   userId: string;
   holdId: string | null;
+  /** Runs a write that locks the run's row once the chunk's earlier ones are done. */
+  inTurn: <T>(write: () => Promise<T>) => Promise<T>;
   /** Enrichment only. */
   plan?: ProviderPlan;
   providers?: RunProviders;
   /** Action columns only. */
   action?: Action;
+}
+
+/**
+ * A chunk's rows look their values up side by side but write one at a time. Each of those writes locks the run's row, so
+ * sent side by side they only queue in the database, each holding one of the process's few connections: under load most
+ * of the pool was waiting for that lock while people's requests waited for a connection (WB2-110).
+ */
+function inTurns() {
+  let last: Promise<unknown> = Promise.resolve();
+  return <T>(write: () => Promise<T>): Promise<T> => {
+    const turn = last.then(write);
+    last = turn.catch(() => {});
+    return turn;
+  };
 }
 
 const SWITCHED_OFF = "Workbooks V2 is switched off for this workspace.";
@@ -639,7 +655,7 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
     const nextStep = () => whatNext(deps, workspaceId, runId, owner, claimed.workbookId, claimed.columnId, settings);
     if (!rows.length) return await nextStep();
 
-    const chunk: Chunk = { deps, workspaceId, runId, workbookId: claimed.workbookId, columnId: claimed.columnId, owner, settings: settings!, userId: claimed.startedBy!, holdId: null };
+    const chunk: Chunk = { deps, workspaceId, runId, workbookId: claimed.workbookId, columnId: claimed.columnId, owner, settings: settings!, userId: claimed.startedBy!, holdId: null, inTurn: inTurns() };
     if (kind === "enrichment") {
       // A run chosen as partial takes rows, in order, only as far as the balance covers the most they could cost.
       if (settings?.partial) rows = affordable(rows, (await availableCredits(db, workspaceId)).available);
@@ -838,7 +854,7 @@ async function processRow(chunk: Chunk, row: RunRow, suppressed: boolean): Promi
     if (reused) return deliver(chunk, row, { kind: "reuse", reused });
   }
 
-  await db.transaction(async (rawTx) => {
+  await chunk.inTurn(() => db.transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
     await assertOurs(tx, chunk, true);
     const [current] = await tx
@@ -866,7 +882,7 @@ async function processRow(chunk: Chunk, row: RunRow, suppressed: boolean): Promi
           ON CONFLICT (workbook_id, row_id, column_id) DO UPDATE SET state = 'running', error_code = NULL, updated_at = now() WHERE workbook_cells.value IS NULL`)
       );
     }
-  });
+  }));
 
   if (kind === "ai") return askForRow(chunk, row, resolved.inputs as string);
   if (kind === "action") return actForRow(chunk, row, person, resolved.inputs as ActionInputs);
@@ -1021,7 +1037,7 @@ async function storedValue(chunk: Chunk, rowId: number, inputs: ColumnInputs): P
 async function deliver(chunk: Chunk, row: RunRow, toDeliver: Delivery | ((tx: Db) => Promise<Delivery>)): Promise<void> {
   const { deps, workbookId, columnId, runId } = chunk;
   try {
-    await deps.db.transaction(async (rawTx) => {
+    await chunk.inTurn(() => deps.db.transaction(async (rawTx) => {
       const tx = rawTx as unknown as Db;
       await assertOurs(tx, chunk, true);
       const [current] = await tx
@@ -1107,7 +1123,7 @@ async function deliver(chunk: Chunk, row: RunRow, toDeliver: Delivery | ((tx: Db
         })
         .where(eq(workbookRuns.id, runId));
       await deps.hooks?.beforeCommit?.(row.rowId);
-    });
+    }));
   } catch (error) {
     // The row was deleted while its value was being charged: nothing was kept, and nothing is owed.
     if (error instanceof WorkbookV2Error && error.code === "NOT_FOUND" && typeof toDeliver !== "function") return deliver(chunk, row, { kind: "skip", code: "row_missing" });
