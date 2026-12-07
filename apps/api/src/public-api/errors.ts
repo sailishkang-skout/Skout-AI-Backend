@@ -20,6 +20,8 @@ export const PUBLIC_API_ERROR_CODES = {
   invalid_request: { status: 422, type: "invalid_request_error" },
   idempotency_conflict: { status: 409, type: "invalid_request_error" },
   not_found: { status: 404, type: "invalid_request_error" },
+  /** The path exists but not with this method; the Allow header lists the ones it has (PT-3). */
+  method_not_allowed: { status: 405, type: "invalid_request_error" },
   upstream_unavailable: { status: 503, type: "api_error" },
   internal_error: { status: 500, type: "api_error" },
 } as const;

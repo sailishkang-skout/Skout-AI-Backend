@@ -13,6 +13,7 @@ import { publicApiPlugin } from "../plugin.js";
 import { createPublicIdCodec } from "../ids.js";
 import { createVerifyEmailBatchEndpoint, runPublicApiJob } from "./emails.js";
 import { createGetJobEndpoint } from "./jobs.js";
+import { TEST_IP_ALLOWLIST, signLiveRequests } from "../../test/sign-live-requests.js";
 
 /** PAPI-060: GET /jobs/{id} on real Postgres, with a batch job made through PAPI-058. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -44,7 +45,7 @@ maybe("get job endpoint (PAPI-060)", () => {
     await db.insert(schema.workspaceApiSettings).values({ workspaceId: ws, addonEnabled: true });
     await postCreditTransaction(db, { workspaceId: ws, amount: 100, kind: "purchase", action: "test" });
     const mk = (type: "live" | "test", scopes: string[]) =>
-      createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId: u!.id }, { name: type, type, scopes });
+      createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId: u!.id }, { ipAllowlist: TEST_IP_ALLOWLIST, name: type, type, scopes });
     return {
       ws,
       key: (await mk("live", ["email:verify"])).key,
@@ -73,6 +74,7 @@ maybe("get job endpoint (PAPI-060)", () => {
     app.decorate("db", db);
     app.decorate("publicKeyCache", null);
     registerPublicApiAuth(app, { limiter: createMemoryFailedAuthLimiter({ perMinute: 1000, blockMinutes: 15 }) });
+    signLiveRequests(app);
     await app.register(publicApiPlugin, {
       prefix: "/api/public/v1",
       deps: {

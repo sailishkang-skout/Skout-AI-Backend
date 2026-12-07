@@ -34,8 +34,8 @@ maybe("PAPI-027 key management routes", () => {
     app.db!.update(schema.workspaceMembers).set({ role }).where(and(eq(schema.workspaceMembers.workspaceId, workspaceId), eq(schema.workspaceMembers.userId, userId)));
   const req = (method: "GET" | "POST" | "PATCH", path: string, payload?: unknown, headers: Record<string, string> = base) =>
     app.inject({ method, url: `/api/v1/developer/keys${path}`, headers, payload: payload as object });
-  const createTest = () => req("POST", "", { name: "Test key", type: "test", scopes: ["search:read"] });
-  const createLive = () => req("POST", "", { name: "Prod key", type: "live", scopes: ["search:read", "people:read"] }, stepUp());
+  const createTest = () => req("POST", "", { name: "Test key", type: "test", ip_allowlist: ["203.0.113.7"], scopes: ["search:read"] });
+  const createLive = () => req("POST", "", { name: "Prod key", type: "live", ip_allowlist: ["203.0.113.7"], scopes: ["search:read", "people:read"] }, stepUp());
 
   beforeAll(async () => {
     const config = loadEnv();
@@ -93,12 +93,12 @@ maybe("PAPI-027 key management routes", () => {
 
   it("requires step-up for a live key, but not for a test key", async () => {
     await setRole("admin");
-    const noStepUp = await req("POST", "", { name: "Prod key", type: "live", scopes: ["search:read"] });
+    const noStepUp = await req("POST", "", { name: "Prod key", type: "live", ip_allowlist: ["203.0.113.7"], scopes: ["search:read"] });
     expect(noStepUp.statusCode).toBe(401);
     expect(JSON.stringify(noStepUp.json())).toContain("step_up_required");
-    const stale = await req("POST", "", { name: "Prod key", type: "live", scopes: ["search:read"] }, { ...base, "x-reauth-token": issueStepUpToken(STEP_UP_SECRET, userId, Date.now() - 60 * 60_000) });
+    const stale = await req("POST", "", { name: "Prod key", type: "live", ip_allowlist: ["203.0.113.7"], scopes: ["search:read"] }, { ...base, "x-reauth-token": issueStepUpToken(STEP_UP_SECRET, userId, Date.now() - 60 * 60_000) });
     expect(stale.statusCode).toBe(401);
-    const otherUsers = await req("POST", "", { name: "Prod key", type: "live", scopes: ["search:read"] }, { ...base, "x-reauth-token": issueStepUpToken(STEP_UP_SECRET, others[0]!.id) });
+    const otherUsers = await req("POST", "", { name: "Prod key", type: "live", ip_allowlist: ["203.0.113.7"], scopes: ["search:read"] }, { ...base, "x-reauth-token": issueStepUpToken(STEP_UP_SECRET, others[0]!.id) });
     expect(otherUsers.statusCode).toBe(401);
     expect((await createLive()).statusCode).toBe(201);
     expect((await createTest()).statusCode).toBe(201);
@@ -115,6 +115,8 @@ maybe("PAPI-027 key management routes", () => {
     expect(list.statusCode).toBe(200);
     expect(JSON.stringify(list.json())).not.toContain(key);
     expect(list.json().data.find((k: { id: string }) => k.id === id).masked_key).toMatch(/••••$/);
+    // F-6: the caller's address, to pre-fill a new key's allowlist.
+    expect(list.json().your_ip).toEqual(expect.any(String));
 
     const patched = await req("PATCH", `/${id}`, { name: "Renamed", scopes: ["search:read"], daily_credit_cap: 500 });
     expect(patched.statusCode).toBe(200);
@@ -164,7 +166,11 @@ maybe("PAPI-027 key management routes", () => {
 
     expect((await req("PATCH", `/${created.id}`, { scopes: ["admin:all"] })).statusCode).toBe(422);
     expect((await req("PATCH", `/${created.id}`, { workspace_id: randomUUID() })).statusCode).toBe(422);
-    expect((await req("POST", "", { name: "x", type: "live", scopes: ["search:read"], expires_in_days: 91 }, stepUp())).statusCode).toBe(422);
+    // F-6: every key needs an IP allowlist, and it can't be emptied later.
+    expect((await req("POST", "", { name: "x", type: "test", scopes: ["search:read"] })).statusCode).toBe(422);
+    expect((await req("POST", "", { name: "x", type: "test", ip_allowlist: [], scopes: ["search:read"] })).statusCode).toBe(422);
+    expect((await req("PATCH", `/${created.id}`, { ip_allowlist: [] })).statusCode).toBe(422);
+    expect((await req("POST", "", { name: "x", type: "live", ip_allowlist: ["203.0.113.7"], scopes: ["search:read"], expires_in_days: 91 }, stepUp())).statusCode).toBe(422);
     expect((await req("POST", `/${created.id}/rotate`, { grace_hours: 12 })).statusCode).toBe(422);
     expect((await req("POST", `/${created.id}/revoke`, {})).statusCode).toBe(422);
     expect((await req("POST", `/${randomUUID()}/revoke`, { reason: "x" })).statusCode).toBe(404);

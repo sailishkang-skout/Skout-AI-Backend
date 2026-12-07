@@ -73,7 +73,7 @@ Do not change a status without the evidence, and never because a related pull re
 
 ### What has to happen, in order
 
-1. The billing owner reviews the shared holds (`docs/api/workbooks-v2-billing.md`, "Before production"). Once approved: deploy every API and worker instance with that code and migration 0213 to an approved non-production environment that runs like production, with `WORKBOOK_CREDIT_HOLDS=shared`, and verify B3, B5 and B8 there (`scripts/workbook-billing-integration.ts` shows the scenarios; it runs only against a local throwaway database).
+1. The billing owner reviews the shared holds (`docs/api/workbooks-v2-billing.md`, "Before production"). Once approved: deploy every API and worker instance with that code and migration 0214 to an approved non-production environment that runs like production, with `WORKBOOK_CREDIT_HOLDS=shared`, and verify B3, B5 and B8 there (`scripts/workbook-billing-integration.ts` shows the scenarios; it runs only against a local throwaway database).
 2. Decide where V2 runs: an environment that is always on, and not the public app address by accident.
 3. Close B6 (capacity, text index, export-start definition), then run the internal stage.
 4. WB2-113, WB2-114, security decisions, a real archived-data run.

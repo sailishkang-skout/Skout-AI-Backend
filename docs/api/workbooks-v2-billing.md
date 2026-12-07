@@ -64,9 +64,9 @@ Read-only. Charges against runs, rows and cells: unknown or malformed references
 
 | Step | Who |
 |---|---|
-| Review the changes to shared billing: `api-credits.service.ts`, `api-limits.service.ts`, `packages/db/src/credit-ledger.ts`, migration 0213 | SahilPreet |
+| Review the changes to shared billing: `api-credits.service.ts`, `api-limits.service.ts`, `packages/db/src/credit-ledger.ts`, migration 0214 | SahilPreet |
 | Sign off the interfaces below | Sahil Sawal |
-| Deploy **every** API and worker instance with this code and migration 0213 (older code counts a workbook hold's whole amount, and its sweeper releases workbook holds) | release owner |
+| Deploy **every** API and worker instance with this code and migration 0214 (older code counts a workbook hold's whole amount, and its sweeper releases workbook holds) | release owner |
 | Verify B3, B5 and B8 on an approved non-production environment that runs like production | release owner, billing |
 | Only then set `WORKBOOK_CREDIT_HOLDS=shared` in production | billing owner's approval |
 
@@ -78,7 +78,7 @@ Outside production (`NODE_ENV` other than `production`) runs always use these ho
 |---|---|---|
 | Reservation system (`WorkbookCreditHolds`) | Sahil Sawal | **Pending** |
 | Price config (`ApiPricingService`) | Sahil Sawal | **Pending** |
-| Changes to the shared reservation system (migration 0213) | SahilPreet | **Pending** |
+| Changes to the shared reservation system (migration 0214) | SahilPreet | **Pending** |
 
 The review of the shared interfaces made before holds were built (30 November) is answered by [`workbooks-v2-billing-holds-request.md`](workbooks-v2-billing-holds-request.md). Open for the pricing owner: the CustomerOps price screens of backend #329 list `API_PRICE_OPERATIONS`, so they omit the two workbook-only operations and own-key prices.
 

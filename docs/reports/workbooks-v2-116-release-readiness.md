@@ -128,7 +128,7 @@ Billing, reconciliation, public API credit, switch, tenant isolation, AI action 
 | B8 runs possible in production | **not met**: `WORKBOOK_CREDIT_HOLDS` stays unset |
 | G1 seven clean days | **not started** |
 
-Still needed: review by the billing owner (SahilPreet) and interface sign-off (Sahil Sawal), both **pending**; an approved non-production environment that runs like production, with every instance on this code and migration 0213; then approval before the setting is used in production. A product and billing decision is also open on reserving a run's whole maximum at confirm.
+Still needed: review by the billing owner (SahilPreet) and interface sign-off (Sahil Sawal), both **pending**; an approved non-production environment that runs like production, with every instance on this code and migration 0214; then approval before the setting is used in production. A product and billing decision is also open on reserving a run's whole maximum at confirm.
 
 ## Rollback and isolation
 
