@@ -78,3 +78,9 @@ test("the stack and the deploy workflow pass the edge secret to Caddy", () => {
   assert.match(stack, /EDGE_SHARED_SECRET: \$\{EDGE_SHARED_SECRET/);
   assert.match(workflow, /EDGE_SHARED_SECRET: \$\{\{ secrets\.EDGE_SHARED_SECRET \}\}/);
 });
+
+test("Caddy refuses upgrade requests to the web app, and only to it", () => {
+  const web = caddy.slice(caddy.lastIndexOf("handle {", caddy.indexOf("reverse_proxy web:3000")), caddy.indexOf("reverse_proxy web:3000"));
+  assert.match(web, /@upgrade header Upgrade \*\n\t\trespond @upgrade 400\n/);
+  assert.equal(caddy.match(/@upgrade/g).length, 2, "one matcher and its response: nothing else is refused");
+});
