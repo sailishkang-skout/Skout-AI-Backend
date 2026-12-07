@@ -7,7 +7,7 @@ import type { ColumnInputs, ColumnResult } from "@skout/pal";
 import type { Env } from "../config/env.js";
 import { creditsFor, type CellPrice } from "./workbook-billing.service.js";
 import { SubscriptionRestrictedError } from "./cops-subscription-access.js";
-import { recordRunFinished, recordRunStarted } from "./workbook-activity.service.js";
+import { recordCrmPush, recordRunFinished, recordRunStarted } from "./workbook-activity.service.js";
 import { WORKBOOK_ENTITY } from "./workbook-activity-log.js";
 import { writeCopsAudit } from "./cops-platform.service.js";
 import { sameCellValue } from "./workbook-cell-compare.js";
@@ -411,7 +411,7 @@ export async function controlRun(db: Db, deps: { queue: RunQueue; holds: Workboo
         updatedAt: new Date(),
       })
       .where(eq(workbookRuns.id, runId));
-    await recordRunFinished(tx, actor.workspaceId, runId, { status: "cancelled" });
+    await recordRunEnd(tx, actor.workspaceId, runId, "cancelled");
   });
   // Credits of a run that can deliver nothing more with them are free at once, also when its worker has died: a
   // cancelled run always; a paused one unless a worker still holds it and may charge the row it is finishing.
@@ -424,6 +424,15 @@ export async function controlRun(db: Db, deps: { queue: RunQueue; holds: Workboo
     for (const delay of [undefined, RESUME_RETRY_MS]) await deps.queue.enqueue({ runId, workspaceId: actor.workspaceId }, delay).catch(() => {});
   }
   return getRun(db, actor.workspaceId, workbookId, runId);
+}
+
+/** A run's end, in the workbook's activity (WB-5). A push to a CRM also says what was sent. */
+async function recordRunEnd(tx: Db, workspaceId: string, runId: string, status: "completed" | "cancelled") {
+  await recordRunFinished(tx, workspaceId, runId, { status });
+  const [run] = await tx.select({ settings: workbookRuns.settings, counts: workbookRuns.counts }).from(workbookRuns).where(eq(workbookRuns.id, runId));
+  if ((run?.settings as unknown as RunSettings | null)?.operation !== "push_to_crm") return;
+  const rows = (outcome: "found" | "error" | "skipped") => run!.counts[outcome] ?? 0;
+  await recordCrmPush(tx, workspaceId, runId, { status, attempted: rows("found") + rows("error"), succeeded: rows("found"), failed: rows("error"), skipped: rows("skipped") });
 }
 
 /** Gives back the AI allowance counted for rows that will never get their answer. */
@@ -749,7 +758,7 @@ async function finish(deps: EngineDeps, workspaceId: string, runId: string, owne
       .where(and(eq(workbookRuns.id, runId), eq(workbookRuns.leaseOwner, owner), eq(workbookRuns.status, "running")))
       .returning({ id: workbookRuns.id });
     if (!done) return { state: "stopped" } as const;
-    await recordRunFinished(tx, workspaceId, runId, { status: "completed" });
+    await recordRunEnd(tx, workspaceId, runId, "completed");
     return { state: "completed" } as const;
   });
 }
