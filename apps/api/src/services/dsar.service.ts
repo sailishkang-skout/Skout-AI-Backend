@@ -3,6 +3,7 @@ import type { Db } from "@skout/db";
 import { schema, scopedById, scopedTo } from "@skout/db";
 import { HttpError } from "../utils/http.js";
 import { eraseFromApiRecords } from "./api-datum-cache.service.js";
+import { eraseFromAiRecords, type AiErasureCounts } from "./ai-data-governance.service.js";
 import { addSuppression } from "./suppression.service.js";
 import { auditErasure, erasureSubject, eraseFromImportFiles, eraseFromWorkbooks, type ErasureCounts, type ImportFileCounts, eraseFromExportsAfter } from "./workbook-erasure.service.js";
 import type { ImportStorage } from "./workbook-import-storage.js";
@@ -26,7 +27,7 @@ export interface ErasureContext {
   storage: ImportStorage | null;
 }
 
-export type ErasureReport = ErasureCounts & ImportFileCounts & { exportsStopped?: number };
+export type ErasureReport = ErasureCounts & ImportFileCounts & { exportsStopped?: number; aiRecords?: AiErasureCounts };
 
 export interface DsarDto {
   id: string;
@@ -190,7 +191,9 @@ export class DsarService {
       const removed = await eraseFromWorkbooks(tx, actor, subject, changed);
       // A request covers the person, so the API records go from every workspace, not only this one.
       await eraseFromApiRecords(tx, workspaceId, subject, { everyWorkspace: true });
-      const erasure = { ...removed, ...files };
+      // Phase F — and what this workspace's AI layer stored about them (signals, attention, approvals, events, briefs).
+      const ai = await eraseFromAiRecords(tx, workspaceId, subject);
+      const erasure = { ...removed, ...files, aiRecords: ai };
       await auditErasure(tx, actor, { type: "dsar_request", id: request.id }, erasure);
       return { ...(await this.saveStatus(tx, workspaceId, request.id, "completed", notes)), erasure };
     });

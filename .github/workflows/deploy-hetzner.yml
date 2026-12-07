@@ -138,6 +138,22 @@ jobs:
           docker build -f ops/Dockerfile             --build-arg AUTH_API_URL="http://api:3001"             --build-arg CRM_API_URL="http://crm:3002"             --build-arg NEXT_PUBLIC_APP_URL="https://${OPS_HOST}"             -t "ghcr.io/$GHCR_OWNER/skout-ops:$TAG" ops
           docker push "ghcr.io/$GHCR_OWNER/skout-ops:$TAG"
 
+      # Only the backend's commit is in the image tag; the others are whatever their branch held at this moment.
+      - name: Record what is being deployed
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Image tag: \`$TAG\`"
+            echo
+            echo "| Repository | Commit |"
+            echo "|---|---|"
+            for pair in backend:. frontend:frontend ops:ops email-intel:email-intel warmup-tool:warmup-tool; do
+              echo "| ${pair%%:*} | $(git -C "${pair#*:}" rev-parse HEAD) |"
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Write env files from secrets
         env:
           ENV_API: ${{ secrets.ENV_API }}
@@ -167,8 +183,7 @@ jobs:
           }
           write api "$ENV_API"
           [ -n "$API_KEY_ENCRYPTION_KEY" ] || { echo "secret API_KEY_ENCRYPTION_KEY is empty or missing" >&2; exit 1; }
-          printf 'API_KEY_ENCRYPTION_KEY=%s
-' "$API_KEY_ENCRYPTION_KEY" >> deploy/hetzner/env/api.env
+          printf 'API_KEY_ENCRYPTION_KEY=%s\n' "$API_KEY_ENCRYPTION_KEY" >> deploy/hetzner/env/api.env
           write crm "$ENV_CRM"
           write ai "$ENV_AI"
           write web "$ENV_WEB"
@@ -228,14 +243,29 @@ jobs:
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # The manager is small and can be slow to answer while busy: keep a quiet connection open instead of
+          # letting it drop, and try more than once to open one. Docker's ssh transport reads this file.
+          printf 'Host *\n  ServerAliveInterval 15\n  ServerAliveCountMax 12\n  ConnectionAttempts 3\n' > ~/.ssh/config
+          chmod 600 ~/.ssh/config
           if [ "$VIA_IAP" = "true" ]; then
             # The host key is still checked, against MANAGER_IP's entry in known_hosts.
-            printf 'Host swarm-manager\n  HostName 127.0.0.1\n  Port 2222\n  HostKeyAlias %s\n' "$MANAGER_IP" > ~/.ssh/config
-            chmod 600 ~/.ssh/config
+            printf 'Host swarm-manager\n  HostName 127.0.0.1\n  Port 2222\n  HostKeyAlias %s\n' "$MANAGER_IP" >> ~/.ssh/config
             echo "DOCKER_HOST=ssh://${SSH_USER}@swarm-manager" >> "$GITHUB_ENV"
           else
             echo "DOCKER_HOST=ssh://${SSH_USER}@${MANAGER_IP}" >> "$GITHUB_ENV"
           fi
+
+      # Asked outright: "docker login" below reports success even when the manager cannot be reached.
+      - name: Check the Swarm manager answers
+        run: |
+          for attempt in 1 2 3; do
+            state="$(docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}}')" && [ "$state" = "active true" ] && exit 0
+            echo "manager not ready (attempt $attempt of 3): '${state:-no answer}'"
+            [ "$attempt" = 3 ] || sleep 30
+          done
+          echo "The Swarm manager does not answer over SSH. Nothing was changed. Is the VM inside its working hours," >&2
+          echo "and does the IAP tunnel (or port 22) reach it? See docs/ops/staging-deploy-recovery.md." >&2
+          exit 1
 
       # --with-registry-auth forwards this login to the cluster, so it must outlive the job: GITHUB_TOKEN
       # expires when the run ends and nodes would then fail to pull images after a reschedule or reboot.
@@ -250,8 +280,17 @@ jobs:
       # running service are kept (so rollback still works); only unused ones go.
       - name: Free disk on the cluster
         run: |
-          docker image prune -a -f
-          df -h /
+          # A dropped connection here must not cost the whole deploy. If the first prune is still running on the
+          # node, the retry is refused until it has finished.
+          for attempt in 1 2 3 4; do
+            docker image prune -a -f && break
+            [ "$attempt" = 4 ] && exit 1
+            echo "image prune failed (attempt $attempt of 4); retrying in 60s"
+            sleep 60
+          done
+          # The manager's disk; "df" here would measure the runner's. Only a report: a node that can't give it
+          # (a broken container record did exactly that on 4 December) must not stop the deploy.
+          docker system df || echo "::warning::The disk report failed. Check the manager's containers: docs/ops/staging-deploy-recovery.md."
 
       - name: Note time for point-in-time restore
         run: echo "Managed Postgres keeps PITR backups; restore point if needed is before $(date -u +%FT%TZ)"
@@ -262,6 +301,7 @@ jobs:
         run: bash deploy/hetzner/scripts/run-migrations.sh
 
       - name: Deploy stack
+        id: deploy
         env:
           IMAGE_TAG: ${{ steps.meta.outputs.tag }}
           ACME_EMAIL: ${{ vars.ACME_EMAIL }}
@@ -281,6 +321,8 @@ jobs:
           PUBLIC_HOST="${{ vars.STAGING_URL }}"
           PUBLIC_HOST="${PUBLIC_HOST#https://}"
           export PUBLIC_HOST OPS_HOST
+          # What is running now, so that a failure rolls back only what the next command changes.
+          bash deploy/hetzner/scripts/release-guard.sh snapshot "$RUNNER_TEMP/services-before"
           # --detach=false blocks until every service converges (or rolls back), so the checks below
           # never run against the old version.
           docker stack deploy --detach=false --with-registry-auth --prune -c deploy/hetzner/swarm/stack.yml skout
@@ -313,11 +355,11 @@ jobs:
         run: node deploy/hetzner/scripts/smoke.mjs "${{ vars.STAGING_URL }}"
 
       - name: Roll back on failure
-        if: failure()
-        run: |
-          for svc in $(docker service ls --format '{{.Name}}'); do
-            docker service rollback "$svc" || true
-          done
+        # Only once the stack deploy has been attempted. Before that no service has changed, and rolling every
+        # service back would put each one a release behind.
+        if: failure() && steps.deploy.outcome != 'skipped'
+        # Fails, loudly, if it cannot do what it set out to do.
+        run: bash deploy/hetzner/scripts/release-guard.sh rollback "$RUNNER_TEMP/services-before"
 
       - name: Remove decrypted env files
         if: always()

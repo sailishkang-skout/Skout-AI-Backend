@@ -101,7 +101,7 @@ export async function loadOpsMetrics(db: Db, workspaceId: string | null, opts: {
 
   // Workbooks V2 (WB2-116). Failures and find rates are over the last 24 hours; "queued" is how long the oldest queued
   // run has waited, and "stuck" counts rows of running runs that have waited on a provider for over 15 minutes.
-  const wb = await one<{ finished: number; failed: number; queued_seconds: number | null; stuck_rows: number; imports_failed: number; exports_failed: number }>(
+  const wb = await one<{ finished: number; failed: number; queued_seconds: number | null; stuck_rows: number; stalled_runs: number; imports_failed: number; exports_failed: number }>(
     db,
     sql`select
           (select count(*) from workbook_runs r join workbooks w on w.id = r.workbook_id
@@ -113,10 +113,13 @@ export async function loadOpsMetrics(db: Db, workspaceId: string | null, opts: {
           (select count(*) from workbook_run_rows rr join workbook_runs r on r.id = rr.run_id join workbooks w on w.id = r.workbook_id
             where ${scope("w.workspace_id")} and r.status = 'running' and rr.status in ('calling', 'answered')
               and rr.updated_at < now() - interval '15 minutes')::int as stuck_rows,
+          (select count(*) from workbook_runs r join workbooks w on w.id = r.workbook_id
+            where ${scope("w.workspace_id")} and r.status = 'running' and r.updated_at < now() - interval '15 minutes'
+              and not exists (select 1 from workbook_run_rows rr where rr.run_id = r.id and rr.status <> 'done' and rr.not_before > now()))::int as stalled_runs,
           (select count(*) from workbook_imports i join workbooks w on w.id = i.workbook_id
             where ${scope("w.workspace_id")} and i.status = 'failed' and i.finished_at > now() - interval '24 hours')::int as imports_failed,
           (select count(*) from workbook_exports e join workbooks w on w.id = e.workbook_id
-            where ${scope("w.workspace_id")} and e.status = 'failed' and e.created_at > now() - interval '24 hours')::int as exports_failed`
+            where ${scope("w.workspace_id")} and e.status = 'failed' and coalesce(e.finished_at, e.updated_at) > now() - interval '24 hours')::int as exports_failed`
   );
   // found ÷ (found + not found + error), by what the column finds. Rows skipped or needing input were never looked up.
   const rates = (await db.execute(
@@ -134,12 +137,14 @@ export async function loadOpsMetrics(db: Db, workspaceId: string | null, opts: {
     const row = rates.find((r) => r.operation === operation);
     return row && row.looked_up > 0 ? Math.round((100 * row.found) / row.looked_up) : null;
   };
-  // The nightly reconciliation (WB2-111) covers every workspace, so it is only read for the platform-wide report.
+  // The nightly reconciliation (WB2-111) covers every workspace, so it is only read for the platform-wide report. Its
+  // age is reported too: a reconciliation that stops running would otherwise keep showing its last, clean count.
   const reconciliation = workspaceId
     ? null
-    : await one<{ open: number | null }>(
+    : await one<{ open: number | null; age_seconds: number }>(
         db,
-        sql`select (summary->>'open')::int as open from credit_reconciliation_runs where summary is not null order by started_at desc limit 1`
+        sql`select (summary->>'open')::int as open, greatest(0, extract(epoch from now() - started_at))::int as age_seconds
+              from credit_reconciliation_runs where summary is not null order by started_at desc limit 1`
       );
 
   const platform = "docs/runbooks/cops-platform.md";
@@ -166,12 +171,15 @@ export async function loadOpsMetrics(db: Db, workspaceId: string | null, opts: {
       metric("workbook_run_failure_pct_24h", "Share of finished workbook runs that failed (24 hours)", wb.finished > 0 ? Math.round((100 * wb.failed) / wb.finished) : null, "percent", 10, 25, `${wbRunbook}#run-failures-and-queue-lag`),
       metric("workbook_queue_oldest_seconds", "Oldest workbook run waiting to start", wb.queued_seconds, "seconds", 300, 1800, `${wbRunbook}#run-failures-and-queue-lag`),
       metric("workbook_rows_stuck", "Workbook rows waiting on a provider for over 15 minutes", wb.stuck_rows, "count", 1, 100, `${wbRunbook}#run-failures-and-queue-lag`),
+      // No thresholds until they are approved; proposals are in the operations runbook.
+      metric("workbook_runs_stalled", "Running workbook runs nothing has worked on for over 15 minutes", wb.stalled_runs, "count", null, null, `${wbRunbook}#run-failures-and-queue-lag`),
       metric("workbook_imports_failed_24h", "Workbook imports that failed (24 hours)", wb.imports_failed, "count", 1, 10, `${wbRunbook}#import-and-export-failures`),
       metric("workbook_exports_failed_24h", "Workbook exports that failed (24 hours)", wb.exports_failed, "count", 1, 10, `${wbRunbook}#import-and-export-failures`),
       metric("workbook_find_rate_email_pct_24h", "Find work email rate (24 hours)", rate("find_email"), "percent", null, null, `${wbRunbook}#find-rates`),
       metric("workbook_find_rate_phone_pct_24h", "Find phone rate (24 hours)", rate("find_phone"), "percent", null, null, `${wbRunbook}#find-rates`),
       metric("workbook_find_rate_company_pct_24h", "Company data match rate (24 hours)", rate("company_data"), "percent", null, null, `${wbRunbook}#find-rates`),
       metric("workbook_reconciliation_open", "Open workbook credit mismatches (last nightly run)", reconciliation?.open ?? null, "count", null, 1, `${wbRunbook}#billing-mismatch`),
+      metric("workbook_reconciliation_age_seconds", "Time since the last recorded credit reconciliation", reconciliation?.age_seconds ?? null, "seconds", null, null, `${wbRunbook}#billing-mismatch`),
       metric("analytics_feed_lag_seconds", "Analytics feed lag (oldest event not yet sent)", feed?.lag_seconds ?? null, "seconds", 900, 3600, `${analytics}#the-feed-is-behind-or-failing`),
       metric("analytics_feed_failing", "Analytics feed last batch failed", feed?.failing ?? null, "count", 1, null, `${analytics}#the-feed-is-behind-or-failing`),
     ],

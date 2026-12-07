@@ -87,6 +87,64 @@ maybe("Workbooks V2 operations metrics (Postgres)", () => {
     expect(a.workbook_runs_failed_24h!.value).toBe(1);
   });
 
+  it("counts an export that fails now, however long ago it was asked for", async () => {
+    const before = (await metrics(ids.a)).workbook_exports_failed_24h!.value as number;
+    const [{ id }] = await sql`insert into workbook_exports (workbook_id, created_by, status, delivery, request, rows_total, created_at, updated_at, finished_at)
+      values (${ids.workbookA}, ${ids.user}, 'failed', 'email', '{}'::jsonb, 20000, now() - interval '25 hours', now(), now()) returning id`;
+    try {
+      expect((await metrics(ids.a)).workbook_exports_failed_24h!.value).toBe(before + 1);
+    } finally {
+      await sql`delete from workbook_exports where id = ${id}`;
+    }
+  });
+
+  it("counts running runs that nothing has worked on for 15 minutes, but not ones waiting out a provider's limit", async () => {
+    const b = await metrics(ids.b);
+    expect(b.workbook_runs_stalled!.value).toBe(0);
+    const [column] = await sql`select id from workbook_columns where workbook_id = ${ids.workbookB} limit 1`;
+    await sql`insert into workbook_rows (id, workbook_id, position) overriding system value values (910002, ${ids.workbookB}, 0) on conflict do nothing`;
+    const make = async (idleMinutes: number, notBefore: string | null) => {
+      const [{ id }] = await sql`insert into workbook_runs (workbook_id, column_id, scope, status, counts, created_at, updated_at)
+        values (${ids.workbookB}, ${column.id}, 'all', 'running', '{}'::jsonb, now() - interval '1 hour', now() - make_interval(mins => ${idleMinutes})) returning id`;
+      await sql`insert into workbook_run_rows (run_id, row_id, seq, planned_as, status, not_before) values (${id}, 910002, 1, 'run', 'pending', ${notBefore === null ? null : sql`now() + ${notBefore}::interval`})`;
+      return id as string;
+    };
+    const made = [await make(40, null), await make(2, null), await make(40, "10 minutes")];
+    try {
+      const after = await metrics(ids.b);
+      expect(after.workbook_runs_stalled!.value).toBe(1);
+      // No threshold is set until someone approves one, so it reports without alerting.
+      expect(after.workbook_runs_stalled!).toMatchObject({ status: "ok", warn_at: null, critical_at: null });
+      // Rows nobody has asked a provider about are not "stuck": without this metric the run would not show at all.
+      expect(after.workbook_rows_stuck!.value).toBe(0);
+    } finally {
+      for (const id of made) await sql`delete from workbook_runs where id = ${id}`;
+    }
+  });
+
+  it("says how old the last recorded reconciliation is, so that one that stopped can't pass as clean", async () => {
+    expect((await metrics(ids.a)).workbook_reconciliation_age_seconds!.value).toBeNull();
+    // Newer than any other test's, so that it is the last one.
+    const [{ id }] = await sql`insert into credit_reconciliation_runs (summary, started_at) values (${JSON.stringify({ open: 0 })}::text::jsonb, now() + interval '3 minutes') returning id`;
+    try {
+      expect((await metrics(null)).workbook_reconciliation_age_seconds!.value).toBe(0);
+    } finally {
+      await sql`delete from credit_reconciliation_runs where id = ${id}`;
+    }
+    // Five days without a run: the open count still reads clean, and the age says why that means nothing.
+    const kept = await sql`select id, started_at from credit_reconciliation_runs`;
+    await sql`update credit_reconciliation_runs set started_at = started_at - interval '30 days'`;
+    const [{ id: old }] = await sql`insert into credit_reconciliation_runs (summary, started_at) values (${JSON.stringify({ open: 0 })}::text::jsonb, now() - interval '5 days') returning id`;
+    try {
+      const platform = await metrics(null);
+      expect(platform.workbook_reconciliation_open!.value).toBe(0);
+      expect(platform.workbook_reconciliation_age_seconds!.value).toBeGreaterThanOrEqual(5 * 24 * 3600);
+    } finally {
+      await sql`delete from credit_reconciliation_runs where id = ${old}`;
+      for (const row of kept) await sql`update credit_reconciliation_runs set started_at = ${row.started_at} where id = ${row.id}`;
+    }
+  });
+
   it("reads the nightly reconciliation only in the platform-wide report, and treats any open mismatch as critical", async () => {
     expect((await metrics(ids.a)).workbook_reconciliation_open!.value).toBeNull();
     const [{ id }] = await sql`insert into credit_reconciliation_runs (summary, started_at) values (${JSON.stringify({ open: 2 })}::text::jsonb, now() + interval '1 minute') returning id`;

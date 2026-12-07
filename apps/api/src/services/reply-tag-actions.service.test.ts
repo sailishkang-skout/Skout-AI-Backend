@@ -101,13 +101,18 @@ describe("applyReplyTagActions", () => {
     );
   });
 
-  it("marks meeting_booked on meeting_request", async () => {
+  it("a meeting request moves a new thread to replied, never to meeting_booked (U7)", async () => {
+    const db = makeDb({ id: "t1", prospectId: "p1", status: "new" });
+    await applyReplyTagActions(db, fakeConfig, "ws1", "t1", "meeting_request");
+    expect(db._updateSet).toHaveBeenCalledWith(expect.objectContaining({ status: "replied" }));
+    expect(db._updateSet).not.toHaveBeenCalledWith(expect.objectContaining({ status: "meeting_booked" }));
+    expect(addSuppression).not.toHaveBeenCalled();
+  });
+
+  it("leaves an already-replied thread's status alone on a meeting request", async () => {
     const db = makeDb({ id: "t1", prospectId: "p1", status: "replied" });
     await applyReplyTagActions(db, fakeConfig, "ws1", "t1", "meeting_request");
-    expect(db.update).toHaveBeenCalled();
-    expect(db._updateSet).toHaveBeenCalledWith(
-      expect.objectContaining({ status: "meeting_booked" })
-    );
+    expect(db._updateSet).not.toHaveBeenCalledWith(expect.objectContaining({ status: "meeting_booked" }));
     expect(addSuppression).not.toHaveBeenCalled();
   });
 

@@ -26,6 +26,8 @@ const envSchema = z
     HOST: z.string().default("0.0.0.0"),
     LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
     SERVICE_NAME: z.string().default("skout-api"),
+    /** R20 — "all" runs API and workers in one process (default); "api" or "workers" splits them. */
+    SKOUT_PROCESS_ROLE: z.enum(["all", "api", "workers"]).default("all"),
     SERVICE_VERSION: z.string().optional(),
     SENTRY_DSN: z.string().optional(),
     SENTRY_TRACES_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(0.1),

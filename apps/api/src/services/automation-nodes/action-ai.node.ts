@@ -1,4 +1,5 @@
 import { buildAiDraftService } from "../ai-draft.service.js";
+import { sendDraftIfApproved } from "../ai-draft-send.service.js";
 import { resolveModel } from "../llm-gateway.js";
 import { aiService } from "../ai.service.js";
 import { HttpError } from "../../utils/http.js";
@@ -31,5 +32,9 @@ export const aiActionNodeHandler: NodeHandler = async (ctx) => {
     model: resolveModel("email_generate"),
   });
 
-  return { output: { draftId: draft.id, subject: draft.subject, status: draft.status } };
+  // F-22: an auto-approved draft is sent, as on every other path that creates one.
+  const { draft: final, send } = await sendDraftIfApproved(ctx.db, ctx.config, ctx.workspaceId, draft);
+  return {
+    output: { draftId: final.id, subject: final.subject, status: final.status, sent: Boolean(send?.sent), sendFailure: send && !send.sent ? send.reason : null },
+  };
 };

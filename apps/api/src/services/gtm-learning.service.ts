@@ -90,7 +90,7 @@ export async function runGtmLearningAggregation(db: Db, workspaceId?: string): P
     LEFT JOIN LATERAL (
       SELECT
         bool_or(it2.status IN ('replied', 'meeting_booked', 'closed') OR it2.reply_tag IS NOT NULL) AS replied,
-        bool_or(it2.status = 'meeting_booked') AS meeting_booked
+        bool_or(it2.status = 'meeting_booked' OR it2.reply_tag = 'meeting_request') AS meeting_booked
       FROM inbox_threads it2
       WHERE it2.enrollment_id = es.id
     ) it ON true
