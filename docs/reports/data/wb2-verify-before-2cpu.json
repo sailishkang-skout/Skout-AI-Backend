@@ -1,0 +1,278 @@
+{
+  "environment": {
+    "postgres": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+    "shared_buffers": "512MB",
+    "work_mem": "4MB",
+    "rows": 100000,
+    "cells": 2000000,
+    "columns": 23,
+    "node": "v24.12.0",
+    "cpus": 8,
+    "users": 5,
+    "seconds": 180,
+    "providerLatencyMs": 100,
+    "providerPerMinute": 3000
+  },
+  "overhead": {
+    "rows": 1000,
+    "msPerRow": 19.3,
+    "targetMs": 50,
+    "pass": true
+  },
+  "runStartMs": {
+    "column1": 225744,
+    "column2": 281082,
+    "column3": 303548
+  },
+  "users": {
+    "latency": {
+      "window": {
+        "n": 794,
+        "p50": 42,
+        "p95": 116,
+        "p99": 195,
+        "max": 219
+      },
+      "sort": {
+        "n": 121,
+        "p50": 340,
+        "p95": 701,
+        "p99": 928,
+        "max": 1322
+      },
+      "filter": {
+        "n": 120,
+        "p50": 656,
+        "p95": 1366,
+        "p99": 1465,
+        "max": 1780
+      },
+      "search": {
+        "n": 120,
+        "p50": 735,
+        "p95": 1240,
+        "p99": 1487,
+        "max": 1505
+      },
+      "heavy": {
+        "n": 40,
+        "p50": 905,
+        "p95": 1693,
+        "p99": 2229,
+        "max": 2229
+      }
+    },
+    "errors": 0,
+    "firstErrors": []
+  },
+  "live": {
+    "n": 8808,
+    "p50": 224,
+    "p95": 512,
+    "p99": 578,
+    "max": 832,
+    "batches": 336,
+    "resyncs": 0
+  },
+  "export": {
+    "firstRowsMs": 309,
+    "acceptedMs": 689,
+    "fileReadyMs": 4804,
+    "downloadFirstByteMs": 14,
+    "megabytes": 8
+  },
+  "runs": {
+    "seconds": 190,
+    "rowsProcessed": 14557,
+    "perColumn": [
+      2222,
+      7935,
+      4400
+    ],
+    "rowsPerSecond": 77,
+    "providerCalls": 6611,
+    "peakCallsInACalendarMinute": 2318,
+    "peakCallsInAny60Seconds": 2380,
+    "providerLimitPerMinute": 3000,
+    "progress": [
+      {
+        "at": 80,
+        "done": [
+          5614,
+          2309,
+          0
+        ]
+      },
+      {
+        "at": 31070,
+        "done": [
+          5964,
+          2582,
+          300
+        ]
+      },
+      {
+        "at": 61685,
+        "done": [
+          6292,
+          2900,
+          677
+        ]
+      },
+      {
+        "at": 92290,
+        "done": [
+          6667,
+          3300,
+          1049
+        ]
+      },
+      {
+        "at": 123291,
+        "done": [
+          7106,
+          3600,
+          1405
+        ]
+      },
+      {
+        "at": 153743,
+        "done": [
+          7532,
+          4000,
+          1801
+        ]
+      }
+    ]
+  },
+  "integrity": {
+    "foundCellsChecked": 14557,
+    "wrongValues": 0,
+    "charges": 15469,
+    "chargedCells": 15469,
+    "reconciliationFindings": [],
+    "answeredLeft": 5
+  },
+  "topQueries": [
+    {
+      "total_ms": 176383,
+      "calls": 31254,
+      "mean_ms": 5.6,
+      "query": "select \"balance\" from \"credit_balances\" where \"credit_balances\".\"workspace_id\" = $1 for update"
+    },
+    {
+      "total_ms": 85338,
+      "calls": 120,
+      "mean_ms": 711.2,
+      "query": "SELECT r.id, count(*) OVER ()::int AS matched FROM workbook_rows r WHERE r.workbook_id = $1::uuid AND r.id IN ( SELECT x.row_id FROM workbook_cells x WHERE x.workbook_id = $2::uuid AND jsonb_typeof(x.value) IN ($6, $7, $"
+    },
+    {
+      "total_ms": 75147,
+      "calls": 120,
+      "mean_ms": 626.2,
+      "query": "SELECT r.id, count(*) OVER ()::int AS matched FROM workbook_rows r LEFT JOIN workbook_cells f0 ON f0.workbook_id = $1::uuid AND f0.row_id = r.id AND f0.column_id = $2::uuid LEFT JOIN workbook_cells s0 ON s0.workbook_id ="
+    },
+    {
+      "total_ms": 68602,
+      "calls": 126,
+      "mean_ms": 544.5,
+      "query": "select \"workbook_rows\".\"prospect_id\", \"workbook_cells\".\"value\", \"workbook_cells\".\"verification\", \"workbook_cells\".\"internal_provenance\", \"workbook_columns\".\"config\" from \"workbook_rows\" inner join \"workbooks\" on \"workboo"
+    },
+    {
+      "total_ms": 57397,
+      "calls": 102,
+      "mean_ms": 562.7,
+      "query": "select \"workbook_rows\".\"prospect_id\", \"workbook_cells\".\"value\", \"workbook_cells\".\"verification\", \"workbook_cells\".\"internal_provenance\", \"workbook_columns\".\"config\" from \"workbook_rows\" inner join \"workbooks\" on \"workboo"
+    },
+    {
+      "total_ms": 46894,
+      "calls": 84,
+      "mean_ms": 558.3,
+      "query": "select \"workbook_rows\".\"prospect_id\", \"workbook_cells\".\"value\", \"workbook_cells\".\"verification\", \"workbook_cells\".\"internal_provenance\", \"workbook_columns\".\"config\" from \"workbook_rows\" inner join \"workbooks\" on \"workboo"
+    },
+    {
+      "total_ms": 46063,
+      "calls": 84,
+      "mean_ms": 548.4,
+      "query": "select \"workbook_rows\".\"prospect_id\", \"workbook_cells\".\"value\", \"workbook_cells\".\"verification\", \"workbook_cells\".\"internal_provenance\", \"workbook_columns\".\"config\" from \"workbook_rows\" inner join \"workbooks\" on \"workboo"
+    },
+    {
+      "total_ms": 44767,
+      "calls": 78,
+      "mean_ms": 573.9,
+      "query": "select \"workbook_rows\".\"prospect_id\", \"workbook_cells\".\"value\", \"workbook_cells\".\"verification\", \"workbook_cells\".\"internal_provenance\", \"workbook_columns\".\"config\" from \"workbook_rows\" inner join \"workbooks\" on \"workboo"
+    },
+    {
+      "total_ms": 40911,
+      "calls": 72,
+      "mean_ms": 568.2,
+      "query": "select \"workbook_rows\".\"prospect_id\", \"workbook_cells\".\"value\", \"workbook_cells\".\"verification\", \"workbook_cells\".\"internal_provenance\", \"workbook_columns\".\"config\" from \"workbook_rows\" inner join \"workbooks\" on \"workboo"
+    },
+    {
+      "total_ms": 40625,
+      "calls": 72,
+      "mean_ms": 564.2,
+      "query": "select \"workbook_rows\".\"prospect_id\", \"workbook_cells\".\"value\", \"workbook_cells\".\"verification\", \"workbook_cells\".\"internal_provenance\", \"workbook_columns\".\"config\" from \"workbook_rows\" inner join \"workbooks\" on \"workboo"
+    },
+    {
+      "total_ms": 39850,
+      "calls": 72,
+      "mean_ms": 553.5,
+      "query": "select \"workbook_rows\".\"prospect_id\", \"workbook_cells\".\"value\", \"workbook_cells\".\"verification\", \"workbook_cells\".\"internal_provenance\", \"workbook_columns\".\"config\" from \"workbook_rows\" inner join \"workbooks\" on \"workboo"
+    },
+    {
+      "total_ms": 38508,
+      "calls": 40,
+      "mean_ms": 962.7,
+      "query": "SELECT r.id, count(*) OVER ()::int AS matched FROM workbook_rows r LEFT JOIN workbook_cells s0 ON s0.workbook_id = $1::uuid AND s0.row_id = r.id AND s0.column_id = $2::uuid LEFT JOIN workbook_cells s1 ON s1.workbook_id ="
+    },
+    {
+      "total_ms": 30943,
+      "calls": 1,
+      "mean_ms": 30943.5,
+      "query": "with named as ( select workspace_id, split_part(reference_id, $3, $4) as workbook_id, split_part(reference_id, $5, $6) as row_id, split_part(reference_id, $7, $8) as column_id from credit_transactions t where reference_i"
+    },
+    {
+      "total_ms": 30273,
+      "calls": 54,
+      "mean_ms": 560.6,
+      "query": "select \"workbook_rows\".\"prospect_id\", \"workbook_cells\".\"value\", \"workbook_cells\".\"verification\", \"workbook_cells\".\"internal_provenance\", \"workbook_columns\".\"config\" from \"workbook_rows\" inner join \"workbooks\" on \"workboo"
+    },
+    {
+      "total_ms": 29436,
+      "calls": 54,
+      "mean_ms": 545.1,
+      "query": "select \"workbook_rows\".\"prospect_id\", \"workbook_cells\".\"value\", \"workbook_cells\".\"verification\", \"workbook_cells\".\"internal_provenance\", \"workbook_columns\".\"config\" from \"workbook_rows\" inner join \"workbooks\" on \"workboo"
+    }
+  ],
+  "memory": {
+    "peakRssMB": 666
+  },
+  "targets": {
+    "window200p95": {
+      "target": 300,
+      "measured": 116,
+      "pass": true
+    },
+    "sortFilterSearchP95": {
+      "target": 1500,
+      "measured": 1366,
+      "pass": true
+    },
+    "largestRequestP95": {
+      "target": 1500,
+      "measured": 1693,
+      "pass": false
+    },
+    "liveP95": {
+      "target": 2000,
+      "measured": 512,
+      "pass": true
+    },
+    "exportAccepted": {
+      "target": 5000,
+      "measured": 689,
+      "pass": true
+    }
+  }
+}

@@ -14,7 +14,7 @@ import { actionInputs, actionReads, buildAction, rowMark, type ActionInputs, typ
 import { CONFIRM_ABOVE, actionSummary, issueConfirmation } from "./workbook-action-confirmation.service.js";
 import { throughFormulas } from "./workbook-formulas.service.js";
 import { aiAllowance } from "./cops-usage.service.js";
-import { findReusable, type Reused, type ReuseRule, type ReuseRow } from "./workbook-reuse.service.js";
+import { earlierCells, findReusable, type Reused, type ReuseRule, type ReuseRow } from "./workbook-reuse.service.js";
 import { optedOutRows } from "./workbook-suppression.service.js";
 import { hasReferenceCycle, parseColumnConfig, type ActionOperation, type ColumnShape, type ColumnType, type Condition, type EnrichmentOperation } from "./workbook-v2-column-config.js";
 import { findRunTarget } from "./workbook-v2-runs.service.js";
@@ -296,6 +296,9 @@ export async function planRows(db: Db, context: RunContext, scope: RunScope, row
   const missing = new Map<MissingInputCode, number>();
   const columns = [column.id, ...context.reads];
 
+  // Read once for the whole plan, however many windows of rows ask it.
+  const earlier = operation ? earlierCells(workspaceId, operation) : undefined;
+
   for await (const window of scopeRows(db, workbookId, column.id, scope, rowIds)) {
     const ids = window.map((r) => r.id);
     const cells = await readCells(db, workbookId, ids, columns);
@@ -336,7 +339,7 @@ export async function planRows(db: Db, context: RunContext, scope: RunScope, row
       if (lookups.length) {
         try {
           // Its own savepoint: a failed lookup must not spoil the caller's transaction.
-          reused = await db.transaction((tx) => findReusable(tx as unknown as Db, { workspaceId, operation, rule: context.rule, rows: lookups }));
+          reused = await db.transaction((tx) => findReusable(tx as unknown as Db, { workspaceId, operation, rule: context.rule, rows: lookups, earlier }));
         } catch (error) {
           log.warn("reuse lookup failed; the rows run as usual", { workbookId, error: error instanceof Error ? error.name : "unknown" });
         }

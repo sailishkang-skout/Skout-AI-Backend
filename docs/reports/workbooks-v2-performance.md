@@ -4,6 +4,85 @@ WB2-110; PRD §10. Measured 1–2 December 2026.
 
 > Newer measurements, 3 December 2026 (load in four database setups, single user, and grid frame rate including during a run): [`workbooks-v2-116-release-readiness.md`](workbooks-v2-116-release-readiness.md). The gate is still not met.
 
+## 7 December 2026: run starts fixed; grid targets still missed
+
+Written for: engineering reviewers, the product owner and whoever decides database capacity. Local only; nothing deployed.
+
+### A regression, found and fixed
+**On `develop` 4cc7db3e, starting a run on 100,000 rows took 226–304 s per column** (earlier reports: 12–30 s). The cause was the change that stopped a re-imported person being charged twice (#386): for rows not linked to a Skout person it searched earlier cells by text inside `internal_provenance`, with no workbook filter, so it **scanned every partition of `workbook_cells` (every workspace's cells) once for each 500 rows of a preview**, and once per row for rows that had waited on another column.
+
+Fix: the workspace's own paid cells are read once per preview and once per 100-row chunk, naming its workbooks, and the matches are then read by primary key (`workbook-reuse.service.ts`). No index, migration or setting. Matching rules are unchanged, except that at most the 20 newest cells per question are considered, and a value another run stores while a chunk is working is seen from the next chunk.
+
+| Run start, three columns | s |
+|---|--:|
+| `develop` | 226, 281, 304 |
+| Rejected: an index on a key stored in the cell | 207, 302, 305 |
+| Fix, four runs | 16–23 |
+
+The index attempt was removed: the database did not use it under load, and in-place (HOT) cell updates fell from 100% to 0%. With the fix they are 100%.
+
+### Combined load after the fix: p50 / p95 / p99, ms
+100,000 rows, three enrichment columns running, five users, one live follower, one export, a worker replaced half way. PostgreSQL 16.15 in a container (2 GB, `shared_buffers` 512 MB), Redis 7, API, workers and clients in one Node 24 process, stand-in provider at 100 ms. Apple M3 laptop (8 cores, 16 GB) with a browser, chat app and development containers running. **Bold** misses the p95 target.
+
+| Request (p95 target) | 2 CPUs, battery, 180 s | 2 CPUs, battery, 600 s | 2 CPUs, mains, 180 s | 4 CPUs, mains, 180 s |
+|---|--:|--:|--:|--:|
+| 200-row window (300) | 50 / 168 / 280 | 52 / 215 / 446 | 65 / **311** / 487 | 56 / 201 / 327 |
+| Sort (1,500) | 484 / 991 / 1,409 | 495 / **1,516** / 2,012 | 564 / **1,913** / 2,423 | 410 / 766 / 1,081 |
+| Filter (1,500) | 740 / **1,634** / 2,020 | 916 / **2,225** / 3,904 | 995 / **3,321** / 4,234 | 609 / 1,025 / 1,428 |
+| Search (1,500) | 807 / **2,023** / 3,423 | 975 / **2,056** / 2,537 | 1,111 / **2,493** / 3,737 | 683 / 1,113 / 1,329 |
+| Largest, 10 filters + 3 sorts (1,500) | 1,151 / **2,406** / 3,303 | 1,273 / **2,440** / 3,522 | 1,612 / **4,971** / 5,239 | 1,004 / **2,189** / 2,430 |
+
+Every run: no wrong values, one charge per cell, no reconciliation findings, live updates p95 under 0.6 s, under 20 ms of Skout time a row. User requests had no errors (the 600 s run's 28 recorded errors were the export sampler cancelling exports that had already finished; the sampler has since been corrected; the repeat below ran it without errors). The 100,000-row import was **not** part of these runs.
+
+- **The same code varied up to twofold between runs.** Filter, search and the largest request missed at 2 CPUs in all three; sort and window sat on both sides of their limits.
+- The one 4-CPU run here met every target except the largest request. **The repeat below did not reproduce that.**
+- The run before the fix measured better (window 116, sort 701, filter 1,366, search 1,240, largest 1,693). **It is not comparable:** its run starts held the measurement back about 13 minutes, long after the data had been loaded, and its rows-per-second figure counted work done in that time. The grid queries are unchanged.
+
+### Repeat, 18:27–18:55: 2, 4 and 8 database CPUs back to back
+Same code and machine, **on battery** (45% falling to 22%). p95 ms; **bold** misses.
+
+| Request (p95 target) | 2 CPUs, 180 s | 4 CPUs, 180 s | 8 CPUs, 180 s | 8 CPUs, 600 s |
+|---|--:|--:|--:|--:|
+| 200-row window (300) | 151 | 212 | 149 | 229 |
+| Sort (1,500) | 799 | 972 | 726 | 1,067 |
+| Filter (1,500) | **1,599** | **1,873** | 879 | 1,410 |
+| Search (1,500) | **1,531** | 1,392 | 844 | **1,566** |
+| Largest (1,500) | **1,955** | **1,801** | 1,293 | **2,268** |
+
+No wrong values, one charge per cell, no reconciliation findings and no request errors in any of the four.
+
+- **The 3-minute run at 8 CPUs met every target. The 10-minute run at 8 CPUs did not** (search and the largest request). The longer run has three times the samples.
+- **4 CPUs was no better than 2 for filter.** More database CPUs alone have not been shown to meet the targets.
+- API, run workers and test clients share one Node process here; whether that limits the result was not measured.
+- Export acceptance in the 600 s run: queued p50 71, p95 371, p99 632 ms (n 56); direct download p50 1.6 s, p95 4.3 s, p99 4.6 s (n 28).
+
+### Export acceptance, 600 s run (server-side)
+| Request | n | p50 | p95 | p99 |
+|---|--:|--:|--:|--:|
+| 100,000 rows: queued, to be emailed | 57 | 42 ms | 298 ms | 330 ms |
+| Searched, 5,044 rows: direct download, not queued | 28 | 1.9 s | 4.6 s | **5.8 s** |
+
+The second is slow because counting a search's matches is the search itself. Product has not said whether the 5-second target covers it. File ready 4.6 s; email delivery to an inbox not measured.
+
+### Grid queries: what was tried
+Single queries on an idle 2-CPU database: search 308–346 ms, filter and sort 237–242, three sorts 361–379, largest 448. Each filtered or sorted column is another read of the workbook's partition. All variants returned identical results; none was adopted.
+
+| Idea | Result |
+|---|---|
+| One read for the filter and sort columns | 6–19% faster alone: within run-to-run noise under load |
+| One read for three sort columns | 29% faster; the load test's sort uses one column |
+| The same for the largest request | slower (448 → 538 ms) |
+| `strpos(lower())` instead of `ILIKE` for search | slower (346 → 543 ms) |
+
+### Still needed
+| Decision | Recommendation | Owner |
+|---|---|---|
+| Database capacity | Do not buy capacity on this evidence. Measure on a production-like environment, with the API and workers apart from the load clients, for at least 10 minutes a run | infrastructure (not named) |
+| Search text index | Not yet. It adds to every cell write. Revisit with production-like figures | WB2-003 owners |
+| Largest request | Needs further engineering or an approved exception; neither capacity nor the tries above fix it | product and engineering |
+
+Raw results: `data/wb2-verify-*.json`.
+
 ## Follow-up, 3–4 December 2026: 100,000 rows under load and in a browser
 
 **Not complete.** One cause of slow requests under load is fixed. Sort, filter, search and the largest request still miss their target under the combined load. Everything below is local; nothing was deployed or enabled.

@@ -12,6 +12,30 @@ Sources: `workbook-prd.docx` and `workbook-tasks.docx` (read in full), backend `
 
 **Everything is local.** Nothing was deployed or enabled for a workspace. No paid provider or real CRM was called; Pipedrive and HubSpot pushes were tested against stand-ins.
 
+## Verification pass, 7 December
+
+**Since this report was written**, backend #380, #381, #382, #384–#387 and #389 and frontend #208 and #210–#214 have been merged into `develop`. Sections 2 to 6 below describe 4 December; read "open" and "not merged" there accordingly. Nothing has been deployed: staging deploys fail on a missing secret (`API_KEY_ENCRYPTION_KEY`).
+
+Status words: **Implemented**; **Locally tested** (automated tests, stand-ins for outside services); **Browser verified** (Chromium, local stack); **Real integration verified** (real outside service or deployment); **Approved**; **Blocked**. **No requirement below is Real integration verified or Approved.**
+
+On `develop` 4cc7db3e, the export, import, Sheets, CRM, search-addition and run test files: 466 passed, 8 skipped (they need a search server).
+
+| Requirement (task) | Status | Approval owner and evidence | Real integration evidence | Browser evidence | Remaining blocker |
+|---|---|---|---|---|---|
+| Google Sheets import, read-only (WB2-025, 112) | Implemented, Locally tested, **Blocked** | Security owner: none recorded | **None.** No Google credentials locally, and the staging deploy settings have none | Wording only, 4 December | Approval; Google client credentials; a test account |
+| Delete a person during an import (WB2-027, 112) | Implemented, Locally tested, Browser verified (4 December), **Blocked** | Privacy and security owners: none recorded. The code is already merged | Not applicable | 4 December | Approval, or an approved alternative |
+| Export accepted within 5 s (WB2-090, 078) | Implemented, Locally tested, Browser verified | Product: not confirmed | None: no deployed queue or storage, no inbox | Keyboard export of 12,000 rows: queued, preparing, ready, emailed to a local mail catcher | Product to confirm meaning and conditions; whether small searched exports count ([performance](workbooks-v2-performance.md)) |
+| Run-finished email (WB2-056) | Implemented, Locally tested, Browser verified | Product: 10-minute rule not confirmed | None. Sent over SMTP to a **local catcher**: one by default, none when off, one when on again, one for a cancelled run, none again after a restart (start times were moved back to pass 10 minutes) | The email's link opens that workbook with its runs panel | Product; a real mail service. Nothing marks a run `failed` today |
+| Export on small screens and by keyboard (WB2-081, 078) | Implemented, Locally tested, Browser verified; keyboard fix **not merged** | None needed | Not applicable | 1280, 1024, 768, 375, 320 px: no overflow, no control off screen; axe: no violations; accessible names and roles recorded | **No screen reader and no physical device was used** |
+| Same person never charged twice (WB2-046) | Implemented, Locally tested; speed fix **not merged** | Review needed | Not applicable | Not applicable | Merge the fix **before any deploy**: without it, run starts take minutes |
+| Performance (WB2-110) | **Blocked**: targets missed | Capacity and search index: undecided | None: no production-like environment | Not repeated | See [performance](workbooks-v2-performance.md) |
+
+**Found and fixed in this pass, not merged:**
+- Run starts took 226–304 s on 100,000 rows (introduced by #386); with the fix, 16–23 s.
+- The shared dialog said it was modal but did not hold the keyboard: with the export window open, 27 of 40 Tab presses went to controls behind it, and closing it did not return focus. The fix applies to every dialog in the web app.
+
+Decision requests, ready to send, were written for the Sheets scope, deletion, export timing and run emails.
+
 ## Update, later on 4 December: six business decisions
 
 Rows marked **(decisions)** below were revised after the product owner decided six open points. What changed, the evidence and what still needs approval: [`workbooks-v2-business-decisions.md`](workbooks-v2-business-decisions.md). Nothing was deployed; none of it is verified against a real outside service.

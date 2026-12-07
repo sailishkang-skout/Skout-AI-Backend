@@ -1,0 +1,278 @@
+{
+  "environment": {
+    "postgres": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+    "shared_buffers": "512MB",
+    "work_mem": "4MB",
+    "rows": 100000,
+    "cells": 2000000,
+    "columns": 23,
+    "node": "v24.12.0",
+    "cpus": 8,
+    "users": 5,
+    "seconds": 180,
+    "providerLatencyMs": 100,
+    "providerPerMinute": 3000
+  },
+  "overhead": {
+    "rows": 1000,
+    "msPerRow": 16.9,
+    "targetMs": 50,
+    "pass": true
+  },
+  "runStartMs": {
+    "column1": 15521,
+    "column2": 18810,
+    "column3": 22278
+  },
+  "users": {
+    "latency": {
+      "window": {
+        "n": 820,
+        "p50": 48,
+        "p95": 149,
+        "p99": 277,
+        "max": 366
+      },
+      "sort": {
+        "n": 125,
+        "p50": 345,
+        "p95": 726,
+        "p99": 925,
+        "max": 1085
+      },
+      "filter": {
+        "n": 125,
+        "p50": 509,
+        "p95": 879,
+        "p99": 1056,
+        "max": 1063
+      },
+      "search": {
+        "n": 123,
+        "p50": 587,
+        "p95": 844,
+        "p99": 1132,
+        "max": 1185
+      },
+      "heavy": {
+        "n": 40,
+        "p50": 883,
+        "p95": 1293,
+        "p99": 1647,
+        "max": 1647
+      }
+    },
+    "errors": 0,
+    "firstErrors": []
+  },
+  "live": {
+    "n": 8245,
+    "p50": 222,
+    "p95": 513,
+    "p99": 571,
+    "max": 773,
+    "batches": 337,
+    "resyncs": 0
+  },
+  "export": {
+    "firstRowsMs": 429,
+    "acceptedMs": 166,
+    "fileReadyMs": 4731,
+    "downloadFirstByteMs": 16,
+    "megabytes": 7.9
+  },
+  "runs": {
+    "seconds": 188,
+    "rowsProcessed": 6818,
+    "perColumn": [
+      2103,
+      2215,
+      2500
+    ],
+    "rowsPerSecond": 36,
+    "providerCalls": 6111,
+    "peakCallsInACalendarMinute": 2124,
+    "peakCallsInAny60Seconds": 2178,
+    "providerLimitPerMinute": 3000,
+    "progress": [
+      {
+        "at": 129,
+        "done": [
+          487,
+          205,
+          0
+        ]
+      },
+      {
+        "at": 30678,
+        "done": [
+          706,
+          500,
+          280
+        ]
+      },
+      {
+        "at": 60914,
+        "done": [
+          1087,
+          836,
+          600
+        ]
+      },
+      {
+        "at": 91184,
+        "done": [
+          1400,
+          1200,
+          966
+        ]
+      },
+      {
+        "at": 121385,
+        "done": [
+          1707,
+          1600,
+          1305
+        ]
+      },
+      {
+        "at": 151704,
+        "done": [
+          2130,
+          1838,
+          1700
+        ]
+      }
+    ]
+  },
+  "integrity": {
+    "foundCellsChecked": 6818,
+    "wrongValues": 0,
+    "charges": 7796,
+    "chargedCells": 7796,
+    "reconciliationFindings": [],
+    "answeredLeft": 7
+  },
+  "topQueries": [
+    {
+      "total_ms": 68526,
+      "calls": 123,
+      "mean_ms": 557.1,
+      "query": "SELECT r.id, count(*) OVER ()::int AS matched FROM workbook_rows r WHERE r.workbook_id = $1::uuid AND r.id IN ( SELECT x.row_id FROM workbook_cells x WHERE x.workbook_id = $2::uuid AND jsonb_typeof(x.value) IN ($6, $7, $"
+    },
+    {
+      "total_ms": 60574,
+      "calls": 125,
+      "mean_ms": 484.6,
+      "query": "SELECT r.id, count(*) OVER ()::int AS matched FROM workbook_rows r LEFT JOIN workbook_cells f0 ON f0.workbook_id = $1::uuid AND f0.row_id = r.id AND f0.column_id = $2::uuid LEFT JOIN workbook_cells s0 ON s0.workbook_id ="
+    },
+    {
+      "total_ms": 50158,
+      "calls": 15754,
+      "mean_ms": 3.2,
+      "query": "select \"balance\" from \"credit_balances\" where \"credit_balances\".\"workspace_id\" = $1 for update"
+    },
+    {
+      "total_ms": 34621,
+      "calls": 40,
+      "mean_ms": 865.5,
+      "query": "SELECT r.id, count(*) OVER ()::int AS matched FROM workbook_rows r LEFT JOIN workbook_cells s0 ON s0.workbook_id = $1::uuid AND s0.row_id = r.id AND s0.column_id = $2::uuid LEFT JOIN workbook_cells s1 ON s1.workbook_id ="
+    },
+    {
+      "total_ms": 24843,
+      "calls": 75,
+      "mean_ms": 331.2,
+      "query": "SELECT r.id FROM workbook_rows r LEFT JOIN workbook_cells s0 ON s0.workbook_id = $1::uuid AND s0.row_id = r.id AND s0.column_id = $2::uuid WHERE r.workbook_id = $3::uuid ORDER BY (jsonb_typeof((CASE WHEN NOT (s0.value IS"
+    },
+    {
+      "total_ms": 16364,
+      "calls": 50,
+      "mean_ms": 327.3,
+      "query": "SELECT r.id FROM workbook_rows r LEFT JOIN workbook_cells s0 ON s0.workbook_id = $1::uuid AND s0.row_id = r.id AND s0.column_id = $2::uuid WHERE r.workbook_id = $3::uuid ORDER BY (jsonb_typeof((CASE WHEN NOT (s0.value IS"
+    },
+    {
+      "total_ms": 14611,
+      "calls": 7803,
+      "mean_ms": 1.9,
+      "query": "update \"workbook_run_rows\" set \"status\" = $1, \"result\" = $2, \"updated_at\" = $3 where (\"workbook_run_rows\".\"run_id\" = $4 and \"workbook_run_rows\".\"row_id\" = $5 and \"workbook_run_rows\".\"status\" <> $6)"
+    },
+    {
+      "total_ms": 9067,
+      "calls": 1209,
+      "mean_ms": 7.5,
+      "query": "select \"workbook_id\", \"row_id\", \"column_id\", \"value\", \"state\", \"confidence\", \"credits_charged\", \"found_via\", \"verification\", \"error_code\", \"details\", \"updated_at\" from \"workbook_cells\" where (\"workbook_cells\".\"workbook_i"
+    },
+    {
+      "total_ms": 8807,
+      "calls": 823,
+      "mean_ms": 10.7,
+      "query": "SELECT r.id FROM workbook_rows r WHERE r.workbook_id = $1::uuid ORDER BY r.position ASC, r.id ASC LIMIT $2 OFFSET $3"
+    },
+    {
+      "total_ms": 7853,
+      "calls": 1,
+      "mean_ms": 7852.8,
+      "query": "with named as ( select workspace_id, split_part(reference_id, $3, $4) as workbook_id, split_part(reference_id, $5, $6) as row_id, split_part(reference_id, $7, $8) as column_id from credit_transactions t where reference_i"
+    },
+    {
+      "total_ms": 7042,
+      "calls": 1200,
+      "mean_ms": 5.9,
+      "query": "select \"workbook_cells\".\"row_id\", \"workbook_cells\".\"value\", \"workbook_columns\".\"type\", \"workbook_columns\".\"operation\", \"workbook_columns\".\"config\" from \"workbook_cells\" inner join \"workbook_columns\" on (\"workbook_columns"
+    },
+    {
+      "total_ms": 3815,
+      "calls": 1200,
+      "mean_ms": 3.2,
+      "query": "select \"row_id\", \"column_id\", \"value\", \"state\", \"error_code\" from \"workbook_cells\" where (\"workbook_cells\".\"workbook_id\" = $1 and \"workbook_cells\".\"row_id\" in ($2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15"
+    },
+    {
+      "total_ms": 2739,
+      "calls": 600,
+      "mean_ms": 4.6,
+      "query": "insert into \"workbook_run_rows\" (\"run_id\", \"row_id\", \"seq\", \"planned_as\", \"status\", \"outcome\", \"max_credits\", \"charged_credits\", \"metered\", \"result\", \"attempts\", \"not_before\", \"updated_at\") values ($1, $2, $3, $4, defaul"
+    },
+    {
+      "total_ms": 2123,
+      "calls": 1206,
+      "mean_ms": 1.8,
+      "query": "WITH page AS MATERIALIZED ( SELECT r.id, r.position, r.prospect_id, r.crm_ref FROM workbook_rows r WHERE r.workbook_id = $1::uuid AND (r.position, r.id) > ($2, $3) ORDER BY r.position, r.id LIMIT $4 ) SELECT p.id, p.posi"
+    },
+    {
+      "total_ms": 2053,
+      "calls": 9083,
+      "mean_ms": 0.2,
+      "query": "WITH given AS ( SELECT * FROM jsonb_to_recordset($1::text::jsonb) AS x (ref bigint, kind text, value text) ), subject AS ( SELECT ref, kind, value FROM given UNION SELECT g.ref, $11, lower(btrim(p.snapshot ->> $12)) FROM"
+    }
+  ],
+  "memory": {
+    "peakRssMB": 701
+  },
+  "targets": {
+    "window200p95": {
+      "target": 300,
+      "measured": 149,
+      "pass": true
+    },
+    "sortFilterSearchP95": {
+      "target": 1500,
+      "measured": 879,
+      "pass": true
+    },
+    "largestRequestP95": {
+      "target": 1500,
+      "measured": 1293,
+      "pass": true
+    },
+    "liveP95": {
+      "target": 2000,
+      "measured": 513,
+      "pass": true
+    },
+    "exportAccepted": {
+      "target": 5000,
+      "measured": 166,
+      "pass": true
+    }
+  }
+}

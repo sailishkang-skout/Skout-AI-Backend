@@ -17,7 +17,7 @@ import { conditionHolds } from "./workbook-conditions.js";
 import type { StoppedBy, WorkbookCreditHolds } from "./workbook-credit-holds.js";
 import type { InputMapping } from "./workbook-inputs.js";
 import type { ProviderThrottle } from "./workbook-provider-throttle.js";
-import { findReusable, type Reused, type ReuseRule } from "./workbook-reuse.service.js";
+import { earlierCells, findReusable, type EarlierCells, type Reused, type ReuseRule } from "./workbook-reuse.service.js";
 import { conditionColumns, describePlan, hasValue, loadRunContext, planRows, prepared, readCells, readiness, rowInputs, type RunScope } from "./workbook-run-planner.js";
 import { CONFIRM_ABOVE, refuseSpentConfirmation, useConfirmation } from "./workbook-action-confirmation.service.js";
 import { ACTION_PERMISSIONS, buildAction, rowMark, type Action, type ActionInputs, type ActionResult, type ActionRow, type Attempt } from "./workbook-actions.service.js";
@@ -534,6 +534,8 @@ interface Chunk {
   providers?: RunProviders;
   /** Action columns only. */
   action?: Action;
+  /** Where the workspace's paid cells are, read at most once for the chunk's rows (WB2-046). */
+  earlier?: EarlierCells;
 }
 
 /**
@@ -656,6 +658,7 @@ export async function processRunChunk(deps: EngineDeps, workspaceId: string, run
     if (!rows.length) return await nextStep();
 
     const chunk: Chunk = { deps, workspaceId, runId, workbookId: claimed.workbookId, columnId: claimed.columnId, owner, settings: settings!, userId: claimed.startedBy!, holdId: null, inTurn: inTurns() };
+    if (kind === "enrichment") chunk.earlier = earlierCells(workspaceId, settings!.operation as EnrichmentOperation);
     if (kind === "enrichment") {
       // A run chosen as partial takes rows, in order, only as far as the balance covers the most they could cost.
       if (settings?.partial) rows = affordable(rows, (await availableCredits(db, workspaceId)).available);
@@ -1025,7 +1028,7 @@ async function storedValue(chunk: Chunk, rowId: number, inputs: ColumnInputs): P
   const [row] = await deps.db.select({ prospectId: workbookRows.prospectId }).from(workbookRows).where(and(eq(workbookRows.workbookId, workbookId), eq(workbookRows.id, rowId)));
   if (!row) return undefined;
   try {
-    const found = await findReusable(deps.db, { workspaceId, operation: settings.operation as EnrichmentOperation, rule: settings.rule, rows: [{ rowId, prospectId: row.prospectId, inputs }] });
+    const found = await findReusable(deps.db, { workspaceId, operation: settings.operation as EnrichmentOperation, rule: settings.rule, rows: [{ rowId, prospectId: row.prospectId, inputs }], earlier: chunk.earlier });
     return found.get(rowId);
   } catch (error) {
     log.warn("reuse lookup failed; the row runs as usual", { workbookId, error: error instanceof Error ? error.name : "unknown" });
@@ -1124,6 +1127,10 @@ async function deliver(chunk: Chunk, row: RunRow, toDeliver: Delivery | ((tx: Db
         .where(eq(workbookRuns.id, runId));
       await deps.hooks?.beforeCommit?.(row.rowId);
     }));
+    // Stored, so a later row of this chunk that asks the same can copy it instead of paying again.
+    if (typeof toDeliver !== "function" && toDeliver.kind === "answer" && toDeliver.result.status === "found" && toDeliver.inputs) {
+      await chunk.earlier?.add(toDeliver.inputs, { workbookId, rowId: row.rowId, columnId });
+    }
   } catch (error) {
     // The row was deleted while its value was being charged: nothing was kept, and nothing is owed.
     if (error instanceof WorkbookV2Error && error.code === "NOT_FOUND" && typeof toDeliver !== "function") return deliver(chunk, row, { kind: "skip", code: "row_missing" });
