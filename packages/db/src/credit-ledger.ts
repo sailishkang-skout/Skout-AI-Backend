@@ -127,9 +127,9 @@ export async function postCreditTransaction(db: Db, input: PostCreditInput): Pro
       throw new CreditLedgerError("INSUFFICIENT_CREDITS", "not enough credits", { balance, requested: -input.amount });
     }
     if (input.kind === "consume" && !input.allowNegativeBalance) {
-      // Credits held for in-flight public API requests are not spendable (PAPI-031, shared wallet).
+      // Credits held for in-flight public API requests and workbook runs are not spendable (PAPI-031, shared wallet).
       const [held] = await tx
-        .select({ total: sql<number>`coalesce(sum(${creditHolds.amount}), 0)::int` })
+        .select({ total: sql<number>`coalesce(sum(${creditHolds.amount} - ${creditHolds.charged}), 0)::int` })
         .from(creditHolds)
         .where(
           and(
@@ -229,7 +229,7 @@ export async function reconcileApiCredits(db: Db, opts: { workspaceId?: string; 
     from credit_holds h
     left join credit_transactions t
       on t.workspace_id = h.workspace_id and t.idempotency_key = 'api:' || h.workspace_id || ':' || h.request_id
-    where h.status = 'committed' ${scope("h")}
+    where h.status = 'committed' and h.source = 'api' ${scope("h")}
   `);
   for (const r of holds) {
     const base = { workspace_id: String(r.workspace_id), hold_id: str(r.hold_id), request_id: str(r.request_id), api_key_id: str(r.hold_key) };
@@ -285,7 +285,7 @@ export async function reconcileApiCredits(db: Db, opts: { workspaceId?: string; 
       select h.workspace_id, h.api_key_id, coalesce(-sum(t.amount), 0)::int as total
       from credit_holds h
       join credit_transactions t on t.workspace_id = h.workspace_id and t.idempotency_key = 'api:' || h.workspace_id || ':' || h.request_id
-      where h.status = 'committed' ${scope("h")}
+      where h.status = 'committed' and h.source = 'api' ${scope("h")}
       group by h.workspace_id, h.api_key_id
     )
     select coalesce(l.workspace_id, v.workspace_id) as workspace_id, coalesce(l.api_key_id, v.api_key_id) as api_key_id,
@@ -301,7 +301,7 @@ export async function reconcileApiCredits(db: Db, opts: { workspaceId?: string; 
   const staleBefore = new Date(now.getTime() - STALE_HOLD_GRACE_MS).toISOString();
   const stale = await q(sql`
     select h.id, h.workspace_id, h.api_key_id, h.request_id, h.amount from credit_holds h
-    where h.status = 'held' and h.expires_at < ${staleBefore}::timestamptz ${scope("h")}
+    where h.status = 'held' and h.source = 'api' and h.expires_at < ${staleBefore}::timestamptz ${scope("h")}
   `);
   for (const r of stale) {
     out.push({ workspace_id: String(r.workspace_id), problem: "stale_hold", hold_id: str(r.id), api_key_id: str(r.api_key_id), request_id: str(r.request_id), actual: num(r.amount) });
@@ -311,7 +311,7 @@ export async function reconcileApiCredits(db: Db, opts: { workspaceId?: string; 
 
 export async function reconcileCreditLedger(
   db: Db,
-  opts: { workspaceId?: string; record?: boolean; triggeredBy?: string; now?: Date; openWorkbookHolds?: OpenWorkbookHold[] | null; workbookHoldsFromStandIn?: boolean } = {}
+  opts: { workspaceId?: string; record?: boolean; triggeredBy?: string; now?: Date; openWorkbookHolds?: OpenWorkbookHold[] | null } = {}
 ): Promise<{ runId: string | null; walletsChecked: number; mismatches: CreditMismatch[]; apiMismatches: ApiCreditMismatch[]; workbookFindings: WorkbookFinding[]; workbookSummary: WorkbookDailySummary }> {
   const scope = opts.workspaceId ? sql`where w.workspace_id = ${opts.workspaceId}` : sql``;
   const rows = (await db.execute(sql`
@@ -340,7 +340,7 @@ export async function reconcileCreditLedger(
 
   const apiMismatches = await reconcileApiCredits(db, { workspaceId: opts.workspaceId, now: opts.now });
 
-  const workbook = await reconcileWorkbookCredits(db, { workspaceId: opts.workspaceId, now: opts.now, openHolds: opts.openWorkbookHolds, holdsFromStandIn: opts.workbookHoldsFromStandIn });
+  const workbook = await reconcileWorkbookCredits(db, { workspaceId: opts.workspaceId, now: opts.now, openHolds: opts.openWorkbookHolds });
   // Compared with the last platform-wide run, so each day says what is new, what is still open and what was resolved.
   const [last] = await db
     .select({ mismatches: creditReconciliationRuns.mismatches })

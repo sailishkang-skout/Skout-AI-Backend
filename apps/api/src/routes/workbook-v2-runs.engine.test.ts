@@ -17,7 +17,10 @@ import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv, type Env } from "../config/env.js";
 import { buildApp } from "../app.js";
 import { createMemoryRateLimiter } from "../lib/public-rate-limit.js";
-import { createStubWorkbookCreditHolds, workbookCreditHolds, type WorkbookCreditHolds } from "../services/workbook-credit-holds.js";
+import { workbookCreditHolds, type WorkbookCreditHolds } from "../services/workbook-credit-holds.js";
+import { createSharedWorkbookCreditHolds } from "../services/workbook-shared-holds.js";
+import { availableCredits } from "../services/api-credits.service.js";
+
 import { setWorkbookCreditLimit } from "../services/workbook-credit-limits.service.js";
 import { createProviderThrottle } from "../services/workbook-provider-throttle.js";
 import { processRunChunk, startRun, type ChunkOutcome, type EngineDeps } from "../services/workbook-run-engine.js";
@@ -53,7 +56,7 @@ vi.mock("../services/mail.service.js", async (original) => ({
 /** WB2-046 to WB2-051: from a preview to charged cells, through workers that stop at every awkward moment. */
 const base = loadEnv();
 const hasDatabase = Boolean(base.DATABASE_URL);
-const { users, workspaceMembers, workspaceMemberRoles, entitlements, workbookCells, workbookRuns, workbookRunRows, creditBalances, creditTransactions, suppressions, contacts, prospectActivations, enrichmentJobs, enrichmentResults, auditLogs, workbooks } = schema;
+const { users, workspaceMembers, workspaceMemberRoles, entitlements, workbookCells, workbookRuns, workbookRunRows, creditBalances, creditTransactions, suppressions, contacts, prospectActivations, enrichmentJobs, enrichmentResults, auditLogs, workbooks, creditHolds } = schema;
 const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);
 
 describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
@@ -65,9 +68,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
   const queued: Array<{ runId: string; workspaceId: string; delayMs?: number }> = [];
   const queue = { ready: async () => true, enqueue: async (job: { runId: string; workspaceId: string }, delayMs?: number) => void queued.push({ ...job, delayMs }) };
   let provider: FakeProvider;
-  /** For the reconciliation at the end: every workspace made here, every stand-in holding system, and fixtures. */
+  /** For the reconciliation at the end: every workspace made here, and fixtures. */
   const workspacesMade: string[] = [];
-  const holdSystems: WorkbookCreditHolds[] = [];
   /** Workspaces whose run history a test wrote by hand, with no charges behind it. */
   const handWritten = new Set<string>();
 
@@ -157,11 +159,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
     expect(res.statusCode, res.body).toBe(202);
     return { runId: res.json().data.id as string, preview: seen };
   };
-  const newHolds = () => {
-    const holds = createStubWorkbookCreditHolds(db, { nodeEnv: "test" });
-    holdSystems.push(holds);
-    return holds;
-  };
+  /** The shared reservation table: what one instance holds, every other sees. */
+  const newHolds = () => createSharedWorkbookCreditHolds(db);
   const engine = (over: Partial<EngineDeps> = {}): EngineDeps => ({ db, config, holds: newHolds(), ...over });
   /** Works a run until it stops, as the queue would. */
   async function work(u: User, runId: string, deps = engine()): Promise<ChunkOutcome> {
@@ -188,6 +187,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
     expect(await balance(u)).toBe(100_000 - found.length * perValue);
   }
   const names = (count: number) => Array.from({ length: count }, (_, i) => `P${i}`);
+  const holdsOf = (runId: string) => db.select().from(creditHolds).where(eq(creditHolds.runId, runId)).orderBy(asc(creditHolds.chunk));
 
   // ── Rollback: Workbooks V2 switched off while a run is working (WB2-116) ────
 
@@ -352,6 +352,11 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       expect(seen.dataCredits.max).toBe(70);
       expect(reserved.reduce((a, c) => a + c, 0)).toBe(70);
       expect(reserved.length).toBe(3);
+      // What the table kept: one settled hold a block, together exactly the previewed maximum, charged what the run used.
+      const stored = await holdsOf(runId);
+      expect(stored.map((h) => h.status)).toEqual(["committed", "committed", "committed"]);
+      expect(stored.reduce((a, h) => a + h.amount, 0)).toBe(70);
+      expect(stored.reduce((a, h) => a + h.charged, 0)).toBe((await runOf(u, b, runId)).creditsUsed);
     });
 
     it("starts nothing when anything changed since the preview, and shows the new one", async () => {
@@ -638,7 +643,10 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
         runId
       );
       expect(await runOf(u, b, runId)).toMatchObject({ status: "cancelled", creditsUsed: 20, counts: { found: 2, queued: 0, running: 0, cancelled: 4 } });
-      expect(released).toEqual([40]);
+      // The cancel itself freed the 40 credits not spent: the worker's release at the end of its block finds nothing left.
+      expect(released).toEqual([0]);
+      expect((await holdsOf(runId)).map((h) => [h.status, h.amount, h.charged])).toEqual([["committed", 60, 20]]);
+      expect((await availableCredits(db, u.workspaceId)).held).toBe(0);
       expect((await cellsOf(b)).map((c) => c?.state)).toEqual(["found", "found", undefined, undefined, undefined, undefined]);
       expect(await processRunChunk(engine(), u.workspaceId, runId)).toEqual({ state: "stopped" });
       expect((await call(u, "POST", `/${b.id}/runs/${runId}/resume`, {})).json().code).toBe("RUN_STATE_CONFLICT");
@@ -771,6 +779,118 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       // Only rows that were being asked about when it died could be asked again.
       expect(calls + provider.calls.length).toBeLessThanOrEqual(40 + 3);
     }, 60_000);
+  });
+
+  // ── Billing under competition and interruption (WB2-030, WB2-052) ──────────
+
+  describe("billing under competition and interruption", () => {
+    const funds = (u: User, amount: number) => db.update(creditBalances).set({ balance: amount }).where(eq(creditBalances.workspaceId, u.workspaceId));
+    const stillHeld = async (u: User) => (await db.select().from(creditHolds).where(and(eq(creditHolds.workspaceId, u.workspaceId), eq(creditHolds.status, "held")))).length;
+    const reconcile = async (u: User, now?: Date) => (await reconcileWorkbookCredits(db, { workspaceId: u.workspaceId, now, openHolds: await newHolds().openHolds() })).findings.map((f) => f.problem).sort();
+    /** A worker process of its own, killed outright once it has made `calls` provider calls. */
+    async function killedWorker(u: User, runId: string, calls: number) {
+      const script = fileURLToPath(new URL("../test/workbook-run-crash-worker.ts", import.meta.url));
+      const child = spawn(process.execPath, ["--import", "tsx", script, u.workspaceId, runId], { env: process.env, cwd: fileURLToPath(new URL("../..", import.meta.url)) });
+      let made = 0;
+      let errors = "";
+      child.stderr.on("data", (d) => (errors += d));
+      const gone = new Promise<NodeJS.Signals | null>((resolve) => child.on("exit", (_code, signal) => resolve(signal)));
+      child.stdout.on("data", (d) => {
+        made += String(d).split("\n").filter((l) => l.startsWith("CALL")).length;
+        if (made >= calls) child.kill("SIGKILL");
+      });
+      expect(await gone, errors).toBe("SIGKILL");
+    }
+
+    it("lets two runs competing for one balance spend no more than it holds", async () => {
+      const u = await user();
+      const first = await book(u, names(10));
+      const second = await book(u, names(10));
+      const runs = [(await start(u, first)).runId, (await start(u, second)).runId];
+      await funds(u, 100);
+      const outcomes = await Promise.all(runs.map((runId) => work(u, runId, engine({ rowsPerChunk: 2 }))));
+      const entries = await ledger(u);
+      const spent = -entries.reduce((a, e) => a + e.amount, 0);
+      expect(spent).toBe(100);
+      expect(await balance(u)).toBe(0);
+      expect(new Set(entries.map((e) => e.referenceId)).size).toBe(entries.length);
+      // 200 credits of work on 100: at least one run stopped for want of them.
+      expect(outcomes.filter((o) => o.state === "paused").length).toBeGreaterThanOrEqual(1);
+      expect(await stillHeld(u)).toBe(0);
+      expect(await reconcile(u)).toEqual([]);
+    });
+
+    it("reserves once when the same start is sent twice", async () => {
+      const u = await user();
+      const b = await book(u, names(4));
+      const seen = await preview(u, b);
+      const both = await Promise.all([1, 2].map(() => call(u, "POST", `/${b.id}/runs`, { columnId: b.column, previewToken: seen.previewToken })));
+      expect(both.map((r) => r.statusCode).sort()).toEqual([202, 409]);
+      const runId = both.find((r) => r.statusCode === 202)!.json().data.id as string;
+      // The same job delivered twice at once.
+      await Promise.all([work(u, runId), work(u, runId)]);
+      const mine = await db.select().from(creditHolds).where(eq(creditHolds.workspaceId, u.workspaceId));
+      expect(mine.map((h) => [h.runId, h.amount, h.charged, h.status])).toEqual([[runId, 40, 40, "committed"]]);
+      await expectChargedOnce(u, b);
+    });
+
+    it("keeps a reservation across a worker killed before it stored anything, and reports it if nobody returns", async () => {
+      const u = await user();
+      const b = await book(u, names(12));
+      const { runId } = await start(u, b);
+      await killedWorker(u, runId, 1);
+      expect((await holdsOf(runId)).map((h) => [h.status, h.amount, h.charged])).toEqual([["held", 70, 0]]);
+      expect(await ledger(u)).toEqual([]);
+      // Two hours on with no worker: the stalled run and its expired hold are findings.
+      expect(await reconcile(u, new Date(Date.now() + 2 * 3_600_000))).toEqual(["hold_expired", "stalled_run"]);
+      await expire(runId);
+      expect(await work(u, runId, engine({ rowsPerChunk: 7 }))).toEqual({ state: "completed" });
+      expect((await holdsOf(runId)).filter((h) => h.status === "held")).toEqual([]);
+      await expectChargedOnce(u, b);
+      expect(await reconcile(u)).toEqual([]);
+    }, 60_000);
+
+    it("frees a dead worker's credits the moment its run is cancelled, keeping what was charged", async () => {
+      const u = await user();
+      const b = await book(u, names(40));
+      const { runId } = await start(u, b);
+      await killedWorker(u, runId, 17);
+      expect(await stillHeld(u)).toBe(1);
+      expect((await call(u, "POST", `/${b.id}/runs/${runId}/cancel`, {})).statusCode).toBe(200);
+      expect(await stillHeld(u)).toBe(0);
+      const charged = -(await ledger(u)).reduce((a, e) => a + e.amount, 0);
+      expect(charged).toBeGreaterThan(0);
+      expect(await availableCredits(db, u.workspaceId)).toEqual({ balance: 100_000 - charged, held: 0, available: 100_000 - charged });
+      expect(await reconcile(u)).toEqual([]);
+    }, 60_000);
+
+    it("keeps a working run's hold when paused, and frees it when cancelled", async () => {
+      const u = await user();
+      const b = await book(u, names(3));
+      const { runId } = await start(u, b);
+      await db.update(workbookRuns).set({ status: "running", leaseOwner: "busy", leaseExpiresAt: new Date(Date.now() + 60_000) }).where(eq(workbookRuns.id, runId));
+      await newHolds().reserve({ workspaceId: u.workspaceId, runId, chunk: 1, amount: 30 });
+      expect((await call(u, "POST", `/${b.id}/runs/${runId}/pause`, {})).statusCode).toBe(200);
+      expect(await stillHeld(u)).toBe(1);
+      expect((await call(u, "POST", `/${b.id}/runs/${runId}/cancel`, {})).statusCode).toBe(200);
+      expect(await stillHeld(u)).toBe(0);
+      const released = await db.select().from(auditLogs).where(and(eq(auditLogs.workspaceId, u.workspaceId), eq(auditLogs.action, "workbook.credit_hold.released")));
+      expect(released.map((r) => [r.actorId, r.afterState])).toEqual([[u.userId, { runId, chunk: 1, cause: "cancelled", reserved: 30, charged: 0, released: 30 }]]);
+    });
+
+    it("charges nothing for a failure however often it is retried, and once when it succeeds", async () => {
+      const u = await user();
+      const b = await book(u, ["Ada", "Err"]);
+      await work(u, (await start(u, b)).runId);
+      await work(u, (await start(u, b, { scope: "failed" })).runId);
+      expect(await ledger(u)).toHaveLength(1);
+      await call(u, "PATCH", `/${b.id}/rows/${b.rows[1]}`, { cells: { [b.name]: "Bea" } });
+      await work(u, (await start(u, b, { scope: "failed" })).runId);
+      expect(await ledger(u)).toHaveLength(2);
+      expect(await stillHeld(u)).toBe(0);
+      expect(await balance(u)).toBe(100_000 - 20);
+      expect(await reconcile(u)).toEqual([]);
+    });
   });
 
   // ── Rate limits ────────────────────────────────────────────────────────────
@@ -924,7 +1044,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
   // ── Reservations (WB2-052) ─────────────────────────────────────────────────
 
   describe("reserving and charging", () => {
-    /** The stub holds, noting what each chunk reserved, charged and gave back. */
+    /** The holds, noting what each chunk reserved, charged and gave back. */
     function watchedHolds() {
       const holds = newHolds();
       const seen = { reserved: [] as number[], charged: [] as number[], released: [] as number[] };
@@ -1561,7 +1681,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
 
   describe("reconciliation of everything above", () => {
     it("finds nothing wrong with any run the engine worked, and charges nothing", async () => {
-      const held: OpenWorkbookHold[] = holdSystems.flatMap((h) => h.openHolds?.() ?? []);
+      const held: OpenWorkbookHold[] = await newHolds().openHolds();
       const ledgerSize = async () => Number((await sql`select count(*)::int as n, coalesce(sum(amount), 0)::int as total from credit_transactions where workspace_id in ${sql(workspacesMade)}`).map((r) => `${r.n}${String(r.total).padStart(12, "0")}`)[0]);
       const before = await ledgerSize();
       const found: WorkbookFinding[] = [];
@@ -1578,7 +1698,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       expect(totals.runs).toBeGreaterThan(40);
       expect(totals.charges).toBeGreaterThan(200);
       expect(await ledgerSize()).toBe(before);
-      process.stdout.write(`\nRECONCILIATION ${JSON.stringify({ workspaces: workspacesMade.length, handWritten: handWritten.size, openHolds: held.length, ...totals })}\n`);
+      process.stdout.write(`\nRECONCILIATION ${JSON.stringify({ workspaces: workspacesMade.length, handWritten: handWritten.size, openHolds: held.filter((h) => workspacesMade.includes(h.workspaceId)).length, ...totals })}\n`);
     }, 120_000);
   });
 });

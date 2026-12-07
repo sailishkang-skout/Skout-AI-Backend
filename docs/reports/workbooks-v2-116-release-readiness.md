@@ -65,9 +65,11 @@ Points found under B4, for the product owner:
 | Dependency | The shared credit reservation system (`api-credits.service.ts`, `credit_holds`) must support workbook holds |
 | Owner | SahilPreet (shared reservation system); interface review: Sahil Sawal, **pending** (`docs/api/workbooks-v2-billing.md`) |
 | Request | `docs/api/workbooks-v2-billing-holds-request.md`: written, **not sent or agreed** |
-| Still true today | `credit_holds.api_key_id` is `NOT NULL` on a freshly migrated database; `workbookCreditHolds` returns nothing in production; starting and resuming answer `RUNS_UNAVAILABLE` |
+| True when measured | `credit_holds.api_key_id` is `NOT NULL` on a freshly migrated database; `workbookCreditHolds` returns nothing in production; starting and resuming answer `RUNS_UNAVAILABLE` |
 
 How a run is billed: the preview's maximum is the sum of each row's ceiling; each block of rows reserves its share; each found value is charged once, keyed by run, row and column, in the transaction that stores it; the rest of the reservation is released. There are no refunds: misses, errors, skips and reuse are never charged, and corrections are compensating ledger entries.
+
+**Added after these measurements:** the stand-in has been removed and Workbooks reserves in the shared reservation table; production stays off until the billing owner approves. Evidence of 3 December on those holds, local only, is in [below](#billing-on-shared-holds-3-december-local). The measurements in this report were made before, and B3, B5 and B8 stay unmet for release.
 
 ### Live experiment: real ledger, **stand-in reservations**
 
@@ -84,7 +86,49 @@ How a run is billed: the preview's maximum is the sum of each row's ceiling; eac
 | Neighbouring workspace | 84 found, 84 charged, preview maximum 120 |
 | Nightly reconciliation over all of it | 310 charges, **0 findings**; holds recorded as `stand_in` |
 
-**Not verified at all against real billing**, because it does not exist for workbooks: preview maximum equals reservation, holds across restarts and processes, duplicate delivery and retries against stored holds, expiry, hold reconciliation. Gates B3 and B5 stay unmet for release. No second stand-in was written.
+**Not verified at all against real billing** at the time of this experiment, because it did not exist for workbooks: preview maximum equals reservation, holds across restarts and processes, duplicate delivery and retries against stored holds, expiry, hold reconciliation. Gates B3 and B5 stay unmet for release. No second stand-in was written.
+
+## Billing on shared holds (3 December, local)
+
+The stand-in is gone: Workbooks reserves in the shared `credit_holds` table and charges the shared credit ledger. How it works and what enforces each guarantee: [`../api/workbooks-v2-billing.md`](../api/workbooks-v2-billing.md).
+
+**Where this was measured:** one laptop; the built API with its queue workers as a separate process, a real Redis queue, a local throwaway Postgres, stand-in data providers, invented people. **It is not an approved production-like environment**, none exists, and no deployed environment was touched.
+
+### Real processes (8 of 8 scenarios, `data/wb2-billing-integration.json`)
+
+| Scenario | Actual result |
+|---|---|
+| Preview, run, charge | preview maximum 30, reserved 30; 21 values found, 21 ledger entries, 21 credits charged, 0 still held; balance 500 → 479 |
+| The same start sent twice | `202` and `409 RUN_ALREADY_ACTIVE`; one run, one hold of 10 |
+| Two runs of 30 each on a balance of 40 | one completed, one paused; 21 spent, balance 19, 0 held; reconciliation clean |
+| Cancel during a run | 0 held when the cancel answered; 5 charged of 90 reserved |
+| Provider failure, then retry | the failed row charged nothing, and nothing when it failed again |
+| Another workspace tries to read and stop a run | `404` three times; its own balance unchanged |
+| API and workers killed with `SIGKILL` during a run | the hold survived (100 reserved, 8 charged); the run finished 345 s later, after the 5-minute lease; preview maximum 150, 105 charged, each cell once; 0 held; reconciliation clean |
+| Killed, then cancelled with no worker | 1 hold open before the cancel, 0 after; 5 charged |
+
+After the takeover the three holds' amounts add up to 239 against a maximum of 150, because the dead worker's block was released and its unfinished rows reserved again. Charged plus held may never pass the maximum, and a reservation that would is refused.
+
+Reconciliation over the whole database: 10 runs, 213 charges, holds **checked**, 0 open workbook findings, 0 public API hold mismatches. One wallet mismatch, expected: the script sets that account's balance directly.
+
+Hold releases made by someone other than the block's own worker are in the audit log: two by the member who cancelled, one by `system` when a worker took a dead one's run over.
+
+If a killed run is left for two hours, reconciliation reports it (`stalled_run`, `hold_expired`) and changes nothing.
+
+### Tests
+
+Billing, reconciliation, public API credit, switch, tenant isolation, AI action and run engine files in `apps/api`: 10 files, 1,118 passed. `packages/db`: 23 files, 194 passed. Type check passed. Run engine tests now use the shared holds only, including two runs competing for a balance, a duplicate start, a worker killed before storing a result, cancel with a live and with a dead worker, and a failure retried.
+
+### What this changes for the gates
+
+| Gate | Position |
+|---|---|
+| B3 no double charges | passes locally on shared holds; **not met for release** |
+| B5 preview maximum equals reservation | blocks add up to the maximum in an uninterrupted run, and nothing may reserve past it; reserved block by block (RUN-7), so **nothing is held between confirm and the first block**; **not met for release** |
+| B8 runs possible in production | **not met**: `WORKBOOK_CREDIT_HOLDS` stays unset |
+| G1 seven clean days | **not started** |
+
+Still needed: review by the billing owner (SahilPreet) and interface sign-off (Sahil Sawal), both **pending**; an approved non-production environment that runs like production, with every instance on this code and migration 0214; then approval before the setting is used in production. A product and billing decision is also open on reserving a run's whole maximum at confirm.
 
 ## Rollback and isolation
 
@@ -164,7 +208,7 @@ The ten metrics from #347 were checked on the experiment's real runs and planted
 | Yes, added | stalled runs; reconciliation age | in this branch; thresholds proposed, **not approved** |
 | Covered by outcomes | Redis queue depth, failed BullMQ jobs | queue age, stalled runs and failed runs show their effect |
 | Recommended before GA, not added | grid and API latency | needs request instrumentation or a log-based latency metric; the ops report reads the database only |
-| Blocked | hold counts | needs real billing |
+| Blocked | hold counts | no hold metric yet; production holds nothing until billing approval |
 
 Alert delivery (`monitoring.tf`: critical, three warns, report failing) was read, **not verified on the server**: Terraform state, Ops Agent and notification channel need Google Cloud access. Nothing alerts while the server is off. **Alert owner: not named.** No threshold has a recorded approval.
 
@@ -185,7 +229,7 @@ Earlier: 100,000 synthetic rows in 70 s (`workbooks-v2-101-verification.md`).
 
 ## Seven clean days
 
-**Not started.** There is no beta, holds cannot be checked, and see the schedule problem above. A manual reconciliation of the experiment data was clean; the gate command correctly reports `met: false`.
+**Not started.** There is no beta, production holds nothing to check, and see the schedule problem above. A manual reconciliation of the experiment data was clean; the gate command correctly reports `met: false`.
 
 ## WB2-113, WB2-114 and WB2-115
 
@@ -200,7 +244,7 @@ Earlier: 100,000 synthetic rows in 70 s (`workbooks-v2-101-verification.md`).
 | # | Blocker | Blocks | Owner |
 |---|---|---|---|
 | 0 | Managed provider names reach the browser in another page's script | B2 | frontend (not named) |
-| 1 | Workbook credit holds in shared billing; the request has not been sent | B3, B5, B8, every stage | SahilPreet; sending it: release owner (not named) |
+| 1 | Shared billing holds for Workbooks: built, [verified locally only](#billing-on-shared-holds-3-december-local); review, sign-off and verification on an approved environment outstanding | B3, B5, B8, every stage | SahilPreet; interface review: Sahil Sawal |
 | 2 | No environment where runs can start; the public app address is the staging server | every stage | infrastructure (not named) |
 | 3 | Server schedule drops the nightly reconciliation and stops weekends | G1 | infrastructure and billing (not named) |
 | 4 | Performance under import load and on a small database; database capacity; export-start definition | B6, internal exit | engineering, product, infrastructure (not named) |
