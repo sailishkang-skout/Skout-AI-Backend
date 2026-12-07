@@ -5,6 +5,8 @@ import { digestsEqual, hmacSha256Hex, newKeyPrefix, newKeySecret } from "../lib/
 import { HttpError } from "../utils/http.js";
 import { liveKeyBlock } from "./public-api-addon.service.js";
 import { notifyPublicKeyChange, type CachedKey } from "../lib/public-key-cache.js";
+import { signatureMatches, type SignedAuthorization } from "../public-api/signing.js";
+import { decryptApiKeyCopy, encryptApiKeyCopy, processKeyEncryptionRing, type KeyEncryptionRing } from "../public-api/key-encryption.js";
 
 const { apiKeys, workspaceApiSettings, auditLogs, users } = schema;
 
@@ -14,6 +16,10 @@ const { apiKeys, workspaceApiSettings, auditLogs, users } = schema;
  * Format: sk_live_<prefix>_<secret> / sk_test_<prefix>_<secret>; prefix = 12 hex chars, secret =
  * 32 random bytes as base64url (43 chars). Only HMAC-SHA256(key, API_KEY_PEPPER) is stored; the full
  * key is returned once, at creation or rotation. Every key expires within 90 days.
+ *
+ * Security review F-6: live keys sign their requests instead of sending the key, so the key is also kept
+ * encrypted with API_KEY_ENCRYPTION_KEY (key-encryption.ts) for checking signatures. Every key needs an IP
+ * allowlist.
  */
 export type ApiKeyType = "live" | "test";
 
@@ -45,6 +51,18 @@ export interface KeyServiceConfig {
   maxActiveKeys: number;
   /** Cached prefix lookup (PAPI-023); without it every verify reads the database. */
   lookup?: (prefix: string) => Promise<CachedKey | null>;
+  /** API_KEY_ENCRYPTION_KEY and friends; by default read from the environment (checked at startup). */
+  encryption?: KeyEncryptionRing | null;
+}
+
+function encryptionRing(cfg: KeyServiceConfig): KeyEncryptionRing | null {
+  return cfg.encryption === undefined ? processKeyEncryptionRing() : cfg.encryption;
+}
+
+function requireEncryption(cfg: KeyServiceConfig): KeyEncryptionRing {
+  const ring = encryptionRing(cfg);
+  if (!ring) throw new HttpError("The public API is not configured (API_KEY_ENCRYPTION_KEY missing)", 503);
+  return ring;
 }
 
 export interface KeyActor {
@@ -91,6 +109,8 @@ export interface ApiKeyView {
   masked_key: string;
   scopes: string[];
   ip_allowlist: string[];
+  /** False for keys made before signed requests (F-6); a live one stops working until it is rotated. */
+  can_sign: boolean;
   daily_credit_cap: number | null;
   monthly_credit_cap: number | null;
   status: KeyStatus;
@@ -115,6 +135,7 @@ export function keyView(row: typeof apiKeys.$inferSelect, now = new Date()): Api
     masked_key: maskKey(row.type, row.prefix),
     scopes: row.scopes,
     ip_allowlist: row.ipAllowlist,
+    can_sign: row.signingKeyEnc != null,
     daily_credit_cap: row.dailyCreditCap,
     monthly_credit_cap: row.monthlyCreditCap,
     status: keyStatus(row, now),
@@ -137,10 +158,37 @@ export function keyView(row: typeof apiKeys.$inferSelect, now = new Date()): Api
 export type VerifyFailure = "authentication_failed" | "key_revoked" | "key_expired" | "key_suspended";
 export type VerifyResult =
   | { ok: true; key: typeof apiKeys.$inferSelect; /** Known when the lookup came through the key cache. */ addonEnabled?: boolean }
-  | { ok: false; error: VerifyFailure };
+  | {
+      ok: false;
+      error: VerifyFailure;
+      /**
+       * The key id names a key that exists, even though the request failed. Only for counting failures
+       * (PT-6): never tell the caller, so unknown and known keys stay indistinguishable.
+       */
+      keyFound: boolean;
+    };
 
 /** A fixed digest compared against when the prefix is unknown, so both failures take the same time. */
 const DUMMY_DIGEST = "0".repeat(64);
+/** Signs with this when the key can't sign, so an unknown key takes as long as a wrong signature. */
+const DUMMY_SIGNING_KEY = "sk_live_000000000000_" + "0".repeat(43);
+
+async function findKey(db: Db, cfg: KeyServiceConfig, prefix: string) {
+  if (cfg.lookup) {
+    const cached = await cfg.lookup(prefix);
+    return { row: cached?.key, addonEnabled: cached?.addonEnabled };
+  }
+  const [row] = await db.select().from(apiKeys).where(eq(apiKeys.prefix, prefix)).limit(1);
+  return { row, addonEnabled: undefined };
+}
+
+function statusFailure(row: typeof apiKeys.$inferSelect, now: Date): VerifyFailure | null {
+  const status = keyStatus(row, now);
+  if (status === "revoked") return "key_revoked";
+  if (status === "expired") return "key_expired";
+  if (status === "suspended") return "key_suspended";
+  return null;
+}
 
 /**
  * Checks a bearer token (PRD §9.1): prefix lookup, then a constant-time HMAC compare. A malformed
@@ -151,22 +199,38 @@ const DUMMY_DIGEST = "0".repeat(64);
 export async function verifyPublicApiKey(db: Db, cfg: KeyServiceConfig, token: string, now = new Date()): Promise<VerifyResult> {
   const pepper = requirePepper(cfg);
   const parsed = parsePublicApiKey(token);
-  let row: typeof apiKeys.$inferSelect | undefined;
-  let addonEnabled: boolean | undefined;
-  if (parsed && cfg.lookup) {
-    const cached = await cfg.lookup(parsed.prefix);
-    row = cached?.key;
-    addonEnabled = cached?.addonEnabled;
-  } else if (parsed) {
-    [row] = await db.select().from(apiKeys).where(eq(apiKeys.prefix, parsed.prefix)).limit(1);
-  }
+  const { row, addonEnabled } = parsed ? await findKey(db, cfg, parsed.prefix) : { row: undefined, addonEnabled: undefined };
   const digest = hmacSha256Hex(token, pepper);
   const matches = digestsEqual(digest, row?.keyHmac ?? DUMMY_DIGEST);
-  if (!row || !parsed || !matches || row.type !== parsed.type) return { ok: false, error: "authentication_failed" };
-  const status = keyStatus(row, now);
-  if (status === "revoked") return { ok: false, error: "key_revoked" };
-  if (status === "expired") return { ok: false, error: "key_expired" };
-  if (status === "suspended") return { ok: false, error: "key_suspended" };
+  const keyFound = Boolean(row && parsed && row.type === parsed.type);
+  if (!row || !parsed || !matches || row.type !== parsed.type) return { ok: false, error: "authentication_failed", keyFound };
+  const failure = statusFailure(row, now);
+  if (failure) return { ok: false, error: failure, keyFound };
+  return addonEnabled === undefined ? { ok: true, key: row } : { ok: true, key: row, addonEnabled };
+}
+
+/**
+ * Checks a signed request (security review F-6): the key id finds the row, and the signature over
+ * `canonical` must match the stored key. An unknown key, a key with no stored copy (created before
+ * signing; rotate it) and a wrong signature all return `authentication_failed`. The caller checks the
+ * timestamp and the nonce.
+ */
+export async function verifySignedPublicApiKey(
+  db: Db,
+  cfg: KeyServiceConfig,
+  auth: SignedAuthorization,
+  canonical: string,
+  now = new Date()
+): Promise<VerifyResult> {
+  requirePepper(cfg);
+  const ring = encryptionRing(cfg);
+  const { row, addonEnabled } = await findKey(db, cfg, auth.prefix);
+  const key = row && ring && row.type === auth.type ? decryptApiKeyCopy(row.signingKeyEnc, ring) : null;
+  const matches = signatureMatches(key ?? DUMMY_SIGNING_KEY, canonical, auth.signature);
+  const keyFound = Boolean(row && row.type === auth.type);
+  if (!row || !key || !matches) return { ok: false, error: "authentication_failed", keyFound };
+  const failure = statusFailure(row, now);
+  if (failure) return { ok: false, error: failure, keyFound: true };
   return addonEnabled === undefined ? { ok: true, key: row } : { ok: true, key: row, addonEnabled };
 }
 
@@ -191,8 +255,14 @@ function validateScopes(scopes: string[]): PublicApiScope[] {
   return unique as PublicApiScope[];
 }
 
-/** Each entry is an IPv4/IPv6 address or CIDR block. */
-function validateIpAllowlist(list: string[] | undefined): string[] {
+/** The widest block an allowlist may hold: wider than this is close to "any IP", which F-6 rules out. */
+export const MIN_ALLOWLIST_PREFIX = { 4: 8, 6: 32 } as const;
+
+/**
+ * Each entry is an IPv4/IPv6 address or CIDR block, no wider than /8 (IPv4) or /32 (IPv6). At least one
+ * entry is required (security review F-6), so a key that leaks can't be used from anywhere else.
+ */
+export function validateIpAllowlist(list: string[] | undefined): string[] {
   const out: string[] = [];
   for (const raw of list ?? []) {
     const entry = raw.trim();
@@ -201,8 +271,13 @@ function validateIpAllowlist(list: string[] | undefined): string[] {
     const max = family === 4 ? 32 : 128;
     const bitsOk = bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= max);
     if (!family || !bitsOk || extra !== undefined) throw new HttpError(`Not a valid IP address or CIDR block: ${raw}`, 422);
+    const min = MIN_ALLOWLIST_PREFIX[family as 4 | 6];
+    if (bits !== undefined && Number(bits) < min) {
+      throw new HttpError(`${entry} is too wide. List the addresses that call the API, in blocks of /${min} or narrower.`, 422);
+    }
     out.push(entry);
   }
+  if (out.length === 0) throw new HttpError("Add at least one IP address the key will be used from", 422);
   if (out.length > 50) throw new HttpError("An IP allowlist can hold at most 50 entries", 422);
   return [...new Set(out)];
 }
@@ -297,6 +372,7 @@ export async function createPublicApiKey(
   now = new Date()
 ): Promise<ApiKeyView & { key: string }> {
   const pepper = requirePepper(cfg);
+  const ring = requireEncryption(cfg);
   const name = input.name?.trim();
   if (!name || name.length > 100) throw new HttpError("Give the key a name (up to 100 characters)", 422);
   if (input.type !== "live" && input.type !== "test") throw new HttpError("Key type must be live or test", 422);
@@ -316,6 +392,7 @@ export async function createPublicApiKey(
     ];
     if (n >= max) throw new HttpError("key_limit_reached", 409, { message: `A workspace can have at most ${max} active keys.`, limit: max });
     const { key, prefix, hmac } = generatePublicApiKey(input.type, pepper);
+    const signingKeyEnc = encryptApiKeyCopy(key, ring);
     const [row] = await tx
       .insert(apiKeys)
       .values({
@@ -325,6 +402,7 @@ export async function createPublicApiKey(
         type: input.type,
         prefix,
         keyHmac: hmac,
+        signingKeyEnc,
         scopes,
         ipAllowlist,
         dailyCreditCap,
@@ -377,6 +455,7 @@ export async function rotatePublicApiKey(
   now = new Date()
 ): Promise<{ old: ApiKeyView; replacement: ApiKeyView & { key: string } }> {
   const pepper = requirePepper(cfg);
+  const ring = requireEncryption(cfg);
   if (!(ROTATION_GRACE_HOURS as readonly number[]).includes(graceHours)) {
     throw new HttpError("Grace period must be 0, 24 or 168 hours", 422);
   }
@@ -394,7 +473,9 @@ export async function rotatePublicApiKey(
     const old = await loadKeyForUpdate(tx, actor.workspaceId, keyId);
     const status = keyStatus(old, now);
     if (status !== "active") throw new HttpError(`Only an active key can be rotated (this one is ${status})`, 409);
+    if (old.ipAllowlist.length === 0) throw new HttpError("Add an IP allowlist to this key before rotating it", 409);
     const { key, prefix, hmac } = generatePublicApiKey(old.type as ApiKeyType, pepper);
+    const signingKeyEnc = encryptApiKeyCopy(key, ring);
     const [replacement] = await tx
       .insert(apiKeys)
       .values({
@@ -404,6 +485,7 @@ export async function rotatePublicApiKey(
         type: old.type,
         prefix,
         keyHmac: hmac,
+        signingKeyEnc,
         scopes: old.scopes,
         ipAllowlist: old.ipAllowlist,
         dailyCreditCap: old.dailyCreditCap,

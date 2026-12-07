@@ -15,6 +15,7 @@ import {
 } from "../services/public-api-keys.service.js";
 import { publicRequestId } from "./errors.js";
 import { createPublicIdCodec, publicIdSecret } from "./ids.js";
+import { TEST_IP_ALLOWLIST } from "../test/sign-live-requests.js";
 
 /**
  * PAPI-113: runbooks 3 (rotate the pepper) and 4 (billing dispute) in docs/runbooks/public-api.md,
@@ -79,7 +80,7 @@ maybe("public API runbooks (PAPI-113, Postgres)", () => {
         db,
         { pepper: oldPepper, maxActiveKeys: 50 },
         { workspaceId: ws, userId },
-        { name: "before", type: "live", scopes: ["search:read"] },
+        { ipAllowlist: TEST_IP_ALLOWLIST, name: "before", type: "live", scopes: ["search:read"] },
       );
       expect(
         (
@@ -97,12 +98,12 @@ maybe("public API runbooks (PAPI-113, Postgres)", () => {
           { pepper: newPepper, maxActiveKeys: 50 },
           old.key,
         ),
-      ).toEqual({ ok: false, error: "authentication_failed" });
+      ).toEqual({ ok: false, error: "authentication_failed", keyFound: true });
       const fresh = await createPublicApiKey(
         db,
         { pepper: newPepper, maxActiveKeys: 50 },
         { workspaceId: ws, userId },
-        { name: "after", type: "live", scopes: ["search:read"] },
+        { ipAllowlist: TEST_IP_ALLOWLIST, name: "after", type: "live", scopes: ["search:read"] },
       );
       expect(
         (
@@ -157,7 +158,7 @@ maybe("public API runbooks (PAPI-113, Postgres)", () => {
         db,
         { pepper: randomBytes(32).toString("base64"), maxActiveKeys: 50 },
         { workspaceId: ws, userId },
-        { name: "billing", type: "live", scopes: ["search:read"] },
+        { ipAllowlist: TEST_IP_ALLOWLIST, name: "billing", type: "live", scopes: ["search:read"] },
       );
       await postCreditTransaction(db, {
         workspaceId: ws,

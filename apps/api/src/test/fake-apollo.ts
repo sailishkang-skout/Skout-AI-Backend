@@ -89,8 +89,10 @@ export class FakeApollo {
       failure.times -= 1;
       return json(failure.status, { error: "secret detail from Apollo" }, failure.headers);
     }
-    // The check made when a key is saved, which the integration service sends the way it always has.
-    if (call.path === "/v1/auth/health") return json(200, { healthy: true, is_logged_in: this.keys.has(String(call.body.api_key)) });
+    // As Apollo itself behaves (checked 3 December 2026): a key in the body is refused, and the check made when a key
+    // is saved answers 200 to any key in the header, saying whether it is logged in.
+    if ("api_key" in call.body) return json(422, { error: "API key must be passed in the X-Api-Key header" });
+    if (call.path === "/api/v1/auth/health" && call.method === "GET") return json(200, { healthy: true, is_logged_in: this.keys.has(call.key ?? "") });
     if (!call.key || !this.keys.has(call.key)) return new Response("Invalid API key. secret detail", { status: 401 });
     if (this.forbidden.get(call.key)?.has(call.path)) return json(403, { error_code: "API_INACCESSIBLE", error: "secret detail" });
 

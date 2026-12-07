@@ -32,7 +32,10 @@ describe("OpenAPI spec (PAPI-100)", () => {
       type: "http",
       scheme: "bearer",
     });
-    expect(spec.security).toEqual([{ apiKey: [] }]);
+    // F-6: test keys as Bearer, or any key signing the request.
+    expect(spec.security).toEqual([{ apiKey: [] }, { signedRequest: [] }]);
+    expect(spec.components.securitySchemes.signedRequest).toMatchObject({ type: "apiKey", in: "header", name: "Authorization" });
+    expect(spec.components.securitySchemes.signedRequest.description).toContain("Skout-HMAC-SHA256");
   });
 
   it("documents every public endpoint, with its scope and default credit cost", () => {

@@ -1,7 +1,10 @@
 # External penetration test (PAPI-116)
 
-**Not booked.** The feature owner gets 2 or 3 quotes; Aditya approves the firm and the date. GA comes at least 4 weeks
-after the test.
+**Not booked.** Aditya approved asking 2 or 3 firms for quotes (2026-12-03), with the dates below. The feature owner
+sends the requests and fills in the table; Aditya approves the firm. GA comes at least 4 weeks after the test.
+
+An internal pen test ran on 2026-12-03 (Aditya); its findings are PT-1 to PT-6 in `security-review.md`. Give the firm
+that report too, so they can retest those points.
 
 ## Proposed dates
 
