@@ -163,7 +163,7 @@ maybe("PAPI-020 API add-on", () => {
     expect((await getAddonStatus(app.db!, workspaceId)).enabled).toBe(false);
   });
 
-  it("an Owner or Member can only ask; the request waits for a workspace Admin, who is emailed", async () => {
+  it("a Member can only ask; the request waits for a workspace Owner or Admin, who are emailed", async () => {
     await setRole("member");
     const asked = await post("/request", { note: "Need it for our CRM sync" });
     expect(asked.statusCode).toBe(201);
@@ -196,9 +196,9 @@ maybe("PAPI-020 API add-on", () => {
     ).toHaveLength(0);
   });
 
-  it("only a workspace Admin can approve or reject; the Owner and Members get 403", async () => {
+  it("only a workspace Owner or Admin can approve or reject; Members get 403", async () => {
     const id = (await getAddonStatus(app.db!, workspaceId)).request!.id;
-    for (const role of ["owner", "member"]) {
+    for (const role of ["member"]) {
       await setRole(role);
       expect(
         (
@@ -450,5 +450,28 @@ maybe("PAPI-020 API add-on", () => {
         ),
       );
     expect(ent!.value).toEqual({ enabled: false });
+  });
+
+  it("an Owner's own request is the workspace approval (ADD-2): step-up and terms, then Skout ops", async () => {
+    // A workspace with only its Owner must be able to get the add-on (found in the live test, 2026-12-07).
+    await setRole("owner");
+    await app.db!.delete(schema.apiAddonRequests).where(eq(schema.apiAddonRequests.workspaceId, workspaceId));
+    expect((await post("/request", { note: "solo owner" })).statusCode).toBe(401);
+    expect((await post("/request", { note: "solo owner", accept_terms: false, terms_version: API_TERMS_VERSION }, stepUp())).statusCode).toBe(422);
+    const asked = await post("/request", { note: "solo owner", accept_terms: true, terms_version: API_TERMS_VERSION }, stepUp());
+    expect(asked.statusCode).toBe(201);
+    expect(asked.json().data).toMatchObject({ status: "pending_ops", admin_decided_by: userId, terms_version: API_TERMS_VERSION });
+    expect((await getAddonStatus(app.db!, workspaceId)).enabled).toBe(false);
+  });
+
+  it("an Owner can approve a Member's request", async () => {
+    await app.db!.delete(schema.apiAddonRequests).where(eq(schema.apiAddonRequests.workspaceId, workspaceId));
+    await setRole("member");
+    expect((await post("/request", { note: "from a member" })).statusCode).toBe(201);
+    const id = (await getAddonStatus(app.db!, workspaceId)).request!.id;
+    await setRole("owner");
+    const ok = await post(`/requests/${id}/approve`, { accept_terms: true, terms_version: API_TERMS_VERSION }, stepUp());
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().data).toMatchObject({ status: "pending_ops", admin_decided_by: userId });
   });
 });

@@ -176,10 +176,16 @@ export async function assertAddonEnabled(
 // ---- Approval flow (replaces the Owner self-serve switch of ADD-2) ------------------------------
 //
 // Nobody in a workspace can switch the add-on on alone:
-//   1. any member asks (Owner and Member requests wait for a workspace Admin);
-//   2. a workspace Admin approves and accepts the API terms (an Admin's own request counts as this step);
+//   1. any member asks (a Member's request waits for a workspace Owner or Admin);
+//   2. a workspace Owner or Admin approves and accepts the API terms (their own request counts as this step);
 //   3. Skout ops approve in CustomerOps, which enables the add-on.
-// Either an Admin (step 2) or ops (step 3) can reject, with a reason.
+// Either an Owner or Admin (step 2) or ops (step 3) can reject, with a reason.
+// Owners count as Admins here (ADD-2): without that, a workspace with only its Owner could never get the add-on.
+
+/** Owner or Admin: may accept the API terms and approve a request for the workspace (step 2). */
+export function canApproveAddon(role: string | undefined | null): boolean {
+  return role === "owner" || role === "admin";
+}
 
 export interface AddonRequestView {
   id: string;
@@ -287,7 +293,7 @@ export async function requestAddon(
     throw new HttpError("already_enabled", 409, {
       message: "The API add-on is already enabled.",
     });
-  const byAdmin = input.role === "admin";
+  const byAdmin = canApproveAddon(input.role);
   if (byAdmin) assertTerms(input.acceptTerms, input.termsVersion);
   const now = new Date();
   const note = input.note?.trim() || null;
@@ -388,10 +394,10 @@ export async function decideAsWorkspaceAdmin(
   db: Db,
   input: AdminDecisionInput,
 ): Promise<AddonRequestView> {
-  if (input.role !== "admin") {
+  if (!canApproveAddon(input.role)) {
     throw new HttpError("forbidden", 403, {
       message:
-        "Only a workspace admin can approve or reject API add-on requests.",
+        "Only a workspace owner or admin can approve or reject API add-on requests.",
     });
   }
   const reason = input.reason?.trim() || null;
