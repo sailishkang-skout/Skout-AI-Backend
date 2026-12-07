@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import { createDb, postCreditTransaction } from "@skout/db";
-import { runCreditReconciliation } from "./credit-reconciliation.worker.js";
+import { missedNightlyRun, queueMissedRun, runCreditReconciliation } from "./credit-reconciliation.worker.js";
 
 // Captures the worker's error logs: each mismatch logged at error level is an alert.
 const alerts = vi.hoisted(() => ({ errors: [] as { msg: string; fields: Record<string, unknown> }[] }));
@@ -69,6 +69,40 @@ maybe("COPS-04 daily credit reconciliation (Postgres)", () => {
       expect(run.mismatch_count).toBeGreaterThanOrEqual(1);
     } finally {
       await sql`delete from workspaces where id = ${ws.id}`;
+      await sql.end();
+      await dbSql.end();
+    }
+  });
+});
+
+maybe("a nightly reconciliation missed while the server was off (Postgres)", () => {
+  // A day long past, which no other test writes runs for.
+  const at = (hour: number, minute = 0) => new Date(Date.UTC(2001, 4, 7, hour, minute));
+
+  it("is due only after 03:15 UTC, and only while no nightly run is recorded for that day", async () => {
+    const sql = postgres(url as string, { max: 1, onnotice: () => {} });
+    const { db, sql: dbSql } = createDb(url as string);
+    const made: string[] = [];
+    const record = async (startedAt: Date, triggeredBy: string) => {
+      const [row] = await sql`insert into credit_reconciliation_runs (started_at, triggered_by) values (${startedAt.toISOString()}, ${triggeredBy}) returning id`;
+      made.push(row.id);
+    };
+    const added: Array<{ name: string; jobId?: string }> = [];
+    const queue = { add: async (name: string, _data: unknown, options?: { jobId?: string }) => void added.push({ name, jobId: options?.jobId }) } as never;
+    try {
+      expect(await missedNightlyRun(db, at(3, 14))).toBeNull();
+      expect(await missedNightlyRun(db, at(4, 20))).toEqual(at(3, 15));
+      // Yesterday's run, an earlier hour's and one by hand leave today's still missing.
+      await record(new Date(Date.UTC(2001, 4, 6, 3, 15)), "schedule");
+      await record(at(2), "schedule");
+      await record(at(4), "manual");
+      expect(await queueMissedRun(db, queue, at(4, 20))).toBe(true);
+      expect(added).toEqual([{ name: "credit-reconciliation-catch-up", jobId: "credit-reconciliation-catch-up-2001-05-07" }]);
+      await record(at(4, 21), "catch_up");
+      expect(await queueMissedRun(db, queue, at(9))).toBe(false);
+      expect(added).toHaveLength(1);
+    } finally {
+      for (const id of made) await sql`delete from credit_reconciliation_runs where id = ${id}`;
       await sql.end();
       await dbSql.end();
     }

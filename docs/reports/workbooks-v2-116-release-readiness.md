@@ -32,6 +32,8 @@ The two new metrics have **no alert thresholds** until someone approves them. Th
 
 ### The nightly reconciliation cannot work on that schedule
 
+**Partly fixed after this was written:** the worker now makes up a missed run on the day it was due, recorded as `catch_up`. Weekdays are covered; weekends, when the server does not start at all, are not.
+
 - It is scheduled for **03:15 UTC (08:45 IST)**, when the server is off.
 - A run that falls due while nothing is running is **dropped, not caught up**: reproduced with BullMQ 5.78.0 and the same register-at-startup order the worker uses; the next run was set for the following day.
 - The seven-clean-day gate needs a scheduled run on every calendar day, weekends included.

@@ -10,7 +10,7 @@ created in a live account. Apply them as in `docs/ops/gcp-monitoring.md`.
 | Alert | When | What to do |
 |---|---|---|
 | `error_rate` | Over 2% of requests to an endpoint, or to the whole API, were 5xx in a 5-minute window, with at least 20 requests | Find the endpoint in the log line. Check recent deploys, the database, Redis and data providers |
-| `reconciliation_mismatch` | The nightly run (03:15 UTC) found a wallet, hold, charge or key that disagrees | Read `problem` and `workspace_id` in the line. Correct with a credit adjustment, never by editing rows (`docs/runbooks/public-api.md`, runbook 4) |
+| `reconciliation_mismatch` | The nightly run (03:15 UTC, or made up later that day if the server was off) found a wallet, hold, charge or key that disagrees | Read `problem` and `workspace_id` in the line. Correct with a credit adjustment, never by editing rows (`docs/runbooks/public-api.md`, runbook 4) |
 | `spike` | A key is over 5 times its 7-day average (checked hourly) | Review it in CustomerOps, Access, API abuse. Suspend the key if it looks like abuse |
 
 Choices to confirm:

@@ -65,7 +65,7 @@ Do not change a status without the evidence, and never because a related pull re
 
 | # | Gate | Status | Evidence (date) | Owner | Signed off |
 |---|---|---|---|---|---|
-| G1 | Nightly reconciliation clean for 7 consecutive beta days | **Not met, not started** | stand-in holds don't count; on the configured server schedule the nightly run is dropped (3 Dec) | | |
+| G1 | Nightly reconciliation clean for 7 consecutive beta days | **Not met, not started** | stand-in holds don't count; on the configured server schedule the 03:15 run falls while the server is off; the worker now makes it up when it starts on a working day, but weekends stay missing (3 Dec) | | |
 | G2 | New waterfall find rate at least the old one, per field | **Not met** | no real comparison (WB2-113) | | |
 | G3 | 4 of 5 new users finish unaided within 5 minutes | **Not met** | 0 of 5 sessions (WB2-114) | | |
 | G4 | No open high or critical security finding | **Not met** without a decision | review findings: none open High or Critical; dependency audit: frontend 3 critical and 9 high, backend 6 high; no penetration test (3 Dec) | | |

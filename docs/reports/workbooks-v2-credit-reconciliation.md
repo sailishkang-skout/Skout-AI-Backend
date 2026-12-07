@@ -8,7 +8,11 @@ WB2-111; PRD BILL-1 to BILL-5 and §10. First tested 1 December 2026; **updated 
 
 ## What runs
 
-Part of the existing nightly job (`credit-reconciliation.worker.ts`, 03:15 UTC, `reconcileCreditLedger`). It only reads. Each run:
+Part of the existing nightly job (`credit-reconciliation.worker.ts`, 03:15 UTC, `reconcileCreditLedger`). It only reads.
+
+**A missed night is made up the same day.** If the worker starts after 03:15 UTC and no nightly run is recorded since, it runs one, recorded as `catch_up` (the scheduler itself drops an occurrence that fell due while nothing was running). The seven-clean-day gate counts it as that day's nightly run: the gate's owner should confirm this. A day on which the server never ran is still a missing day.
+
+Each run:
 
 - records findings in `credit_reconciliation_runs.mismatches` (`source: "workbook"`) and a daily `summary` (new column, migration 0194): totals; open, corrected, new, still-open and resolved counts; credits per problem;
 - logs each open finding at error level (first 100) with workspace, workbook, run, row, column, operation, transaction and amounts, which the existing log-error alarm picks up;
