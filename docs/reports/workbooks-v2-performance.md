@@ -194,6 +194,10 @@ What a person experiences over 10,000 rows, 100,000 × 8 columns (7.9 MB), under
 
 **Not complete: three of the eight targets are missed under the combined load, one more (export start) is not shown to be met, one was not measured, and the task's definition of done is not met.** Single-user results on 100,000 rows meet every target. With three enrichment columns running and five users active together, on a database the size of production's, grid reads, sort/filter/search and the largest request exceed their targets.
 
+## Update (4 December 2026): export acceptance
+
+Product decided that the 5-second target is for an export being accepted and queued, not for the file or the email. The load test's target is now `exportAccepted`, measured through the real queue. One run with 100,000 rows, three enrichment columns running, five users and 2 database CPUs: **accepted in 38 ms**; file ready in 6.3 s; email delivery not measured. The other targets in that run: grid window p95 331 ms (300), sort, filter and search 2,430 ms (1,500) and largest request 3,372 ms (1,500) missed; live updates 717 ms (2,000) met. Not a deployed environment. The older sections below describe the question as it stood before the decision.
+
 ## Correction (2 December 2026): export start
 
 This report first marked export start as a pass. That was wrong. The figure used, "first rows 786–854 ms", is when the server produced its first rows, measured inside the process (`csvChunks`). Over 10,000 rows nothing streams to the person: the whole file is made in the background and then downloaded from an emailed link. What the person waits for is the file being ready, plus the email, plus opening the link:

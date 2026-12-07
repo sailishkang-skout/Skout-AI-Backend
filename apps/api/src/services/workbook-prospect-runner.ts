@@ -4,6 +4,7 @@ import type { ProspectDocument, SearchFilters } from "@skout/opensearch";
 import { WorkbookV2Error, getWorkspaceRowLimit, lockLiveWorkbook, type WorkbookActor } from "./workbook-v2.service.js";
 import { MAX_COLUMNS, addColumn } from "./workbook-v2-columns.service.js";
 import { inputDataType, normalizeInputValue, type CellScalar, type InputDataType } from "./workbook-cell-values.js";
+import { lockAgainstErasure } from "./legacy-workbook-access.js";
 import { namedLike } from "./workbook-import-plan.js";
 import { ImportStopped, Superseded, countsOf, lockImport, recordChunk, type Issue } from "./workbook-import-core.js";
 import { getReusableContacts, type ReusableContact, type ReusableValue } from "./enrichment/contact-data.service.js";
@@ -101,6 +102,7 @@ async function collectMatches(db: Db, directory: ProspectDirectory, workspaceId:
   const matched = ids.size >= limit ? await directory.count(plan.filters ?? {}) : ids.size;
   await db.transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
+    await lockAgainstErasure(tx, workspaceId, "copier");
     const current = await lockImport(tx, record.id);
     if (current?.status !== "processing" || !(current.plan as unknown as ProspectPlan).collect) throw new Superseded();
     await insertItems(tx, record.id, [...ids]);
@@ -185,9 +187,9 @@ function cellFor(rowId: number, target: Target, raw: string, reuse: ReusableValu
   };
 }
 
-async function addChunk(db: Db, directory: ProspectDirectory, workspaceId: string, record: ImportRecord, items: Array<{ seq: number; prospectId: string }>): Promise<void> {
+async function addChunk(db: Db, directory: ProspectDirectory, workspaceId: string, record: ImportRecord, selected: Array<{ seq: number; prospectId: string }>): Promise<void> {
   const plan = record.plan as unknown as ProspectPlan;
-  const ids = items.map((i) => i.prospectId);
+  const ids = selected.map((i) => i.prospectId);
   // Everything that may take a network call or a large read is gathered before the workbook is locked.
   const activations = await db
     .select({ prospectId: prospectActivations.prospectId, snapshot: prospectActivations.snapshot })
@@ -217,9 +219,11 @@ async function addChunk(db: Db, directory: ProspectDirectory, workspaceId: strin
 
   await db.transaction(async (rawTx) => {
     const tx = rawTx as unknown as Db;
+    // Before any row lock: a chunk is wholly before or wholly after anyone's erasure or deletion.
+    await lockAgainstErasure(tx, workspaceId, "copier");
     const current = await lockImport(tx, record.id);
     const counts = countsOf(current?.counts);
-    if (current?.status !== "processing" || counts.processed !== items[0]!.seq - 1) throw new Superseded();
+    if (current?.status !== "processing" || counts.processed !== selected[0]!.seq - 1) throw new Superseded();
     try {
       await lockLiveWorkbook(tx, workspaceId, record.workbookId);
     } catch (error) {
@@ -231,6 +235,14 @@ async function addChunk(db: Db, directory: ProspectDirectory, workspaceId: strin
       .from(workbookRows)
       .where(and(eq(workbookRows.workbookId, record.workbookId), inArray(workbookRows.prospectId, ids)));
     const inWorkbook = new Set(present.map((r) => r.prospectId));
+    // The selection as it is now: someone erased or deleted since it was read above has been blanked in it, and must not
+    // be added from what was read then.
+    const now = await tx
+      .select({ seq: workbookImportItems.seq, prospectId: workbookImportItems.prospectId })
+      .from(workbookImportItems)
+      .where(and(eq(workbookImportItems.importId, record.id), inArray(workbookImportItems.seq, selected.map((i) => i.seq))));
+    const bySeq = new Map(now.map((i) => [i.seq, i.prospectId]));
+    const items = selected.map((i) => ({ seq: i.seq, prospectId: bySeq.get(i.seq) ?? i.prospectId }));
     const limit = await getWorkspaceRowLimit(tx, workspaceId);
     const [rows] = await tx.select({ n: count() }).from(workbookRows).where(eq(workbookRows.workbookId, record.workbookId));
     const existing = rows?.n ?? 0;

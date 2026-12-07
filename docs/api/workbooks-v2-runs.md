@@ -82,12 +82,12 @@ Changes = { cursor, resync, cells: [{ rowId, columnId, cell | null }], runs: [Ru
 
 ## Notifications (WB2-056)
 
-When a run completes or is cancelled, its starter gets one in-app notification (`type: workbook.run.finished`, `entityType: workbook_run`, `entityId: <workbookId>:<runId>`) with found, not found, skipped, errors and credits used. If the run took more than 10 minutes from its first processing to its end, an email with the same summary and a link goes too, unless their notification preference for this type (or `*`) is `in_app` or `sms`.
+When a run completes or is cancelled, its starter gets one in-app notification (`type: workbook.run.finished`, `entityType: workbook_run`, `entityId: <workbookId>:<runId>`) with found, not found, skipped, errors and credits used. If the run took more than 10 minutes from its first processing to its end, an email with the same summary and a link goes too, unless their notification preference for this type (or `*`) is `in_app` or `sms`. Email is therefore **on by default** (product decision, 4 December 2026); people turn it off and on in Settings → Notifications, and each email links there. A failed run is reported the same way.
 
 - Sent by the worker and, for anything missed, its sweep (runs that ended in the last day). What was sent is stored on the run.
 - A failed send is tried 3 times. A process that dies while sending is not retried, so an email can be lost but not duplicated.
 - Nothing in the engine marks a run `failed` today (problems pause it); a run stored as `failed` is reported as such.
-- Slack and Teams are not used. The link opens `/app/enrichment/workbooks-v2?workbook=&run=`, but that page does not read these parameters yet.
+- Slack and Teams are not used. The email's link opens `/app/enrichment/workbooks-v2?workbook=&run=`, which the app sends on to the workbook with the run shown; the in-app notification links there too.
 
 | Operation | Reused from |
 |---|---|

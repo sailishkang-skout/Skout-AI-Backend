@@ -1068,4 +1068,55 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRM import", () => {
       expect((await stored(b.id)).map((r) => r.suppressed)).toEqual([false, false]);
     });
   });
+
+  // ── A person deleted while an import is under way (product decision, 4 December 2026) ─────────────────────────
+
+  describe("a person deleted in enrichment while a CRM import is under way", () => {
+    async function held(u: User) {
+      const prospectId = `crm-gone-${suffix}-${++n}`;
+      await db.insert(schema.prospectActivations).values({ workspaceId: u.workspaceId, prospectId, companyId: `co-${prospectId}`, snapshot: { prospectId, email: "person1007@example.com" } });
+      return prospectId;
+    }
+    const remove = async (u: User, prospectId: string) => {
+      const res = await app.inject({ method: "DELETE", url: `/api/v1/enrichment/people/${prospectId}`, remoteAddress: u.ip, headers: u.headers });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json() as { workbookImportsStopped: number };
+    };
+
+    it("stops one waiting for its worker, because what it has still to read is not known", async () => {
+      const { u, b, id } = await queued(1_600);
+      expect(await remove(u, await held(u))).toMatchObject({ workbookImportsStopped: 1 });
+      hubspot.calls.length = 0;
+      await work(id);
+      expect(await status(u, b.id, id)).toMatchObject({ status: "failed", error: { code: "PERSON_DELETED" }, counts: { imported: 0 } });
+      expect(await stored(b.id)).toEqual([]);
+      expect(pages("contacts")).toEqual([]);
+    });
+
+    it("stops one that is reading when they are deleted, keeping the rows already written and adding no more", async () => {
+      const { u, b, id } = await queued(1_600);
+      const prospectId = await held(u);
+      let gone = false;
+      hubspot.onCall = async (c) => {
+        if (!gone && pageAfter(700)(c)) {
+          gone = true;
+          await remove(u, prospectId);
+        }
+      };
+      await work(id);
+      expect(gone).toBe(true);
+      expect(await status(u, b.id, id)).toMatchObject({ status: "failed", error: { code: "PERSON_DELETED" }, counts: { imported: 500 } });
+      const rows = await stored(b.id);
+      expect(rows.length).toBeLessThanOrEqual(500);
+      expect(JSON.stringify(rows.map((r) => r.values))).not.toContain("person1007@");
+    });
+
+    it("leaves another workspace's CRM import to finish", async () => {
+      const { u: other, b, id } = await queued(1_600);
+      const u = await user();
+      expect(await remove(u, await held(u))).toMatchObject({ workbookImportsStopped: 0 });
+      await work(id);
+      expect(await status(other, b.id, id)).toMatchObject({ status: "completed", counts: { imported: 1_600 } });
+    });
+  });
 });

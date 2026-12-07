@@ -279,11 +279,11 @@ describe.skipIf(!hasDatabase)("Workbooks V2 activity log", () => {
       await ok(u, "PATCH", `/${wb}/columns/${formula}`, change);
       // A condition's keys come back from the database in another order than the one they were saved in.
       const conditional = { inputs: { companyName: { columnId: source } }, condition: { rules: [{ columnId: source, op: "equals", value: "Acme" }] } };
-      const lookup = await column(u, wb, { name: "Domain", type: "enrichment", operation: "company_domain", config: conditional });
+      const lookup = await column(u, wb, { name: "Domain", type: "enrichment", operation: "company_data", config: { ...conditional, fields: ["industry"] } });
       const after = await records(wb);
       await ok(u, "PATCH", `/${wb}/columns/${formula}`, change);
       await ok(u, "PATCH", `/${wb}/columns/${formula}`, { frozen: false, name: "Upper" });
-      await ok(u, "PATCH", `/${wb}/columns/${lookup}`, { config: conditional });
+      await ok(u, "PATCH", `/${wb}/columns/${lookup}`, { config: { ...conditional, fields: ["industry"] } });
       await ok(u, "POST", `/${wb}/columns/reorder`, { columnIds: [source, formula, lookup] });
       expect(await records(wb)).toEqual(after);
       // The two entries of one request can carry the same time, so their order between themselves is not fixed.

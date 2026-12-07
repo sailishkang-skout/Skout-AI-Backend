@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { and, asc, eq, inArray } from "drizzle-orm";
@@ -8,11 +9,11 @@ import { createDb, schema } from "@skout/db";
 import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv, type Env } from "../config/env.js";
 import { buildApp } from "../app.js";
-import { EMAIL_ABOVE, EXPORT_DAYS, NOTIFICATION_TYPE, STALE_MS, csvChunks, getExport, openExport, runExportJob, sweepExports } from "../services/workbook-exports.service.js";
+import { EMAIL_ABOVE, EXPORT_ACCEPT_TARGET_MS, EXPORT_DAYS, NOTIFICATION_TYPE, STALE_MS, createExport, csvChunks, exportTimings, getExport, openExport, runExportJob, sweepExports } from "../services/workbook-exports.service.js";
 import { importStorage } from "../services/workbook-import-storage.js";
 import { buildDsarService } from "../services/dsar.service.js";
 import { erasureSubject, eraseFromExportsAfter, eraseFromImportFiles } from "../services/workbook-erasure.service.js";
-import { useWorkbookExportQueue } from "../workers/workbook-export.queue.js";
+import { closeWorkbookExportQueue, useWorkbookExportQueue, workbookExportQueue } from "../workers/workbook-export.queue.js";
 
 const mail = vi.hoisted(() => ({ sent: [] as Array<{ to: string; subject: string; text: string }>, answer: "send" as "send" | "off" }));
 vi.mock("../services/mail.service.js", async (original) => ({
@@ -572,6 +573,84 @@ describe.skipIf(!hasDatabase)("Workbooks V2 exports", () => {
       queueUp = false;
       const res = await call(u, "POST", `/${b.id}/exports`, { scope: "all", columnIds: [b.col[0]] });
       expect([res.statusCode, res.json().code]).toEqual([503, "EXPORTS_UNAVAILABLE"]);
+      expect(res.body).toContain("nothing was started");
     });
+
+    it("is accepted and queued inside the five-second target, with acceptance, processing and email timed apart", async () => {
+      const record = vi.spyOn(exportTimings, "record");
+      try {
+        const started = Date.now();
+        const made = await large();
+        expect(Date.now() - started).toBeLessThan(EXPORT_ACCEPT_TARGET_MS);
+        expect(made.status).toBe("queued");
+        // Accepting made no file and sent nothing: both are the worker's, later.
+        expect([await stored(made.id), mail.sent.length]).toEqual([false, 0]);
+        expect(record.mock.calls).toEqual([["accepted", expect.objectContaining({ exportId: made.id, delivery: "email", rows: 10_001, acceptMs: expect.any(Number) })]]);
+        await runExportJob(db, config, importStorage(config)!, made.id, true);
+        expect(record.mock.calls.slice(1)).toEqual([
+          ["processed", expect.objectContaining({ exportId: made.id, rows: 10_001, waitedMs: expect.any(Number), processingMs: expect.any(Number) })],
+          ["emailed", expect.objectContaining({ exportId: made.id, sent: true, emailMs: expect.any(Number), sinceRequestMs: expect.any(Number) })],
+        ]);
+      } finally {
+        record.mockRestore();
+      }
+    });
+
+    it("says nothing will be emailed when queuing fails, and can be asked again with the same key", async () => {
+      const ask = () =>
+        app.inject({ method: "POST", url: `/api/v1/workbooks-v2/${b.id}/exports`, headers: { ...u.headers, "idempotency-key": `export-retry-${suffix}` }, remoteAddress: "10.250.0.1", payload: { scope: "all", columnIds: [b.col[0]] } });
+      useWorkbookExportQueue({ ready: async () => true, enqueue: async () => Promise.reject(new Error("redis password hunter2")) });
+      let refused;
+      try {
+        refused = await ask();
+      } finally {
+        useWorkbookExportQueue({ ready: async () => queueUp, enqueue: async (job) => void queued.push(job.exportId) });
+      }
+      expect([refused.statusCode, refused.json().code]).toEqual([503, "EXPORTS_UNAVAILABLE"]);
+      expect(refused.body).toContain("nothing will be emailed");
+      expect(refused.body).not.toContain("hunter2");
+      const again = await ask();
+      expect(again.statusCode, again.body).toBe(201);
+      expect(again.json().data.status).toBe("queued");
+      expect(queued).toEqual([again.json().data.id]);
+    });
+
+    // A queue that answers whether it is there, then never answers the job: the slowest way to fail.
+    it.skipIf(!base.REDIS_URL)("answers inside the five-second target when the real queue stops answering", async () => {
+      const real = new URL(base.REDIS_URL!);
+      const sockets = new Set<net.Socket>();
+      const proxy = net.createServer((client) => {
+        const upstream = net.connect(Number(real.port || 6379), real.hostname);
+        let silent = false;
+        for (const socket of [client, upstream]) {
+          sockets.add(socket);
+          socket.on("error", () => {});
+        }
+        client.on("data", (data) => {
+          silent ||= /\r\nevalsha\r\n|\r\neval\r\n/i.test(data.toString("latin1"));
+          if (!silent) upstream.write(data);
+        });
+        upstream.pipe(client);
+      });
+      await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+      const url = new URL(base.REDIS_URL!);
+      url.hostname = "127.0.0.1";
+      url.port = String((proxy.address() as net.AddressInfo).port);
+      useWorkbookExportQueue(null);
+      await closeWorkbookExportQueue();
+      try {
+        const queue = workbookExportQueue({ ...config, REDIS_URL: url.toString() });
+        expect(await queue.ready()).toBe(true);
+        const started = Date.now();
+        await expect(createExport(db, { queue, storage: importStorage(config) }, { workspaceId: u.workspaceId, userId: u.userId }, b.id, { scope: "all", columnIds: [b.col[0]!] })).rejects.toMatchObject({ code: "EXPORTS_UNAVAILABLE" });
+        expect(Date.now() - started).toBeLessThan(EXPORT_ACCEPT_TARGET_MS);
+      } finally {
+        const closing = closeWorkbookExportQueue().catch(() => {});
+        for (const socket of sockets) socket.destroy();
+        proxy.close();
+        await Promise.race([closing, new Promise((resolve) => setTimeout(resolve, 2_000))]);
+        useWorkbookExportQueue({ ready: async () => queueUp, enqueue: async (job) => void queued.push(job.exportId) });
+      }
+    }, 30_000);
   });
 });

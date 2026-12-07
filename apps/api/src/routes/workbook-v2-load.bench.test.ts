@@ -12,7 +12,7 @@ import { seedBenchWorkbook } from "../test/workbook-rows-dataset.js";
 import { RUN_TEST_PROVIDERS, fakeFetch, phoneFor, type FakeProvider } from "../test/workbook-run-providers.js";
 import { createSharedWorkbookCreditHolds } from "../services/workbook-shared-holds.js";
 import { processRunChunk } from "../services/workbook-run-engine.js";
-import { csvChunks, runExportJob } from "../services/workbook-exports.service.js";
+import { EXPORT_ACCEPT_TARGET_MS, csvChunks, runExportJob } from "../services/workbook-exports.service.js";
 import { importStorage } from "../services/workbook-import-storage.js";
 import { startWorkbookRunWorker } from "../workers/workbook-run.worker.js";
 import { startWorkbookImportWorker } from "../workers/workbook-import.worker.js";
@@ -41,7 +41,7 @@ const PROVIDER_LATENCY_MS = Number(process.env.LOAD_PROVIDER_LATENCY_MS ?? 100);
 const PROVIDER_PER_MINUTE = Number(process.env.LOAD_PROVIDER_PER_MINUTE ?? 3_000);
 const IMPORT = process.env.LOAD_IMPORT === "1";
 const IMPORT_ROWS = 100_000;
-const TARGETS = { windowP95: 300, queryP95: 1_500, liveP95: 2_000, exportStart: 5_000, overheadPerRow: 50, import: 120_000 };
+const TARGETS = { windowP95: 300, queryP95: 1_500, liveP95: 2_000, exportAccepted: EXPORT_ACCEPT_TARGET_MS, overheadPerRow: 50, import: 120_000 };
 
 describe.skipIf(!enabled)("WB2-110 load: three enrichment columns and five users on 100,000 rows", () => {
   const { db, sql } = createDb(base.DATABASE_URL!);
@@ -278,9 +278,12 @@ describe.skipIf(!enabled)("WB2-110 load: three enrichment columns and five users
       await stream.next();
       const firstRowsMs = performance.now() - t;
       await stream.return(undefined);
+      // Accepted through the real queue: what the five-second target is about (EXPORT_ACCEPT_TARGET_MS).
+      useWorkbookExportQueue(null);
       t = performance.now();
       const made = (await api("POST", "/exports", { scope: "all", columnIds: all })).json.data;
       const acceptedMs = performance.now() - t;
+      useWorkbookExportQueue({ ready: async () => true, enqueue: async () => {} });
       await runExportJob(db, config, importStorage(config)!, made.id, true);
       const fileReadyMs = performance.now() - t;
       t = performance.now();
@@ -354,7 +357,7 @@ describe.skipIf(!enabled)("WB2-110 load: three enrichment columns and five users
       sortFilterSearchP95: { target: TARGETS.queryP95, measured: Math.max(latency.sort!.p95, latency.filter!.p95, latency.search!.p95), pass: Math.max(latency.sort!.p95, latency.filter!.p95, latency.search!.p95) < TARGETS.queryP95 },
       largestRequestP95: { target: TARGETS.queryP95, measured: latency.heavy!.p95, pass: latency.heavy!.p95 < TARGETS.queryP95 },
       liveP95: { target: TARGETS.liveP95, measured: live.p95, pass: live.p95 < TARGETS.liveP95 },
-      exportStart: { target: TARGETS.exportStart, measured: exported.firstRowsMs, pass: exported.firstRowsMs < TARGETS.exportStart },
+      exportAccepted: { target: TARGETS.exportAccepted, measured: exported.acceptedMs, pass: exported.acceptedMs < TARGETS.exportAccepted },
       ...(imported ? { importMs: { target: TARGETS.import, measured: imported.ms, pass: imported.status === "completed" && imported.ms < TARGETS.import } } : {}),
     };
 
