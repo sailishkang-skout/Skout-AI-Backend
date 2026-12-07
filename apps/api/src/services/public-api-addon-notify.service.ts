@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { createLogger } from "@skout/observability";
 import {
@@ -24,7 +24,8 @@ export async function workspaceAdminEmails(
     .where(
       and(
         eq(workspaceMembers.workspaceId, workspaceId),
-        eq(workspaceMembers.role, "admin"),
+        // Owners approve too (canApproveAddon), so they are told as well.
+        inArray(workspaceMembers.role, ["owner", "admin"]),
       ),
     );
   return [
