@@ -13,6 +13,7 @@ import type { EmailIntelVerifyResult } from "../../services/email-intel.service.
 import { publicApiPlugin } from "../plugin.js";
 import { createPublicIdCodec } from "../ids.js";
 import { createVerifyEmailEndpoint, toPublicVerification } from "./emails.js";
+import { TEST_IP_ALLOWLIST, signLiveRequests } from "../../test/sign-live-requests.js";
 
 /** PAPI-057: POST /emails/verify on real Postgres; the verifier faked. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -53,7 +54,7 @@ maybe("email verify endpoint (PAPI-057)", () => {
     await db.insert(schema.workspaceApiSettings).values({ workspaceId: ws, addonEnabled: true });
     await postCreditTransaction(db, { workspaceId: ws, amount: 100, kind: "purchase", action: "test" });
     const mk = (type: "live" | "test", scopes: string[]) =>
-      createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId: u!.id }, { name: type, type, scopes });
+      createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId: u!.id }, { ipAllowlist: TEST_IP_ALLOWLIST, name: type, type, scopes });
     return {
       ws,
       key: (await mk("live", ["email:verify"])).key,
@@ -81,6 +82,7 @@ maybe("email verify endpoint (PAPI-057)", () => {
     app.decorate("db", db);
     app.decorate("publicKeyCache", null);
     registerPublicApiAuth(app, { limiter: createMemoryFailedAuthLimiter({ perMinute: 1000, blockMinutes: 15 }) });
+    signLiveRequests(app);
     await app.register(publicApiPlugin, {
       prefix: "/api/public/v1",
       deps: {

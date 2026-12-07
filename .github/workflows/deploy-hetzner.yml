@@ -171,6 +171,8 @@ jobs:
           ENV_WARMUP_TOOL_INBOUND: ${{ secrets.ENV_WARMUP_TOOL_INBOUND }}
           ENV_WARMUP_TOOL_CLASSIFICATION: ${{ secrets.ENV_WARMUP_TOOL_CLASSIFICATION }}
           ENV_WARMUP_TOOL_POLICY: ${{ secrets.ENV_WARMUP_TOOL_POLICY }}
+          # Security review F-6: encrypts the stored copy of each public API key. Its own secret, never in ENV_API.
+          API_KEY_ENCRYPTION_KEY: ${{ secrets.API_KEY_ENCRYPTION_KEY }}
         run: |
           set -euo pipefail
           umask 077
@@ -180,6 +182,8 @@ jobs:
             printf '%s\n' "$2" > "deploy/hetzner/env/$1.env"
           }
           write api "$ENV_API"
+          [ -n "$API_KEY_ENCRYPTION_KEY" ] || { echo "secret API_KEY_ENCRYPTION_KEY is empty or missing" >&2; exit 1; }
+          printf 'API_KEY_ENCRYPTION_KEY=%s\n' "$API_KEY_ENCRYPTION_KEY" >> deploy/hetzner/env/api.env
           write crm "$ENV_CRM"
           write ai "$ENV_AI"
           write web "$ENV_WEB"

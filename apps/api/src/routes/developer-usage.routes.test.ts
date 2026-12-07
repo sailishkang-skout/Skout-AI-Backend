@@ -6,6 +6,7 @@ import { postCreditTransaction, schema } from "@skout/db";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
 import { createPublicApiKey } from "../services/public-api-keys.service.js";
+import { TEST_IP_ALLOWLIST } from "../test/sign-live-requests.js";
 
 /** PAPI-083 against a real, migrated Postgres: Settings → Developers → Usage. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -116,7 +117,7 @@ maybe("PAPI-083 developer usage routes", () => {
       app.db!,
       { pepper: PEPPER, maxActiveKeys: 10 },
       { workspaceId, userId },
-      { name: '=HYPERLINK("x")', type: "live", scopes: ["people:read"] },
+      { ipAllowlist: TEST_IP_ALLOWLIST, name: '=HYPERLINK("x")', type: "live", scopes: ["people:read"] },
     );
     keyId = k.id;
 

@@ -55,6 +55,8 @@ What it breaks:
 - If `PUBLIC_API_ID_SECRET` is not set, every public id (`per_`, `com_`, `job_`, `whk_`) changes too, so ids customers
   saved stop working.
 - A leak report for an old key can no longer be matched.
+- The stored copies used for signatures are encrypted with API_KEY_ENCRYPTION_KEY, not the pepper, so they stay
+  readable, but the keys they belong to are recreated anyway.
 
 Steps:
 
@@ -120,6 +122,57 @@ Workspaces with their own override keep it. Prices that only Workbooks use can't
 **Check:** `GET /cops/api-prices` shows the new price and a history line with your name, the old value and the new value.
 **Undo:** repeat step 4 with the old value, or `null` for the built-in default.
 **Tell:** Product, Customer Success, and customers before a price rises. Update the pricing page in the docs.
+
+## 6. Keys without an IP allowlist, or made before signing (security review F-6)
+
+Since F-6 every key needs an IP allowlist, and live keys sign each request instead of sending the key. Keys made
+before that:
+
+- With no allowlist: refused with `ip_not_allowed` until an owner adds one (Settings → Developers, or `PATCH` on the key).
+  They can't be rotated until then.
+- Live keys with no stored copy (`can_sign: false`): refused with `authentication_failed`. Rotating gives a key that signs.
+- Test keys keep working as Bearer once they have an allowlist.
+
+To list them (read-only):
+
+```sql
+select k.workspace_id, k.type, 'sk_' || k.type || '_' || k.prefix as key_id, k.name,
+       jsonb_array_length(k.ip_allowlist) = 0 as no_allowlist, k.signing_key_enc is null as cannot_sign
+from api_keys k
+where k.revoked_at is null and k.expires_at > now()
+  and (jsonb_array_length(k.ip_allowlist) = 0 or (k.type = 'live' and k.signing_key_enc is null));
+```
+
+On staging, revoke them (runbook 1, step 3) or add an allowlist. Before any customer has a key, nothing else is needed.
+
+## 7. Rotate API_KEY_ENCRYPTION_KEY
+
+**When:** on a schedule, or when the key may have leaked. A leak alone exposes nothing without a database dump, but
+rotate anyway. **Who:** engineering. Customers notice nothing.
+
+API_KEY_ENCRYPTION_KEY encrypts the stored copy of each key, which the API needs to check signed requests. It is
+32 random bytes, separate from API_KEY_PEPPER (the API refuses to start if they match). Each copy starts with its key
+version (`k1:`, `k2:`, ...), so old and new copies can be told apart.
+
+1. Generate the new key: `openssl rand -base64 32`. Never commit it or paste it into a log.
+2. In the secret store, set:
+   - `API_KEY_ENCRYPTION_KEY_PREVIOUS` = `<current version>:<current key>` (version 1 if
+     `API_KEY_ENCRYPTION_KEY_VERSION` was never set)
+   - `API_KEY_ENCRYPTION_KEY` = the new key
+   - `API_KEY_ENCRYPTION_KEY_VERSION` = the current version + 1
+
+   On staging, `API_KEY_ENCRYPTION_KEY` is the GitHub secret of that name on hetzner-staging; the other two go
+   in `ENV_API`.
+3. Deploy every API instance. New keys use the new version; old copies still open with the previous key.
+4. In an API container: `node dist/scripts/reencrypt-api-key-copies.js` (dry run, prints counts), then the same with
+   `--apply`. It prints key ids only, never a key.
+5. Run the dry run again: 0 copies on another version.
+6. Remove `API_KEY_ENCRYPTION_KEY_PREVIOUS` and deploy. The old key is retired.
+
+**Check:** a signed request with an existing live key works after step 6.
+**Undo:** before step 6, put the old key back as `API_KEY_ENCRYPTION_KEY` with its version, and the new one as
+previous; run step 4 again. After step 6 the old key is gone, so copies made with it can't be opened.
+**If a copy can't be opened** (step 4 lists it): that key can't sign. Its owner rotates it.
 
 ## Before a release
 

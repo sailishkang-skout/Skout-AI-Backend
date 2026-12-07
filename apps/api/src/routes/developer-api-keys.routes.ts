@@ -20,14 +20,15 @@ import {
 
 const scopes = z.array(z.enum(PUBLIC_API_SCOPES)).min(1).max(PUBLIC_API_SCOPES.length);
 const cap = z.number().int().min(0).max(100_000_000).nullable();
-const ipList = z.array(z.string().min(1).max(64)).max(50);
+/** Required on every key (security review F-6). */
+const ipList = z.array(z.string().min(1).max(64)).min(1).max(50);
 
 const createBody = z
   .object({
     name: z.string().trim().min(1).max(100),
     type: z.enum(["live", "test"]),
     scopes,
-    ip_allowlist: ipList.optional(),
+    ip_allowlist: ipList,
     expires_in_days: z.number().int().min(1).max(MAX_KEY_LIFETIME_DAYS).optional(),
     daily_credit_cap: cap.optional(),
     monthly_credit_cap: cap.optional(),
@@ -89,9 +90,10 @@ export async function developerApiKeysRoutes(app: FastifyInstance) {
 
   const appUrl = () => app.config.INVITE_BASE_URL ?? app.config.FRONTEND_URL;
 
+  // `your_ip` pre-fills the IP allowlist when creating a key (F-6): the address this request came from.
   app.get("/developer/keys", async (request) => {
     const { db, actor } = actorFor(request);
-    return { data: await listPublicApiKeys(db, actor.workspaceId) };
+    return { data: await listPublicApiKeys(db, actor.workspaceId), your_ip: request.ip };
   });
 
   app.post("/developer/keys", async (request, reply) => {

@@ -16,6 +16,7 @@ import { createRateLimitStep } from "./rate-limit-step.js";
 import { claimIdempotencyKey, completeIdempotencyKey, requestHash } from "./idempotency.js";
 import { createPublicIdCodec } from "./ids.js";
 import { createMemoryRateLimiter } from "../lib/public-rate-limit.js";
+import { TEST_IP_ALLOWLIST, signLiveRequests } from "../test/sign-live-requests.js";
 
 /** PAPI-040: the public API plugin and its shared pipeline, with a dummy endpoint, on real Postgres. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -93,6 +94,7 @@ maybe("public API plugin skeleton (PAPI-040)", () => {
     app.decorate("db", db);
     app.decorate("publicKeyCache", null);
     registerPublicApiAuth(app, { limiter: createMemoryFailedAuthLimiter({ perMinute: 1000, blockMinutes: 15 }) });
+    signLiveRequests(app);
     const deps: PublicApiDeps = {
       db,
       pricing: new ApiPricingService(db, { INTERNAL_WORKSPACE_ID: randomUUID(), searchCreditCost: 1 }),
@@ -135,9 +137,9 @@ maybe("public API plugin skeleton (PAPI-040)", () => {
     await postCreditTransaction(db, { workspaceId: ws, amount: 100, kind: "purchase", action: "test" });
     const cfg = { pepper: PEPPER, maxActiveKeys: 10 };
     const actor = { workspaceId: ws, userId };
-    liveKey = (await createPublicApiKey(db, cfg, actor, { name: "live", type: "live", scopes: ["people:read"] })).key;
-    narrowKey = (await createPublicApiKey(db, cfg, actor, { name: "narrow", type: "live", scopes: ["search:read"] })).key;
-    testKey = (await createPublicApiKey(db, cfg, actor, { name: "test", type: "test", scopes: ["people:read"] })).key;
+    liveKey = (await createPublicApiKey(db, cfg, actor, { ipAllowlist: TEST_IP_ALLOWLIST, name: "live", type: "live", scopes: ["people:read"] })).key;
+    narrowKey = (await createPublicApiKey(db, cfg, actor, { ipAllowlist: TEST_IP_ALLOWLIST, name: "narrow", type: "live", scopes: ["search:read"] })).key;
+    testKey = (await createPublicApiKey(db, cfg, actor, { ipAllowlist: TEST_IP_ALLOWLIST, name: "test", type: "test", scopes: ["people:read"] })).key;
     app = await makeApp(true);
   });
 
@@ -206,7 +208,7 @@ maybe("public API plugin skeleton (PAPI-040)", () => {
   });
 
   it("takes the daily quota up front, gives back unused units, and refuses past it", async () => {
-    const other = await createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId }, { name: "q", type: "live", scopes: ["people:read"] });
+    const other = await createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId }, { ipAllowlist: TEST_IP_ALLOWLIST, name: "q", type: "live", scopes: ["people:read"] });
     expect((await call(other.key, { name: "a", results: 10 })).statusCode).toBe(200); // used 10 of 40
     expect((await call(other.key, { name: "b", results: 3 })).statusCode).toBe(200); // used 13
     const res = await call(other.key, { name: "c" }); // 13 used + 25 up front = 38 <= 40: ok, then back to 16
@@ -223,7 +225,7 @@ maybe("public API plugin skeleton (PAPI-040)", () => {
     await db.insert(schema.workspaceApiSettings).values({ workspaceId: poor, addonEnabled: true });
     await postCreditTransaction(db, { workspaceId: poor, amount: 0 + 1, kind: "purchase", action: "test" });
     await db.insert(schema.entitlements).values({ workspaceId: poor, key: "api.price.people.lookup", value: 5, source: "test" });
-    const k = await createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: poor, userId }, { name: "p", type: "live", scopes: ["people:read"] });
+    const k = await createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: poor, userId }, { ipAllowlist: TEST_IP_ALLOWLIST, name: "p", type: "live", scopes: ["people:read"] });
     const res = await call(k.key, { name: "Ada" });
     expect(res.statusCode).toBe(402);
     expect(res.json().error).toMatchObject({ code: "insufficient_credits", type: "billing_error" });
@@ -405,6 +407,16 @@ maybe("public API plugin skeleton (PAPI-040)", () => {
     const unknown = await app.inject({ method: "GET", url: "/api/public/v1/nope", headers: { authorization: `Bearer ${liveKey}` } });
     expect(unknown.statusCode).toBe(404);
     expect(unknown.json().error).toMatchObject({ code: "not_found", type: "invalid_request_error" });
+    expect(unknown.json().error.message).not.toContain("/nope");
+
+    // PT-3: a path that exists, with a method it doesn't have, gets 405 and the methods it does have.
+    const wrong = await app.inject({ method: "DELETE", url: "/api/public/v1/dummy/lookup", headers: { authorization: `Bearer ${liveKey}` } });
+    expect(wrong.statusCode).toBe(405);
+    expect(wrong.headers.allow).toBe("POST");
+    expect(wrong.json().error).toMatchObject({ code: "method_not_allowed", request_id: wrong.headers["x-request-id"] });
+    const options = await app.inject({ method: "OPTIONS", url: "/api/public/v1/dummy/lookup", headers: { origin: "https://evil.example" } });
+    expect(options.statusCode).toBe(405);
+    expect(options.headers.allow).toBe("POST");
 
     const off = await makeApp(false);
     const res = await call(liveKey, { name: "Ada" }, {}, "/api/public/v1/dummy/lookup", off);

@@ -4,6 +4,7 @@ import { assertStepUp } from "@skout/auth";
 import { HttpError, requireWorkspaceId } from "../utils/http.js";
 import { sendMail } from "../services/mail.service.js";
 import {
+  canApproveAddon,
   decideAsWorkspaceAdmin,
   getAddonStatus,
   requestAddon,
@@ -83,7 +84,7 @@ export async function developerApiAddonRoutes(app: FastifyInstance) {
   app.post("/developer/api-addon/request", async (request, reply) => {
     const c = ctx(request);
     const body = parse(requestBody, request.body);
-    if (c.role === "admin") requireStepUp(request);
+    if (canApproveAddon(c.role)) requireStepUp(request);
     const created = await requestAddon(c.db, {
       workspaceId: c.workspaceId,
       userId: c.userId,
@@ -106,9 +107,9 @@ export async function developerApiAddonRoutes(app: FastifyInstance) {
         throw new HttpError("not_found", 404, {
           message: "Request not found.",
         });
-      if (c.role !== "admin")
+      if (!canApproveAddon(c.role))
         throw new HttpError(
-          "Only a workspace admin can approve API add-on requests",
+          "Only a workspace owner or admin can approve API add-on requests",
           403,
         );
       const body = parse(approveBody, request.body);
@@ -135,9 +136,9 @@ export async function developerApiAddonRoutes(app: FastifyInstance) {
         throw new HttpError("not_found", 404, {
           message: "Request not found.",
         });
-      if (c.role !== "admin")
+      if (!canApproveAddon(c.role))
         throw new HttpError(
-          "Only a workspace admin can reject API add-on requests",
+          "Only a workspace owner or admin can reject API add-on requests",
           403,
         );
       const body = parse(rejectBody, request.body);

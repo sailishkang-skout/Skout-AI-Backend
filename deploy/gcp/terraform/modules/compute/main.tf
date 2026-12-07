@@ -29,10 +29,33 @@ resource "google_compute_firewall" "web" {
   }
 }
 
+# SSH from admin_cidrs only. Pen test PT-5 (2026-12-03) found 22 open to the internet: deploys now come
+# through IAP (below), so admin_cidrs can be [] or a few known addresses, never 0.0.0.0/0.
 resource "google_compute_firewall" "ssh" {
+  count         = length(var.admin_cidrs) > 0 ? 1 : 0
   name          = "${var.name}-ssh"
   network       = google_compute_network.vpc.name
   source_ranges = var.admin_cidrs
+  target_tags   = ["swarm-node"]
+
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
+  }
+}
+
+moved {
+  from = google_compute_firewall.ssh
+  to   = google_compute_firewall.ssh[0]
+}
+
+# Google's IAP TCP forwarding range: `gcloud compute start-iap-tunnel` reaches 22 from here, after IAM
+# (roles/iap.tunnelResourceAccessor) has checked the caller. Nothing else on the internet can.
+resource "google_compute_firewall" "ssh_iap" {
+  count         = var.ssh_via_iap ? 1 : 0
+  name          = "${var.name}-ssh-iap"
+  network       = google_compute_network.vpc.name
+  source_ranges = ["35.235.240.0/20"]
   target_tags   = ["swarm-node"]
 
   allow {

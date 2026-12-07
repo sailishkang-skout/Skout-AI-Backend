@@ -17,6 +17,7 @@ module "compute" {
   ssh_public_key = var.ssh_public_key
   ssh_user       = var.ssh_user
   admin_cidrs    = var.admin_cidrs
+  ssh_via_iap    = var.ssh_via_iap
   web_cidrs      = var.web_cidrs
   machine_type   = var.machine_type
   server_count   = var.server_count

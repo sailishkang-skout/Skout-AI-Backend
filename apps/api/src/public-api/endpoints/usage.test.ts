@@ -12,6 +12,7 @@ import { reserve } from "../../services/api-credits.service.js";
 import { publicApiPlugin } from "../plugin.js";
 import { createPublicIdCodec } from "../ids.js";
 import { createUsageEndpoint } from "./usage.js";
+import { TEST_IP_ALLOWLIST, signLiveRequests } from "../../test/sign-live-requests.js";
 
 /** PAPI-061: GET /usage on real Postgres. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -38,7 +39,7 @@ maybe("usage endpoint (PAPI-061)", () => {
     await db.insert(schema.entitlements).values({ workspaceId: ws, key: "api.price.people.lookup", value: 3, source: "test" });
     await postCreditTransaction(db, { workspaceId: ws, amount: 100, kind: "purchase", action: "test" });
     const mk = (name: string, scopes: string[], caps: { dailyCreditCap?: number; monthlyCreditCap?: number } = {}, type: "live" | "test" = "live") =>
-      createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId }, { name, type, scopes, ...caps });
+      createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId }, { ipAllowlist: TEST_IP_ALLOWLIST, name, type, scopes, ...caps });
     const usage = await mk("usage", ["usage:read"], { dailyCreditCap: 20, monthlyCreditCap: 200 });
     const other = await mk("other", ["people:read"]);
     keys.usage = { id: usage.id, key: usage.key };
@@ -60,6 +61,7 @@ maybe("usage endpoint (PAPI-061)", () => {
     app.decorate("db", db);
     app.decorate("publicKeyCache", null);
     registerPublicApiAuth(app, { limiter: createMemoryFailedAuthLimiter({ perMinute: 1000, blockMinutes: 15 }) });
+    signLiveRequests(app);
     await app.register(publicApiPlugin, {
       prefix: "/api/public/v1",
       deps: {

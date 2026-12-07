@@ -55,8 +55,10 @@ export async function publicApiPlugin(app: FastifyInstance, opts: PublicApiPlugi
   // An empty body with Content-Type: application/json (common on DELETE and GET) means "no body",
   // not invalid JSON. Scoped to the public API routes.
   app.removeContentTypeParser("application/json");
-  app.addContentTypeParser("application/json", { parseAs: "string", bodyLimit: PUBLIC_API_BODY_LIMIT }, (_req, body, done) => {
+  app.addContentTypeParser("application/json", { parseAs: "string", bodyLimit: PUBLIC_API_BODY_LIMIT }, (req, body, done) => {
     const text = typeof body === "string" ? body : body.toString("utf8");
+    // The exact bytes, for checking a signed request's body hash (F-6).
+    (req as FastifyRequest & { rawBody?: string }).rawBody = text;
     if (text.trim() === "") return done(null, undefined);
     try {
       done(null, JSON.parse(text));
@@ -127,11 +129,38 @@ export async function publicApiPlugin(app: FastifyInstance, opts: PublicApiPlugi
     return reply.code(e.status).send(body);
   });
 
-  app.setNotFoundHandler(async (request, reply) => {
-    request.publicErrorCode = "not_found";
-    const { status, body } = publicApiError("not_found", `No endpoint ${request.method} ${request.url.split("?")[0]}.`, publicRequestId(request.id));
-    return reply.code(status).send(body);
+  // PT-3: every method under the prefix gets a public answer: 405 with Allow when the path exists, else 404.
+  // OPTIONS needs its own route: the app-wide CORS plugin answers OPTIONS * and would hand it to the internal
+  // not-found handler, with its own error shape, request id and headers.
+  const routes: { pattern: RegExp; methods: Set<string> }[] = [];
+  app.addHook("onRoute", (route) => {
+    if (route.url.endsWith("/*")) return;
+    const pattern = new RegExp(
+      "^" + route.url.split("/").map((seg) => (seg.startsWith(":") ? "[^/]+" : seg.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("/") + "/?$"
+    );
+    const methods = (Array.isArray(route.method) ? route.method : [route.method]).map((m) => m.toUpperCase());
+    const existing = routes.find((r) => r.pattern.source === pattern.source);
+    if (existing) for (const m of methods) existing.methods.add(m);
+    else routes.push({ pattern, methods: new Set(methods) });
   });
+  const noRoute = async (request: FastifyRequest, reply: FastifyReply) => {
+    const path = request.url.split("?")[0]!;
+    const allowed = new Set<string>();
+    for (const r of routes) if (r.pattern.test(path)) for (const m of r.methods) allowed.add(m);
+    allowed.delete("OPTIONS");
+    if (allowed.size > 0) {
+      const allow = [...allowed].sort().join(", ");
+      request.publicErrorCode = "method_not_allowed";
+      const { status, body } = publicApiError("method_not_allowed", `${request.method} is not allowed here. Allowed: ${allow}.`, publicRequestId(request.id));
+      return reply.code(status).header("allow", allow).send(body);
+    }
+    request.publicErrorCode = "not_found";
+    const { status, body } = publicApiError("not_found", "No endpoint at this path. See https://www.skoutai.io/docs/api/reference.", publicRequestId(request.id));
+    return reply.code(status).send(body);
+  };
+  app.setNotFoundHandler(noRoute);
+  app.route({ method: "OPTIONS", url: "/*", handler: noRoute });
+  app.route({ method: "OPTIONS", url: "/", handler: noRoute });
 
   // Unauthenticated liveness check, used to prove the www edge reaches the API and not the website.
   app.get("/health", async () => ({ status: "ok", service: "skout-public-api", version: "v1" }));

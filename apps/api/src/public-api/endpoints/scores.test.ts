@@ -20,6 +20,7 @@ import type { IcpConfig, ScoreInput, ScoreResult } from "../../services/enrichme
 import { publicApiPlugin } from "../plugin.js";
 import { createPublicIdCodec } from "../ids.js";
 import { createScoresEndpoint } from "./scores.js";
+import { TEST_IP_ALLOWLIST, signLiveRequests } from "../../test/sign-live-requests.js";
 
 /** PAPI-059: POST /scores on real Postgres; the scorer, ICP and index faked. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -63,7 +64,7 @@ maybe("scores endpoint (PAPI-059)", () => {
     // The app's own scoring price for this workspace: the API follows it (PRD §8).
     if (scoreCost !== undefined) await db.insert(schema.entitlements).values({ workspaceId: ws, key: "enrichment.score_credit_cost", value: scoreCost, source: "test" });
     const mk = (type: "live" | "test", scopes: string[]) =>
-      createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId: u!.id }, { name: type, type, scopes });
+      createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId: u!.id }, { ipAllowlist: TEST_IP_ALLOWLIST, name: type, type, scopes });
     return {
       ws,
       key: (await mk("live", ["scores:write"])).key,
@@ -88,6 +89,7 @@ maybe("scores endpoint (PAPI-059)", () => {
     app.decorate("db", db);
     app.decorate("publicKeyCache", null);
     registerPublicApiAuth(app, { limiter: createMemoryFailedAuthLimiter({ perMinute: 1000, blockMinutes: 15 }) });
+    signLiveRequests(app);
     await app.register(publicApiPlugin, {
       prefix: "/api/public/v1",
       deps: {
