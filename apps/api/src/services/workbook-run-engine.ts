@@ -1023,7 +1023,7 @@ function outputOf(result: ActionResult): Output {
 async function storedValue(chunk: Chunk, rowId: number, inputs: ColumnInputs): Promise<Reused | undefined> {
   const { deps, workspaceId, workbookId, settings } = chunk;
   const [row] = await deps.db.select({ prospectId: workbookRows.prospectId }).from(workbookRows).where(and(eq(workbookRows.workbookId, workbookId), eq(workbookRows.id, rowId)));
-  if (!row?.prospectId) return undefined;
+  if (!row) return undefined;
   try {
     const found = await findReusable(deps.db, { workspaceId, operation: settings.operation as EnrichmentOperation, rule: settings.rule, rows: [{ rowId, prospectId: row.prospectId, inputs }] });
     return found.get(rowId);

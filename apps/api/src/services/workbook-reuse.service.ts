@@ -10,15 +10,20 @@ import type { EnrichmentOperation } from "./workbook-v2-column-config.js";
  * within 30 days, for the same person, in the same workspace. Nothing here calls a provider or charges anything.
  *
  * Sources: the contact data behind "From your Skout data" (email, phone), stored email verdicts, stored company results,
- * and cells any of the workspace's workbooks paid for. Only rows linked to a Skout prospect are looked up. Nothing
- * stores a dated LinkedIn profile or company domain, so those come only from earlier workbook cells.
+ * and cells any of the workspace's workbooks paid for. Nothing stores a dated LinkedIn profile or company domain, so
+ * those come only from earlier workbook cells.
+ *
+ * A row linked to a Skout prospect is matched by that prospect. A row that is not (typed, pasted or imported from a file)
+ * is matched to earlier cells that asked about the same person: the same LinkedIn profile, or the same full name at the
+ * same company domain. Verdicts and company values are matched by the question asked, whoever asked it.
  */
 const { prospectActivations, emailVerifications, enrichmentResults, workbooks, workbookRows, workbookColumns, workbookCells } = schema;
 const DAY_MS = 86_400_000;
 
 export interface ReuseRow {
   rowId: number;
-  prospectId: string;
+  /** Null for a row not linked to a Skout prospect. */
+  prospectId: string | null;
   inputs: ColumnInputs;
 }
 
@@ -37,6 +42,7 @@ export interface ReuseRule {
 }
 
 const same = (a: unknown, b: unknown) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+const nameKey = (v: string) => v.trim().toLowerCase().replace(/\s+/g, " ");
 const domainOf = (value: string) => value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[/?#].*$/, "");
 
 /**
@@ -52,6 +58,20 @@ function samePerson(inputs: ColumnInputs, snapshot: Record<string, unknown>): bo
     conflicts(inputs.fullName, snapshot.fullName, (v) => v.trim().toLowerCase().replace(/\s+/g, " "))
   );
 }
+
+/**
+ * Who a row's inputs describe, for a row with no prospect: its LinkedIn profile, else its full name at its company
+ * domain. Null when they say too little to tell one person from another.
+ */
+export function personKey(inputs: ColumnInputs | undefined): string | null {
+  const profile = inputs?.linkedinUrl ? linkedinKey(inputs.linkedinUrl) : null;
+  if (profile) return `li:${profile}`;
+  if (inputs?.fullName?.trim() && inputs.companyDomain?.trim()) return `nd:${nameKey(inputs.fullName)}@${domainOf(inputs.companyDomain)}`;
+  return null;
+}
+
+/** Operations whose value belongs to a person, so an unlinked row needs to be the same person to reuse it. */
+const ABOUT_A_PERSON: ReadonlySet<EnrichmentOperation> = new Set(["find_email", "find_phone", "linkedin_profile"]);
 
 /** Whether a stored email is good enough for the column's rule. */
 const emailPasses = (verification: string, rule: ReuseRule) =>
@@ -69,20 +89,22 @@ export async function findReusable(
   const { workspaceId, operation, rule } = input;
   if (!input.rows.length) return out;
   const since = new Date(now.getTime() - REUSE_DAYS * DAY_MS);
-  const ids = [...new Set(input.rows.map((r) => r.prospectId))];
+  const linked = input.rows.filter((r): r is ReuseRow & { prospectId: string } => r.prospectId !== null);
+  const ids = [...new Set(linked.map((r) => r.prospectId))];
   const snapshots = new Map(
     (
-      await db
+      !ids.length ? [] : await db
         .select({ prospectId: prospectActivations.prospectId, snapshot: prospectActivations.snapshot })
         .from(prospectActivations)
         .where(and(eq(prospectActivations.workspaceId, workspaceId), inArray(prospectActivations.prospectId, ids)))
     ).map((r) => [r.prospectId, (r.snapshot ?? {}) as Record<string, unknown>])
   );
-  const rows = input.rows.filter((r) => snapshots.has(r.prospectId) && samePerson(r.inputs, snapshots.get(r.prospectId)!));
-  if (!rows.length) return out;
+  const rows = linked.filter((r) => snapshots.has(r.prospectId) && samePerson(r.inputs, snapshots.get(r.prospectId)!));
+  const unlinked = input.rows.filter((r) => r.prospectId === null && (!ABOUT_A_PERSON.has(operation) || personKey(r.inputs)));
+  if (!rows.length && !unlinked.length) return out;
   const wanted = [...new Set(rows.map((r) => r.prospectId))];
 
-  if (operation === "find_email" || operation === "find_phone") {
+  if (rows.length && (operation === "find_email" || operation === "find_phone")) {
     const contacts = await getReusableContacts(db, workspaceId, wanted, now);
     for (const row of rows) {
       const stored = contacts.get(row.prospectId)?.[operation === "find_email" ? "email" : "phone"];
@@ -92,7 +114,7 @@ export async function findReusable(
       if (operation === "find_phone" && (rule.phoneTypes?.length ?? 2) > 1) out.set(row.rowId, fromStored(stored));
     }
   }
-  if (operation === "verify_email") {
+  if (rows.length && operation === "verify_email") {
     const verdicts = await db
       .select()
       .from(emailVerifications)
@@ -102,7 +124,7 @@ export async function findReusable(
       if (verdict) out.set(row.rowId, { value: verdict.status, verification: verdict.status, provenance: { reusedFrom: "email_verification", provider: verdict.provider, observedAt: verdict.verifiedAt.toISOString() } });
     }
   }
-  if (operation === "company_data") {
+  if (rows.length && operation === "company_data") {
     const results = await db
       .select()
       .from(enrichmentResults)
@@ -125,8 +147,23 @@ export async function findReusable(
     }
   }
 
-  const left = rows.filter((r) => !out.has(r.rowId));
+  const left = [...rows.filter((r) => !out.has(r.rowId)), ...unlinked];
   if (!left.length) return out;
+  const leftLinked = [...new Set(left.flatMap((r) => (r.prospectId ? [r.prospectId] : [])))];
+  // Unlinked rows: earlier cells asked about the same domain, company, address or profile, narrowed further below.
+  const asked = (role: keyof ColumnInputs) => sql`lower(${workbookCells.internalProvenance} -> 'inputs' ->> ${role})`;
+  const values = (role: keyof ColumnInputs, key: (v: string) => string) => [...new Set(unlinked.flatMap((r) => (r.inputs[role]?.trim() ? [key(r.inputs[role]!)] : [])))];
+  const byQuestion = [
+    ...(values("companyDomain", domainOf).length ? [sql`${asked("companyDomain")} IN ${sql`(${sql.join(values("companyDomain", domainOf).map((v) => sql`${v}`), sql`, `)})`}`] : []),
+    ...(values("linkedinUrl", (v) => v.trim().toLowerCase()).length ? [sql`${asked("linkedinUrl")} IS NOT NULL`] : []),
+    ...(values("email", (v) => v.trim().toLowerCase()).length ? [sql`${asked("email")} IN ${sql`(${sql.join(values("email", (v) => v.trim().toLowerCase()).map((v) => sql`${v}`), sql`, `)})`}`] : []),
+    ...(values("companyName", nameKey).length ? [sql`${asked("companyName")} IN ${sql`(${sql.join(values("companyName", nameKey).map((v) => sql`${v}`), sql`, `)})`}`] : []),
+  ];
+  const which = [
+    ...(leftLinked.length ? [inArray(workbookRows.prospectId, leftLinked)] : []),
+    ...(unlinked.length && byQuestion.length ? [sql`(${sql.join(byQuestion, sql` OR `)})`] : []),
+  ];
+  if (!which.length) return out;
   const earlier = await db
     .select({
       prospectId: workbookRows.prospectId,
@@ -142,7 +179,7 @@ export async function findReusable(
     .where(
       and(
         eq(workbooks.workspaceId, workspaceId),
-        inArray(workbookRows.prospectId, [...new Set(left.map((r) => r.prospectId))]),
+        which.length === 1 ? which[0] : sql`(${sql.join(which, sql` OR `)})`,
         eq(workbookCells.state, "found"),
         // A value Skout fetched or the workspace's own key did; a copy of a copy would never grow old.
         sql`(${workbookCells.foundVia} = 'skout' OR ${workbookCells.foundVia} LIKE 'own_key:%')`,
@@ -151,8 +188,11 @@ export async function findReusable(
     )
     .orderBy(sql`${workbookCells.internalProvenance} ->> 'retrievedAt' DESC`);
   for (const row of left) {
+    const mine = row.prospectId === null ? personKey(row.inputs) : null;
     const cell = earlier.find((c) => {
-      if (c.prospectId !== row.prospectId || c.value === null) return false;
+      if (c.value === null) return false;
+      const theirs = (c.provenance as { inputs?: ColumnInputs } | null)?.inputs;
+      if (row.prospectId !== null ? c.prospectId !== row.prospectId : ABOUT_A_PERSON.has(operation) && personKey(theirs) !== mine) return false;
       if (operation === "find_email") return emailPasses(c.verification ?? "unverified", rule);
       if (operation === "find_phone") return (rule.phoneTypes?.length ?? 2) > 1;
       // A verdict is about one address, a company's data or domain about the company that was asked about.
