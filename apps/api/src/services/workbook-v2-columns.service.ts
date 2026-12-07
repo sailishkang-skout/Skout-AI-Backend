@@ -113,7 +113,15 @@ async function targetProblems(db: Db, workspaceId: string, targets: ExternalTarg
     const [found] = await db.select({ id: lists.id }).from(lists).where(scopedById(lists, workspaceId, targets.listId)).limit(1);
     if (!found) problems.push({ path: "listId", message: "List not found" });
   }
-  if (targets.crmProvider) {
+  if (targets.crmProvider === "pipedrive") {
+    // Pipedrive is connected with the workspace's own API token, saved in Settings → Integrations.
+    const [found] = await db
+      .select({ id: workspaceIntegrations.id })
+      .from(workspaceIntegrations)
+      .where(scopedTo(workspaceIntegrations, workspaceId, eq(workspaceIntegrations.provider, "pipedrive"), eq(workspaceIntegrations.status, "active")))
+      .limit(1);
+    if (!found) problems.push({ path: "provider", message: "Add your Pipedrive API token in Settings → Integrations first" });
+  } else if (targets.crmProvider) {
     const [found] = await db
       .select({ id: crmConnections.id })
       .from(crmConnections)

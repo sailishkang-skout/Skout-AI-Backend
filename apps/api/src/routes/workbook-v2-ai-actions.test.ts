@@ -989,9 +989,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 AI, formulas and actions", () => {
       expect((await refused(good)).code).toBe("CRM_CONNECTION_REQUIRED");
       await connect();
       // Columns for these can only be saved against a connection record; Skout has no way to make a real one.
-      await db.insert(crmConnections).values(["salesforce", "pipedrive"].map((provider) => ({ workspaceId: u.workspaceId, provider, status: "connected" }) as typeof crmConnections.$inferInsert));
+      await db.insert(crmConnections).values(["salesforce"].map((provider) => ({ workspaceId: u.workspaceId, provider, status: "connected" }) as typeof crmConnections.$inferInsert));
       const mapping = [{ crmField: "email", ...ref(b, "Email") }];
-      for (const provider of ["salesforce", "pipedrive"]) {
+      for (const provider of ["salesforce"]) {
         expect((await refused(await push({ provider, object: "contact", mapping }, provider))).code).toBe("CRM_PROVIDER_UNAVAILABLE");
       }
       expect(await refused(await push({ provider: "hubspot", object: "contact", mapping: [...mapping, { crmField: "nope", ...ref(b, "Name") }] }, "Unknown"))).toMatchObject({ code: "INVALID_CRM_MAPPING", details: { fields: ["nope"] } });

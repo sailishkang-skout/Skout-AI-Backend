@@ -152,8 +152,10 @@ export function actionInputs(
       if (value !== undefined) inputs[m.crmField] = value;
     }
     const sourced = row.crmRef?.provider === s.provider && row.crmRef?.object === s.object;
-    const keys = s.object === "company" ? ["domain"] : ["email"];
-    return sourced || keys.some((k) => inputs[k]) ? { ok: true, inputs } : { ok: false, code: "needs_match_key" };
+    // Pipedrive has no domain field: its organisations are found by name.
+    const key = s.object === "company" ? (s.provider === "pipedrive" ? "name" : "domain") : "email";
+    if (sourced || inputs[key]) return { ok: true, inputs };
+    return { ok: false, code: key === "name" ? "needs_match_name" : "needs_match_key" };
   }
   const mapping = personColumns(config, columns);
   const first = text(cells, mapping.firstName);

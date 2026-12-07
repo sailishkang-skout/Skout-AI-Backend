@@ -104,11 +104,12 @@ Settings `{ listId, inputs?, condition? }` (identity columns default to those na
 
 ### Push to CRM
 
-**HubSpot only.** Salesforce and Pipedrive have no connector in Skout: their columns can't be run (`CRM_PROVIDER_UNAVAILABLE`).
+**HubSpot and Pipedrive.** Salesforce has no connector in Skout: its columns can't be run (`CRM_PROVIDER_UNAVAILABLE`).
 
-- Settings `{ provider, object, mapping, condition? }`. The mapping must include `email` (contacts) or `domain` (companies), and name writable fields.
-- A row imported from the same HubSpot account and object updates that record; if it is gone, `crm_record_missing` (no replacement is made).
-- Other rows: the record this workspace last pushed for the key, else HubSpot's search (several matches: `ambiguous_match`), else a new record.
+- Settings `{ provider, object, mapping, condition? }`. The mapping must include the key: `email` for contacts in both; `domain` for HubSpot companies, `name` for Pipedrive organizations (Pipedrive has no domain field). Pipedrive also needs `name` mapped for people, which it requires; a row with no name is skipped (`needs_name`) when it would create a person.
+- HubSpot uses the workspace's HubSpot connection. Pipedrive uses the API token saved in Settings → Integrations; it is sent in a header only. Pipedrive fields holding ids or options (organization, owner, single and multiple choice) are not offered.
+- A row imported from the same CRM account and object updates that record; if it is gone, `crm_record_missing` (no replacement is made).
+- Other rows: the record this workspace last pushed for the key, else the CRM's exact search (several matches: `ambiguous_match`), else a new record.
 - The key is claimed before creating. If the answer is lost, later tries search; while the record isn't visible they report `creation_unconfirmed` for 15 minutes rather than create again.
 - Empty values are not sent, so a push never blanks a field.
 - 429 and 5xx are retried; 401 marks the connection for reconnection and pauses; 403 pauses; other refusals are `crm_rejected`. HubSpot's messages are never stored or shown.

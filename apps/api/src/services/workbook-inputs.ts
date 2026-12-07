@@ -43,6 +43,7 @@ export const MISSING_INPUT_REASONS = {
   needs_prompt_value: "Needs: a value in every column the prompt uses",
   needs_identity: "Needs: an email, a LinkedIn URL or a linked Skout person",
   needs_match_key: "Needs: an email for a contact, or a domain for a company",
+  needs_match_name: "Needs: the organization's name",
   needs_webhook_value: "Needs: a value in at least one column that is sent",
 } as const;
 

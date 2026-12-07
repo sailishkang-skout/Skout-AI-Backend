@@ -421,8 +421,11 @@ The answer:
 
 ## CRM import
 
-Contacts and companies from the workspace's own CRM connection. **Only HubSpot can be imported from**: Salesforce and
-Pipedrive have no connector in Skout, and are reported as `not_available`.
+Contacts and companies from the workspace's own CRM connection: HubSpot (its OAuth connection) or Pipedrive (people
+and organizations, with the API token saved in Settings → Integrations). Salesforce has no connector in Skout and is
+reported as `not_available`. Pipedrive's selections are its saved filters (`views.label` is `filter`); no filters are
+built here, and it does not say how many records a filter holds. Its rows keep `crmRef` `{ provider: "pipedrive",
+accountId: <Pipedrive company id>, object, id }`, so an import adds a record once and a push updates it.
 
 | Method and path (`/api/v1/workbooks-v2`) | Permission |
 | --- | --- |
