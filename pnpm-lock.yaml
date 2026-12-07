@@ -250,8 +250,8 @@ importers:
         specifier: ^3.7.6
         version: 3.12.0
       node-ical:
-        specifier: ^0.20.1
-        version: 0.20.1
+        specifier: 0.20.0
+        version: 0.20.0
       nodemailer:
         specifier: ^9.1.1
         version: 9.1.1
@@ -3828,8 +3828,8 @@ packages:
     resolution: {integrity: sha512-LA4ZjwlnUblHVgq0oBF3Jl/6h/Nvs5fzBLwdEF4nuxnFdsfajde4WfxtJr3CaiH+F6ewcIB/q4jQ4UzPyid+CQ==}
     hasBin: true
 
-  node-ical@0.20.1:
-    resolution: {integrity: sha512-NrXgzDJd6XcyX9kDMJVA3xYCZmntY7ghA2BOdBeYr3iu8tydHOAb+68jPQhF9V2CRQ0/386X05XhmLzQUN0+Hw==}
+  node-ical@0.20.0:
+    resolution: {integrity: sha512-DjXHeX7CyrGEe03imJFxoOO2XZoioP9Q4wx5q/u1mMReeYUTVEVtAP3oWV6DBxmB2mhPgMKEncVy3lv+LpLd+Q==}
 
   nodemailer@9.1.1:
     resolution: {integrity: sha512-izw9mVKFix6YSnC9eLgV6g1opl9DUlRio9ZNcq+Wu9Ujn2UwF+8Nl0B8nz22kEC+CTZCvinkxwJ0DeFbb6NwcQ==}
@@ -7942,7 +7942,7 @@ snapshots:
   node-gyp-build@4.8.4:
     optional: true
 
-  node-ical@0.20.1:
+  node-ical@0.20.0:
     dependencies:
       axios: 1.22.0
       moment-timezone: 0.5.48
