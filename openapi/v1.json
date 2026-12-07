@@ -19,6 +19,9 @@
   "security": [
     {
       "apiKey": []
+    },
+    {
+      "signedRequest": []
     }
   ],
   "tags": [
@@ -3496,7 +3499,13 @@
       "apiKey": {
         "type": "http",
         "scheme": "bearer",
-        "description": "`Authorization: Bearer sk_live_…` (live data, spends credits) or `sk_test_…` (sample data, free). Send keys only from your servers."
+        "description": "Test keys only: `Authorization: Bearer sk_test_…` (sample data, free). Live keys are never sent; they sign each request (signedRequest)."
+      },
+      "signedRequest": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "Live keys (and, if you like, test keys) sign each request instead of sending the key, so a captured request is useless to anyone else.\n\n`Authorization: Skout-HMAC-SHA256 key=sk_live_<prefix>, ts=<unix seconds>, nonce=<16-64 letters, digits, - or _>, sig=<hex>`\n`X-Skout-Content-SHA256: <hex SHA-256 of the body; of an empty string when there is none>`\n\n`sig` is the hex HMAC-SHA256, keyed with the full API key, of these six lines joined by a newline (`\\n`):\n`SKOUT-HMAC-SHA256`, the method in capitals, the path and query exactly as sent, `ts`, `nonce` and the body hash.\n`ts` must be within 5 minutes of Skout's clock, and each nonce works once."
       }
     },
     "parameters": {
@@ -3591,6 +3600,7 @@
                   "invalid_request",
                   "idempotency_conflict",
                   "not_found",
+                  "method_not_allowed",
                   "upstream_unavailable",
                   "internal_error"
                 ]
@@ -3687,6 +3697,10 @@
     },
     "not_found": {
       "status": 404,
+      "type": "invalid_request_error"
+    },
+    "method_not_allowed": {
+      "status": 405,
       "type": "invalid_request_error"
     },
     "upstream_unavailable": {

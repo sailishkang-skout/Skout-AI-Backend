@@ -37,7 +37,21 @@ describe("loadEnv public API config (PAPI-002)", () => {
   });
 
   it("boots when enabled with 32 random bytes", () => {
-    const env = withEnv({ PUBLIC_API_ENABLED: "true", API_KEY_PEPPER: randomBytes(32).toString("base64") });
+    const env = withEnv({
+      PUBLIC_API_ENABLED: "true",
+      API_KEY_PEPPER: randomBytes(32).toString("base64"),
+      API_KEY_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+    });
     expect(env.PUBLIC_API_ENABLED).toBe("true");
+  });
+
+  it("refuses to boot when enabled without its own API_KEY_ENCRYPTION_KEY (F-6)", () => {
+    const pepper = randomBytes(32).toString("base64");
+    const base = { PUBLIC_API_ENABLED: "true", API_KEY_PEPPER: pepper };
+    expect(() => withEnv({ ...base, API_KEY_ENCRYPTION_KEY: undefined })).toThrow("Invalid environment configuration");
+    expect(() => withEnv({ ...base, API_KEY_ENCRYPTION_KEY: pepper })).toThrow("Invalid environment configuration");
+    expect(() => withEnv({ ...base, API_KEY_ENCRYPTION_KEY: "not-32-bytes" })).toThrow("Invalid environment configuration");
+    const messages = JSON.stringify(vi.mocked(console.error).mock.calls);
+    expect(messages).toContain("API_KEY_ENCRYPTION_KEY");
   });
 });

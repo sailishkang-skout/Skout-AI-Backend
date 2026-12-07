@@ -51,6 +51,7 @@ import {
   createVerifyEmailEndpoint,
 } from "./endpoints/emails.js";
 import { createScoresEndpoint } from "./endpoints/scores.js";
+import { TEST_IP_ALLOWLIST, signLiveRequests } from "../test/sign-live-requests.js";
 
 const osGet = vi.fn();
 const osSearch = vi.fn();
@@ -150,7 +151,7 @@ maybe("PAPI-111 public API tenant isolation suite", () => {
       db,
       { pepper: PEPPER, maxActiveKeys: 10 },
       { workspaceId: ws, userId: user!.id },
-      { name: name, type: "live", scopes: [...ALL_SCOPES] },
+      { ipAllowlist: TEST_IP_ALLOWLIST, name: name, type: "live", scopes: [...ALL_SCOPES] },
     );
     return { ws, key: live.key, keyId: live.id };
   }
@@ -331,6 +332,7 @@ maybe("PAPI-111 public API tenant isolation suite", () => {
         blockMinutes: 15,
       }),
     });
+    signLiveRequests(app);
 
     const envForEndpoints = {
       ...loadEnv(),

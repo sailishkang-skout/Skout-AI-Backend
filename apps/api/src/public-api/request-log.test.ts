@@ -13,6 +13,7 @@ import { publicApiPlugin } from "./plugin.js";
 import { createPublicIdCodec } from "./ids.js";
 import { createRequestLogWriter } from "./request-log.js";
 import type { PublicEndpoint } from "./pipeline.js";
+import { TEST_IP_ALLOWLIST, signLiveRequests } from "../test/sign-live-requests.js";
 
 /** PAPI-044 against a real, migrated Postgres: one api_request_log row per request, metadata only. */
 const url = process.env.COPS_TEST_DATABASE_URL;
@@ -80,7 +81,7 @@ maybe("public API request log (PAPI-044)", () => {
     await db.insert(schema.workspaceApiSettings).values({ workspaceId: ws, addonEnabled: true });
     await db.insert(schema.entitlements).values({ workspaceId: ws, key: "api.price.people.lookup", value: 3, source: "test" });
     await postCreditTransaction(db, { workspaceId: ws, amount: 100, kind: "purchase", action: "test" });
-    const k = await createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId }, { name: "live", type: "live", scopes: ["people:read"] });
+    const k = await createPublicApiKey(db, { pepper: PEPPER, maxActiveKeys: 10 }, { workspaceId: ws, userId }, { ipAllowlist: TEST_IP_ALLOWLIST, name: "live", type: "live", scopes: ["people:read"] });
     liveKey = k.key;
     keyId = k.id;
 
@@ -89,6 +90,7 @@ maybe("public API request log (PAPI-044)", () => {
     app.decorate("db", db);
     app.decorate("publicKeyCache", null);
     registerPublicApiAuth(app, { limiter: createMemoryFailedAuthLimiter({ perMinute: 1000, blockMinutes: 15 }) });
+    signLiveRequests(app);
     await app.register(publicApiPlugin, {
       prefix: "/api/public/v1",
       deps: {
