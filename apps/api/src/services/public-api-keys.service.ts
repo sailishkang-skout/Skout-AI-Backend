@@ -9,7 +9,7 @@ import { notifyPublicKeyChange, type CachedKey } from "../lib/public-key-cache.j
 import { signatureMatches, type SignedAuthorization } from "../public-api/signing.js";
 import { decryptApiKeyCopy, encryptApiKeyCopy, processKeyEncryptionRing, type KeyEncryptionRing } from "../public-api/key-encryption.js";
 
-const { apiKeys, workspaceApiSettings, auditLogs, users } = schema;
+const { apiKeys, workspaceApiSettings, auditLogs } = schema;
 
 /**
  * Public API keys (PAPI-021, public API PRD KEY-1 to KEY-10, D8).
