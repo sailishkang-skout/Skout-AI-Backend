@@ -1,7 +1,9 @@
 import type { Db } from "@skout/db";
 import { schema } from "@skout/db";
+import { invalidateWorkspaceAccess } from "@skout/auth";
 import { createLogger } from "@skout/observability";
-import { and, asc, count, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { notifyPublicKeyChange } from "../lib/public-key-cache.js";
 import { HttpError } from "../utils/http.js";
 import { writeCopsAudit } from "./cops-platform.service.js";
 
@@ -52,11 +54,13 @@ export async function ownedWorkspaces(db: Db, userId: string): Promise<OwnedWork
  *  1. refuse (409 OWNER_WITH_TEAM) if they own a workspace that has anyone else in it;
  *     workspaces they own alone are deleted with their data;
  *  2. delete their sign-in and other personal rows;
- *  3. remove their memberships, RBAC grants and open invites to their email;
+ *  3. remove their memberships, RBAC grants and every invite to their email; expire approvals only
+ *     they could decide; scrub their early-access and earlier deletion requests;
  *  4. anonymise the users row (it stays, so records they made keep a "Deleted user" owner);
  *  5. audit `account.erased` (ids only) in every workspace they left, and log it.
  *
- * Safe to run again: a second call finds nothing left to remove and returns empty lists.
+ * After commit, cached workspace access and public API keys of deleted workspaces are dropped
+ * (best effort). Safe to run again: a second call finds nothing left and returns empty lists.
  */
 export async function eraseUserAccount(db: Db, userId: string, ctx: ErasureContext): Promise<ErasureResult> {
   const result = await db.transaction(async (tx) => {
@@ -72,12 +76,16 @@ export async function eraseUserAccount(db: Db, userId: string, ctx: ErasureConte
       .select({ workspaceId: schema.workspaceMembers.workspaceId, role: schema.workspaceMembers.role })
       .from(schema.workspaceMembers)
       .where(eq(schema.workspaceMembers.userId, userId))
-      .orderBy(asc(schema.workspaceMembers.joinedAt), asc(schema.workspaceMembers.workspaceId));
+      .orderBy(asc(schema.workspaceMembers.joinedAt), asc(schema.workspaceMembers.workspaceId))
+      // Locked so a role change (e.g. an ownership transfer to this user) can't commit between
+      // this read and the membership delete below.
+      .for("update");
 
     // 1. Owned workspaces. Locking the workspace rows stops anyone joining meanwhile
     // (a new membership row takes a key-share lock on its workspace).
     const deletedWorkspaceIds = memberships.filter((m) => m.role === "owner").map((m) => m.workspaceId);
     const leftWorkspaceIds = memberships.filter((m) => m.role !== "owner").map((m) => m.workspaceId);
+    let deletedKeyPrefixes: string[] = [];
     if (deletedWorkspaceIds.length > 0) {
       await tx
         .select({ id: schema.workspaces.id })
@@ -92,6 +100,13 @@ export async function eraseUserAccount(db: Db, userId: string, ctx: ErasureConte
         )
         .limit(1);
       if (withTeam) throw new HttpError("OWNER_WITH_TEAM", 409);
+
+      // Public API keys of these workspaces, so their cached copies can be dropped after commit.
+      const keys = await tx
+        .select({ prefix: schema.apiKeys.prefix })
+        .from(schema.apiKeys)
+        .where(inArray(schema.apiKeys.workspaceId, deletedWorkspaceIds));
+      deletedKeyPrefixes = keys.map((k) => k.prefix);
 
       // These link to workspaces with NO ACTION / RESTRICT, so deleting the workspace cannot
       // cascade through them. Remove them first; their own children cascade from here.
@@ -124,21 +139,47 @@ export async function eraseUserAccount(db: Db, userId: string, ctx: ErasureConte
     await tx.delete(schema.copsTrackerDepartmentMembers).where(eq(schema.copsTrackerDepartmentMembers.userId, userId));
     await tx.delete(schema.workspaceMemberRoles).where(eq(schema.workspaceMemberRoles.userId, userId));
     await tx.delete(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, userId));
+    // Every invite addressed to them, open or accepted: the row only holds their email.
     // Invites are stored normalised (trim + lower); compare the same way in case of older rows.
     await tx
       .delete(schema.workspaceInvites)
+      .where(sql`lower(trim(${schema.workspaceInvites.email})) = lower(trim(${user.email}))`);
+    // Approvals only this person could decide can never be decided now.
+    await tx
+      .update(schema.approvalRequests)
+      .set({ status: "expired" })
+      .where(and(eq(schema.approvalRequests.decidableByUserId, userId), eq(schema.approvalRequests.status, "pending")));
+
+    const anonymisedEmail = `deleted+${userId}@deleted.skout.invalid`;
+    // Early-access requests: keep the status and decision for COPS history, drop who they were.
+    await tx
+      .update(schema.accessRequests)
+      .set({
+        email: anonymisedEmail,
+        fullName: null,
+        company: null,
+        roleTitle: null,
+        useCase: null,
+        decisionNote: null,
+        updatedAt: new Date(),
+      })
       .where(
-        and(
-          isNull(schema.workspaceInvites.acceptedAt),
-          sql`lower(trim(${schema.workspaceInvites.email})) = lower(trim(${user.email}))`
+        or(
+          eq(schema.accessRequests.userId, userId),
+          sql`lower(trim(${schema.accessRequests.email})) = lower(trim(${user.email}))`
         )
       );
+    // Their own earlier deletion requests keep no email either (the column is required).
+    await tx
+      .update(schema.accountDeletionRequests)
+      .set({ requesterEmail: anonymisedEmail })
+      .where(eq(schema.accountDeletionRequests.userId, userId));
 
     // 4. Anonymise. The row stays so owner_id / created_by links show a "Deleted user".
     await tx
       .update(schema.users)
       .set({
-        email: `deleted+${userId}@deleted.skout.invalid`,
+        email: anonymisedEmail,
         fullName: null,
         phone: null,
         clerkUserId: null,
@@ -165,8 +206,21 @@ export async function eraseUserAccount(db: Db, userId: string, ctx: ErasureConte
       });
     }
 
-    return { deletedWorkspaceIds, leftWorkspaceIds };
+    return { deletedWorkspaceIds, leftWorkspaceIds, deletedKeyPrefixes };
   });
+
+  // Best effort after commit: the database is already right, so cache clean-up never throws.
+  for (const workspaceId of result.deletedWorkspaceIds) {
+    try {
+      invalidateWorkspaceAccess(workspaceId);
+      await notifyPublicKeyChange({ workspaceId });
+    } catch (err) {
+      log.warn("cache clean-up after account erasure failed", { userId, workspaceId, err: (err as Error).message });
+    }
+  }
+  if (result.deletedKeyPrefixes.length > 0) {
+    await notifyPublicKeyChange({ prefixes: result.deletedKeyPrefixes });
+  }
 
   log.info("account erased", {
     userId,
@@ -175,5 +229,5 @@ export async function eraseUserAccount(db: Db, userId: string, ctx: ErasureConte
     deletedWorkspaceIds: result.deletedWorkspaceIds,
     leftWorkspaceIds: result.leftWorkspaceIds,
   });
-  return result;
+  return { deletedWorkspaceIds: result.deletedWorkspaceIds, leftWorkspaceIds: result.leftWorkspaceIds };
 }

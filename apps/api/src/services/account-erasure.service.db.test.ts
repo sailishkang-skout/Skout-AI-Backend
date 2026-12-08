@@ -4,6 +4,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { createDb, schema, postCreditTransaction } from "@skout/db";
 import { resolveOrProvisionUser } from "@skout/auth";
 import { eraseUserAccount, ownedWorkspaces } from "./account-erasure.service.js";
+import { clearPublicKeyInvalidator, setPublicKeyInvalidator, type KeyInvalidation } from "../lib/public-key-cache.js";
 
 const url = process.env.DATABASE_URL;
 
@@ -102,7 +103,24 @@ describe.skipIf(!url)("eraseUserAccount", () => {
     await db.insert(schema.workspaceInvites).values([
       { workspaceId: other, email: email.toUpperCase(), token: randomUUID(), expiresAt: new Date(Date.now() + 86_400_000) },
       { workspaceId: other, email: `someone-${user}@example.test`, token: randomUUID(), expiresAt: new Date(Date.now() + 86_400_000) },
+      // Accepted long ago: still holds their email.
+      { workspaceId: team, email, token: randomUUID(), expiresAt: new Date(Date.now() + 86_400_000), acceptedAt: new Date() },
     ]);
+    // Early-access requests: one linked by user id, one only by email.
+    const signupWs = await newWorkspace([]);
+    await sql`insert into access_requests (workspace_id, user_id, email, full_name, company, role_title, use_case,
+                signup_method, status, decision_note, plan_code)
+              values (${team}, ${user}, ${email}, 'Erase Me', 'Acme', 'CEO', 'prospecting', 'google', 'approved', 'met them', 'pro'),
+                     (${signupWs}, null, ${email.toUpperCase()}, 'Erase Me', 'Acme', null, null, 'password', 'rejected', null, null)`;
+    await sql`insert into account_deletion_requests (user_id, requester_email, kind, status)
+              values (${user}, ${email}, 'self_serve', 'cancelled')`;
+    // An approval only this person could decide, and an already decided one.
+    const [pendingApproval] = await sql`insert into approval_requests
+                (workspace_id, kind, action_key, policy_key, requested_by_type, payload, payload_hash, expires_at, decidable_by_user_id, status)
+              values (${team}, 'send', 'a', 'p', 'user', '{}', 'h', now() + interval '1 day', ${user}, 'pending') returning id`;
+    const [doneApproval] = await sql`insert into approval_requests
+                (workspace_id, kind, action_key, policy_key, requested_by_type, payload, payload_hash, expires_at, decidable_by_user_id, status)
+              values (${team}, 'send', 'a', 'p', 'user', '{}', 'h', now() + interval '1 day', ${user}, 'executed') returning id`;
 
     const result = await eraseUserAccount(db, user, { actorId: user, requestId: randomUUID() });
     expect(result).toEqual({ deletedWorkspaceIds: [], leftWorkspaceIds: [team] });
@@ -140,6 +158,22 @@ describe.skipIf(!url)("eraseUserAccount", () => {
     const invites = await db.select({ email: schema.workspaceInvites.email }).from(schema.workspaceInvites)
       .where(eq(schema.workspaceInvites.workspaceId, other));
     expect(invites.map((i) => i.email)).toEqual([`someone-${user}@example.test`]);
+    expect(await count("workspace_invites", "workspace_id", team)).toBe(0);
+
+    const anonymised = `deleted+${user}@deleted.skout.invalid`;
+    const access = await sql`select email, full_name, company, role_title, use_case, decision_note, status, plan_code
+                             from access_requests where workspace_id in (${team}, ${signupWs}) order by status`;
+    expect(access).toEqual([
+      { email: anonymised, full_name: null, company: null, role_title: null, use_case: null, decision_note: null, status: "approved", plan_code: "pro" },
+      { email: anonymised, full_name: null, company: null, role_title: null, use_case: null, decision_note: null, status: "rejected", plan_code: null },
+    ]);
+    const deletionRequests = await sql`select requester_email, status from account_deletion_requests where user_id = ${user}`;
+    expect(deletionRequests).toEqual([{ requester_email: anonymised, status: "cancelled" }]);
+    const approvals = await sql`select id, status from approval_requests where id in (${pendingApproval!.id}, ${doneApproval!.id})`;
+    expect(Object.fromEntries(approvals.map((a) => [a.id, a.status]))).toEqual({
+      [pendingApproval!.id]: "expired",
+      [doneApproval!.id]: "executed",
+    });
 
     // Audit in the workspace they left, ids only.
     const audits = await db.select().from(schema.auditLogs)
@@ -174,8 +208,9 @@ describe.skipIf(!url)("eraseUserAccount", () => {
     const [seqB] = await sql`insert into sequences (workspace_id, name) values (${solo}, 'B') returning id`;
     await sql`insert into sequence_experiments (workspace_id, name, sequence_a_id, sequence_b_id)
               values (${solo}, 'E', ${seqA!.id}, ${seqB!.id})`;
+    const keyPrefix = randomUUID().replace(/-/g, "").slice(0, 12);
     const [key] = await sql`insert into api_keys (workspace_id, name, type, prefix, key_hmac, expires_at, created_by)
-              values (${solo}, 'k', 'live', ${randomUUID().replace(/-/g, "").slice(0, 12)}, ${randomUUID()}, now() + interval '30 days', ${user})
+              values (${solo}, 'k', 'live', ${keyPrefix}, ${randomUUID()}, now() + interval '30 days', ${user})
               returning id`;
     await postCreditTransaction(db, {
       workspaceId: solo, amount: 500, kind: "grant", action: "provision", reason: "seed",
@@ -193,8 +228,20 @@ describe.skipIf(!url)("eraseUserAccount", () => {
       { workspaceId: solo, name: expect.any(String), memberCount: 1 },
     ]);
 
-    const result = await eraseUserAccount(db, user, { actorId: null, requestId: randomUUID() });
+    const announced: KeyInvalidation[] = [];
+    const invalidator = async (msg: KeyInvalidation) => {
+      announced.push(msg);
+    };
+    setPublicKeyInvalidator(invalidator);
+    let result;
+    try {
+      result = await eraseUserAccount(db, user, { actorId: null, requestId: randomUUID() });
+    } finally {
+      clearPublicKeyInvalidator(invalidator);
+    }
     expect(result).toEqual({ deletedWorkspaceIds: [solo], leftWorkspaceIds: [team] });
+    // Cached public API keys of the deleted workspace are dropped after commit.
+    expect(announced).toEqual(expect.arrayContaining([{ workspaceId: solo }, { prefixes: [keyPrefix] }]));
     expect(await count("workspaces", "id", solo)).toBe(0);
     expect(await count("companies", "workspace_id", solo)).toBe(0);
     expect(await count("credit_transactions", "workspace_id", solo)).toBe(0);
