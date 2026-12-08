@@ -5,6 +5,8 @@ import { schema } from "@skout/db";
 import { loadWorkspaceAccess } from "@skout/auth";
 import { apiError, errorResponse } from "../utils/http.js";
 import { AccessError, redeemAccessCode, submitAccessRequest } from "../services/access.service.js";
+import { legacyWorkbooksArchived } from "../services/legacy-workbook-access.js";
+import { workbookCreditHolds } from "../services/workbook-credit-holds.js";
 
 const answersSchema = z
   .object({
@@ -34,6 +36,10 @@ export async function accessRoutes(app: FastifyInstance) {
     return {
       status: access.status,
       features: access.features,
+      // Having Workbooks V2 does not by itself make the old workbooks read-only (the open beta): the app asks this.
+      legacyWorkbooksArchived: await legacyWorkbooksArchived(db, workspaceId),
+      // False where Workbooks V2 runs that spend Data Credits can't start yet, so the app can say so beforehand.
+      workbookRunsAvailable: workbookCreditHolds(db, app.config.NODE_ENV, app.config.WORKBOOK_CREDIT_HOLDS) !== null,
       request: req
         ? {
             company: req.company,

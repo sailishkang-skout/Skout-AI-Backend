@@ -50,6 +50,10 @@ const envSchema = z
     OPS_ACCESS_ENFORCED: z.enum(["true", "false"]).optional(),
     /** Early access gate for new self-signups; see config/early-access.ts for the default. */
     EARLY_ACCESS_GATE_ENABLED: z.enum(["true", "false"]).optional(),
+    /** "true" gives Workbooks V2 to every workspace, old workbooks left as they are (docs/ops/workbooks-v2-flag.md). */
+    WORKBOOKS_V2_OPEN_BETA: z.string().optional(),
+    /** Rows a workbook may hold for a workspace that has V2 only through the open beta. Default 10,000. */
+    WORKBOOKS_V2_OPEN_BETA_ROW_LIMIT: z.string().optional(),
     TRUST_PROXY: z
       .string()
       .optional()

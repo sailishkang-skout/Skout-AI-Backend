@@ -1121,6 +1121,21 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       expect((await ask()).size).toBe(0);
     });
 
+    it("works a run in the open beta for a workspace never switched on itself", async () => {
+      const u = await user();
+      await db.delete(entitlements).where(and(eq(entitlements.workspaceId, u.workspaceId), eq(entitlements.key, "feature.workbooks_v2")));
+      process.env.WORKBOOKS_V2_OPEN_BETA = "true";
+      try {
+        invalidateWorkspaceAccess(u.workspaceId);
+        const b = await book(u, ["Open"]);
+        await work(u, (await start(u, b)).runId);
+        expect((await cellsOf(b))[0]).toMatchObject({ foundVia: "skout", value: phoneFor("Open") });
+      } finally {
+        delete process.env.WORKBOOKS_V2_OPEN_BETA;
+        invalidateWorkspaceAccess(u.workspaceId);
+      }
+    });
+
     it("reuses a company's domain only for the company that was asked about", async () => {
       const u = await user();
       const id = await prospect(u, "Corp", null);

@@ -2,12 +2,14 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { and, desc, eq, ilike, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { postCreditTransaction, schema, type Db } from "@skout/db";
-import { getMemberPermissions, invalidateWorkspaceAccess, loadWorkspaceAccess, recordPrivilegedAction } from "@skout/auth";
+import { WORKBOOKS_V2_BLOCKED_KEY, getMemberPermissions, invalidateWorkspaceAccess, loadWorkspaceAccess, recordPrivilegedAction } from "@skout/auth";
 import { PRODUCT_FEATURES, copsErrorBody, isOptInFeature, copsErrorStatus, resolveCorrelationId, type ProductFeature } from "@skout/shared";
 import { copsIdempotencyStore, requireAnyCopsPermission, writeCopsAudit } from "../services/cops-platform.service.js";
 import { withCopsIdempotentReply, type CopsCapturingReply } from "../services/cops-idempotent.js";
 import { publicApiOpsGate } from "./cops-public-api-gate.js";
 import { STRANDED_MESSAGE, wouldStrandOldWorkbooks } from "../services/workbooks-v2-switch.js";
+import { legacyWorkbooksArchived } from "../services/legacy-workbook-access.js";
+import { EntitlementsService } from "../services/entitlements.service.js";
 import { productAppUrl } from "../services/cops-onboarding.service.js";
 import { buildEarlyAccessEmail, sendMail } from "../services/mail.service.js";
 import {
@@ -32,7 +34,7 @@ const approveSchema = z
   .object({ plan: PLAN, credits: z.number().int().min(0).max(1_000_000), features: fullFeatures, note: z.string().trim().max(1000).optional() })
   .strict();
 const rejectSchema = z.object({ note: z.string().trim().max(1000).optional() }).strict();
-const featuresSchema = z.object({ features: partialFeatures, accept_old_workbooks_read_only: z.boolean().optional() }).strict();
+const featuresSchema = z.object({ features: partialFeatures, accept_old_workbooks_read_only: z.boolean().optional(), block_workbooks_v2_beta: z.boolean().optional() }).strict();
 const planSchema = z.object({ plan: PLAN }).strict();
 const creditsSchema = z
   .object({
@@ -344,12 +346,17 @@ export async function copsAccessRoutes(app: FastifyInstance, opts: { db: Db; dep
       const parsed = featuresSchema.safeParse(request.body ?? {});
       if (!parsed.success) return invalid(reply, ctx.requestId, parsed.error);
       const before = (await loadWorkspaceAccess(db, request.params.id)).features;
-      if (parsed.data.features.workbooks_v2 && !before.workbooks_v2 && !parsed.data.accept_old_workbooks_read_only && (await wouldStrandOldWorkbooks(db, request.params.id, app.config.NODE_ENV, app.config.WORKBOOK_CREDIT_HOLDS))) {
+      if (parsed.data.features.workbooks_v2 && !(await legacyWorkbooksArchived(db, request.params.id)) && !parsed.data.accept_old_workbooks_read_only && (await wouldStrandOldWorkbooks(db, request.params.id, app.config.NODE_ENV, app.config.WORKBOOK_CREDIT_HOLDS))) {
         return reply.status(copsErrorStatus("BUSINESS_STATE_CONFLICT")).send(copsErrorBody({ code: "BUSINESS_STATE_CONFLICT", message: STRANDED_MESSAGE, requestId: ctx.requestId }));
       }
-      await db.transaction(async (tx) => applyPlanAndFeatures(tx as unknown as Db, request.params.id, { features: parsed.data.features }));
+      // Switching a workspace off must also take the open beta from it, or switching off would do nothing there.
+      const blocked = parsed.data.block_workbooks_v2_beta ?? (parsed.data.features.workbooks_v2 === undefined ? undefined : !parsed.data.features.workbooks_v2);
+      await db.transaction(async (tx) => {
+        await applyPlanAndFeatures(tx as unknown as Db, request.params.id, { features: parsed.data.features });
+        if (blocked !== undefined) await new EntitlementsService(tx as unknown as Db).set(request.params.id, WORKBOOKS_V2_BLOCKED_KEY, blocked, "cops");
+      });
       invalidateWorkspaceAccess(request.params.id);
-      await auditChange(ctx, request.params.id, "access.features_changed", { features: before }, { features: parsed.data.features, ...(parsed.data.accept_old_workbooks_read_only ? { acceptedOldWorkbooksReadOnly: true } : {}) });
+      await auditChange(ctx, request.params.id, "access.features_changed", { features: before }, { features: parsed.data.features, ...(parsed.data.accept_old_workbooks_read_only ? { acceptedOldWorkbooksReadOnly: true } : {}), ...(blocked === undefined ? {} : { workbooksV2BetaBlocked: blocked }) });
       return { data: await workspaceDetail(request.params.id) };
     })
   );

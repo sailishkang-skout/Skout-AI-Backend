@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, not, or, sql, type SQL } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
-import { getMemberPermissions } from "@skout/auth";
+import { getMemberPermissions, workbooksV2Access } from "@skout/auth";
 import { createLogger } from "@skout/observability";
 import type { ColumnInputs, ColumnResult } from "@skout/pal";
 import type { Env } from "../config/env.js";
@@ -555,8 +555,7 @@ function inTurns() {
 const SWITCHED_OFF = "Workbooks V2 is switched off for this workspace.";
 
 async function switchedOn(db: Db, workspaceId: string): Promise<boolean> {
-  const [feature] = await db.select({ value: entitlements.value }).from(entitlements).where(and(eq(entitlements.workspaceId, workspaceId), eq(entitlements.key, "feature.workbooks_v2"))).limit(1);
-  return feature?.value === true;
+  return (await workbooksV2Access(db, workspaceId)) !== null;
 }
 
 /**

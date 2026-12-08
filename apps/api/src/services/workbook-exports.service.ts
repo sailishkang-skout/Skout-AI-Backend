@@ -7,7 +7,7 @@ import { createLogger } from "@skout/observability";
 import type { Env } from "../config/env.js";
 import { productAppUrl } from "../utils/app-url.js";
 import { ctaButton, escapeHtml, renderTransactionalLayout, sendMail } from "./mail.service.js";
-import { getMemberPermissions } from "@skout/auth";
+import { getMemberPermissions, workbooksV2Access } from "@skout/auth";
 import { recordExport } from "./workbook-activity.service.js";
 import { inputDataType } from "./workbook-cell-values.js";
 import { csvLine } from "./workbook-import-csv.js";
@@ -369,8 +369,7 @@ export async function openExport(db: Db, storage: ImportStorage | null, actor: W
 
 /** Whether the person who asked may still have the file, when it is made some time later. */
 async function stillAllowed(db: Db, workspaceId: string, userId: string): Promise<boolean> {
-  const [feature] = await db.select({ value: entitlements.value }).from(entitlements).where(and(eq(entitlements.workspaceId, workspaceId), eq(entitlements.key, "feature.workbooks_v2"))).limit(1);
-  if (feature?.value !== true) return false;
+  if (!(await workbooksV2Access(db, workspaceId))) return false;
   const [member] = await db.select({ id: workspaceMembers.userId }).from(workspaceMembers).where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId))).limit(1);
   return Boolean(member) && (await getMemberPermissions(db, workspaceId, userId)).includes(EXPORT_PERMISSION);
 }

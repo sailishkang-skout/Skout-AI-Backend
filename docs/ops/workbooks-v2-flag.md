@@ -25,6 +25,22 @@ The change is audited (`access.features_changed`) and applies to the process tha
 
 Customers cannot grant it to themselves: `feature.*` entitlements are platform-managed (`PUT /entitlements/feature.workbooks_v2` → 403). Approving an early-access request never turns it on; the plan presets leave it off, and the approve call may omit it.
 
+## Open beta: every workspace at once
+
+Server setting `WORKBOOKS_V2_OPEN_BETA=true`. On the deployed server it comes from the GitHub environment variable of the same name (environment `hetzner-staging`), read at each deploy. Unset, or anything but `true`, changes nothing.
+
+| While it is on | |
+|---|---|
+| Who has V2 | every workspace not blocked from it |
+| Rows per workbook | 10,000 for a workspace that has V2 only through the beta (`WORKBOOKS_V2_OPEN_BETA_ROW_LIMIT` changes it; a workspace's own `workbooks.row_limit` or its own grant overrides it) |
+| Old workbooks | unchanged and writable, except for workspaces switched on individually, which stay archived as before |
+| Credit-spending runs | refused in production until `WORKBOOK_CREDIT_HOLDS=shared`, and the app says so beforehand |
+| **Switch off one workspace** | `PUT …/features { "features": { "workbooks_v2": false } }`, as always: it also blocks the beta there. Effect within 30 seconds, no deploy |
+| Block or unblock the beta only | `{ "features": {}, "block_workbooks_v2_beta": true }` (or `false`): does not touch the workspace's own switch or its old workbooks |
+| Switch off for everyone | delete the variable (or set `false`) and deploy again. **There is no instant switch for all at once** |
+
+Switching one workspace on individually still archives its old workbooks, with the same refusal as above.
+
 ## How a request is decided
 
 `accessGuard` runs after authentication, on the workspace the user is actually a member of. `X-Workspace-Id` is honoured only for a workspace the user belongs to (otherwise 403), so a user cannot borrow another workspace's flag. If the flag cannot be loaded the guard throws (500); it never lets the request through.

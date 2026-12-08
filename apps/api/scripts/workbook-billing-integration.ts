@@ -82,7 +82,10 @@ async function workbook(who: Account, rows: number): Promise<Book> {
   const name = await must(who, "POST", `/workbooks-v2/${book.id}/columns`, { name: "Full name", type: "input", config: { dataType: "text" } });
   const domain = await must(who, "POST", `/workbooks-v2/${book.id}/columns`, { name: "Company domain", type: "input", config: { dataType: "domain" } });
   const [nameId, domainId] = [name.id ?? name.column.id, domain.id ?? domain.column.id];
-  await must(who, "POST", `/workbooks-v2/${book.id}/rows/bulk`, { rows: Array.from({ length: rows }, (_, i) => ({ cells: { [nameId]: people[i % people.length]![0], [domainId]: people[i % people.length]![2] } })) });
+  // Every row its own person, or later workbooks copy what earlier ones paid for (free reuse) and their runs charge
+  // nothing and end at once. The first name and domain stay as the stand-in knows them.
+  const tag = randomUUID().slice(0, 6);
+  await must(who, "POST", `/workbooks-v2/${book.id}/rows/bulk`, { rows: Array.from({ length: rows }, (_, i) => ({ cells: { [nameId]: `${people[i % people.length]![0]} ${tag}${i}`, [domainId]: people[i % people.length]![2] } })) });
   const column = await must(who, "POST", `/workbooks-v2/${book.id}/columns`, { name: "Find work email", type: "enrichment", operation: "find_email", config: { inputs: { fullName: { columnId: nameId }, companyDomain: { columnId: domainId } } } });
   return { id: book.id, column: column.id ?? column.column.id };
 }

@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { createDb, schema } from "@skout/db";
-import { resolveOrProvisionUser } from "@skout/auth";
+import { invalidateWorkspaceAccess, resolveOrProvisionUser } from "@skout/auth";
+import { mayWatch } from "../services/workbook-live.service.js";
 import { PLAN_PRESETS } from "@skout/shared";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
@@ -186,6 +187,97 @@ describe.skipIf(!hasDatabase)("COPS early access routes", () => {
       expect((await call(OPS, "PUT", path, { features: { workbooks_v2: false } })).statusCode).toBe(200);
     } finally {
       app.config.NODE_ENV = nodeEnv;
+    }
+  });
+
+  it("in the open beta gives every workspace WORKBOOKS_V2, leaving old workbooks as they were", async () => {
+    const make = async (name: string) => {
+      const email = `ea-cops-open-${suffix}-${name}@test.com`;
+      await call(email, "GET", "/me");
+      const [u] = await db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, email));
+      const [m] = await db.select().from(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, u!.id));
+      await db.update(schema.workspaces).set({ accessStatus: "active" }).where(eq(schema.workspaces.id, m!.workspaceId));
+      const [old] = await db.insert(schema.enrichmentWorkbooks).values({ workspaceId: m!.workspaceId, name: "Old", fields: ["email"] }).returning();
+      invalidateWorkspaceAccess(m!.workspaceId);
+      return { email, userId: u!.id, workspaceId: m!.workspaceId, old: old!.id };
+    };
+    const never = await make("never");
+    const refused = await make("refused");
+    await db.insert(schema.entitlements).values({ workspaceId: refused.workspaceId, key: "feature.workbooks_v2", value: false, source: "test" });
+    const status = async (who: { email: string }) => (await call(who.email, "GET", "/workbooks-v2/status")).statusCode;
+    const access = async (who: { email: string }) => (await call(who.email, "GET", "/access-request")).json().data;
+    const rename = (who: { email: string; old: string }) => app.inject({ method: "PATCH", url: `/api/v1/workbooks/${who.old}`, headers: { "x-stub-user-email": who.email }, payload: { name: "Renamed" } });
+    expect(await status(never)).toBe(403);
+
+    const nodeEnv = app.config.NODE_ENV;
+    process.env.WORKBOOKS_V2_OPEN_BETA = "true";
+    try {
+      for (const who of [never, refused]) {
+        invalidateWorkspaceAccess(who.workspaceId);
+        expect(await status(who)).toBe(200);
+        expect(await access(who)).toMatchObject({ features: { workbooks_v2: true }, legacyWorkbooksArchived: false, workbookRunsAvailable: true });
+        expect(await mayWatch(db, who.workspaceId, who.userId)).toBe(true);
+        const renamed = await rename(who);
+        expect(renamed.statusCode, renamed.body).toBe(200);
+        expect((await call(who.email, "GET", "/workbooks-v2/archive")).json().total).toBe(0);
+      }
+      // Having V2 through the beta doesn't lift the guard against locking old workbooks where runs can't start.
+      app.config.NODE_ENV = "production";
+      expect(await access(never)).toMatchObject({ workbookRunsAvailable: false });
+      const path = `/cops/workspaces/${never.workspaceId}/features`;
+      const guarded = await call(OPS, "PUT", path, { features: { workbooks_v2: true } });
+      expect(guarded.statusCode, guarded.body).toBe(409);
+      app.config.NODE_ENV = nodeEnv;
+      // A workspace granted V2 itself is archived, as before.
+      expect((await call(OPS, "PUT", path, { features: { workbooks_v2: true }, accept_old_workbooks_read_only: true })).statusCode).toBe(200);
+      expect(await access(never)).toMatchObject({ legacyWorkbooksArchived: true });
+      expect((await rename(never)).statusCode).toBe(409);
+    } finally {
+      delete process.env.WORKBOOKS_V2_OPEN_BETA;
+      app.config.NODE_ENV = nodeEnv;
+      for (const who of [never, refused]) invalidateWorkspaceAccess(who.workspaceId);
+    }
+    // Ending the beta takes it back from everyone not granted it.
+    expect(await status(refused)).toBe(403);
+    expect(await mayWatch(db, refused.workspaceId, refused.userId)).toBe(false);
+  });
+
+  it("in the open beta can be taken from one workspace, which also stops what it has under way", async () => {
+    const email = `ea-cops-block-${suffix}@test.com`;
+    await call(email, "GET", "/me");
+    const [u] = await db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, email));
+    const [m] = await db.select().from(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, u!.id));
+    const workspaceId = m!.workspaceId;
+    await db.update(schema.workspaces).set({ accessStatus: "active" }).where(eq(schema.workspaces.id, workspaceId));
+    const path = `/cops/workspaces/${workspaceId}/features`;
+    const status = async () => (await call(email, "GET", "/workbooks-v2/status")).statusCode;
+    const limit = async () => (await call(email, "POST", "/workbooks-v2", { name: "Limit" })).json().data.rowLimit;
+    process.env.WORKBOOKS_V2_OPEN_BETA = "true";
+    try {
+      invalidateWorkspaceAccess(workspaceId);
+      expect(await status()).toBe(200);
+      // Through the beta alone, a workbook holds 10,000 rows, or what the server says.
+      expect(await limit()).toBe(10_000);
+      process.env.WORKBOOKS_V2_OPEN_BETA_ROW_LIMIT = "2500";
+      expect(await limit()).toBe(2_500);
+      delete process.env.WORKBOOKS_V2_OPEN_BETA_ROW_LIMIT;
+
+      // The rollback in the runbook: switching it off takes the beta away too, at once, here and in running work.
+      expect((await call(OPS, "PUT", path, { features: { workbooks_v2: false } })).json().data.features.workbooks_v2).toBe(false);
+      expect(await status()).toBe(403);
+      expect(await mayWatch(db, workspaceId, u!.id)).toBe(false);
+
+      expect((await call(OPS, "PUT", path, { features: {}, block_workbooks_v2_beta: false })).json().data.features.workbooks_v2).toBe(true);
+      expect(await status()).toBe(200);
+      expect((await call(OPS, "PUT", path, { features: {}, block_workbooks_v2_beta: true })).json().data.features.workbooks_v2).toBe(false);
+
+      // Granted by itself: the full limit, beta or not.
+      expect((await call(OPS, "PUT", path, { features: { workbooks_v2: true } })).statusCode).toBe(200);
+      expect(await limit()).toBe(100_000);
+    } finally {
+      delete process.env.WORKBOOKS_V2_OPEN_BETA;
+      delete process.env.WORKBOOKS_V2_OPEN_BETA_ROW_LIMIT;
+      invalidateWorkspaceAccess(workspaceId);
     }
   });
 
