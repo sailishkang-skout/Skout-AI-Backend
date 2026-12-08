@@ -15,6 +15,7 @@ const maybe = url ? describe : describe.skip;
 /** Tables without workspace_id / tenant_id as of 2026-10-09, each with why that is acceptable. */
 const UNSCOPED: Record<string, string> = {
   workbook_exports: "Child of workbooks: every read joins the workbook in the caller's workspace, and is limited to the person who asked.",
+  account_deletion_requests: "Account-level, not workspace-level: one row per person asking to delete their whole account. Read only by that person (by their own user id) and by COPS staff holding accounts:delete; it outlives the user row, so it cannot hang off a workspace.",
   // The tenant roots and platform-wide reference data.
   tenants: "tenant root",
   workspaces: "tenant root",
