@@ -23,22 +23,17 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cache = new Map<string, { value: WorkspaceAccessState; expires: number }>();
 
 const V2_KEY = `${FEATURE_PREFIX}workbooks_v2`;
-/** Takes the open beta away from one workspace. Platform-managed like every `feature.*` entitlement. */
+/** Takes Workbooks V2 away from one workspace. Platform-managed like every `feature.*` entitlement. */
 export const WORKBOOKS_V2_BLOCKED_KEY = `${FEATURE_PREFIX}workbooks_v2_blocked`;
 
 /**
- * The open beta of Workbooks V2: set on the server (`WORKBOOKS_V2_OPEN_BETA=true`), it gives V2 to every workspace
- * not blocked from it. It archives nobody's old workbooks: only a workspace's own grant does that.
+ * Workbooks V2 is in open beta: every workspace has it unless blocked from it. A workspace's own grant is still told
+ * apart ("granted"), because only that archives its old workbooks and lifts the beta's row limit.
  */
-export function workbooksV2OpenBeta(): boolean {
-  return process.env.WORKBOOKS_V2_OPEN_BETA === "true";
-}
-
-/** From a workspace's stored switches: its own grant, or the open beta unless it is blocked. */
 function workbooksV2From(rows: ReadonlyArray<{ key: string; value: unknown }>): "granted" | "beta" | null {
   const isTrue = (key: string) => rows.some((r) => r.key === key && r.value === true);
   if (isTrue(V2_KEY)) return "granted";
-  return workbooksV2OpenBeta() && !isTrue(WORKBOOKS_V2_BLOCKED_KEY) ? "beta" : null;
+  return isTrue(WORKBOOKS_V2_BLOCKED_KEY) ? null : "beta";
 }
 
 /** How a workspace has Workbooks V2 right now, read afresh: for work that must stop as soon as it is switched off. */

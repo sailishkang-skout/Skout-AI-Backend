@@ -16,6 +16,7 @@ import {
   type CrmPushResult,
   type ExportReport,
 } from "../services/workbook-activity.service.js";
+import { switchWorkbooksV2Off } from "../test/workbooks-v2-off.js";
 
 /** WB2-016: what a workbook's activity log records, and who may read it. */
 const base = loadEnv();
@@ -55,6 +56,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 activity log", () => {
     const [m] = await db.select().from(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, u!.id));
     await db.update(schema.workspaces).set({ accessStatus: "active" }).where(eq(schema.workspaces.id, m!.workspaceId));
     if (opts.flag !== false) await setEntitlement(m!.workspaceId, "feature.workbooks_v2", true);
+    else await switchWorkbooksV2Off(db, m!.workspaceId);
     return { email, userId: u!.id, workspaceId: m!.workspaceId, ip, headers: { "x-stub-user-email": email } };
   }
 
@@ -823,7 +825,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 activity log", () => {
       expect((await call(await colleague(owner, ["enrichment:read"]), "GET", `/${wb}/activity`)).statusCode).toBe(200);
       expect((await call(await colleague(owner, ["enrichment:capture"]), "GET", `/${wb}/activity`)).statusCode).toBe(403);
       expect((await call(await colleague(owner, []), "GET", `/${wb}/activity`)).statusCode).toBe(403);
-      await setEntitlement(owner.workspaceId, "feature.workbooks_v2", false);
+      await switchWorkbooksV2Off(db, owner.workspaceId);
       expect((await call(owner, "GET", `/${wb}/activity`)).statusCode).toBe(403);
       const anonymous = await buildApp({ ...base, LOG_LEVEL: "fatal", OPENSEARCH_URL: undefined, CLERK_SECRET_KEY: "sk_test_unused", CLERK_JWT_ISSUER: "https://clerk.example.test" });
       try {

@@ -6,6 +6,7 @@ import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
 import { withFailingCellInserts } from "../test/failing-cell-inserts.js";
+import { switchWorkbooksV2Off } from "../test/workbooks-v2-off.js";
 
 /**
  * WB2-022: pasted blocks and typed rows, through the real routes against a real database. Typing a new row uses the
@@ -545,7 +546,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 paste and type", () => {
       const b = await workbook(theirs, [{ name: "A" }]);
       await refused(paste(mine, b.id, [b.col.A!], [["x"]]), 404, "NOT_FOUND");
       await refused(paste(theirs, MISSING, [b.col.A!], [["x"]]), 404, "NOT_FOUND");
-      await setEntitlement(theirs.workspaceId, "feature.workbooks_v2", false);
+      await switchWorkbooksV2Off(db, theirs.workspaceId);
       expect((await paste(theirs, b.id, [b.col.A!], [["x"]])).statusCode).toBe(403);
       await setEntitlement(theirs.workspaceId, "feature.workbooks_v2", true);
       expect((await call(theirs, "DELETE", `/${b.id}`)).statusCode).toBe(200);

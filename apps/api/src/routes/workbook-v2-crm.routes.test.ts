@@ -17,6 +17,7 @@ import { saveHubSpotTokens } from "../services/crm-export.runner.js";
 import { createHubSpotCredentialsStore } from "../services/hubspot-credentials.store.js";
 import { buildHubSpotAuthorizeUrl, resetHubSpotRateLimitState } from "../services/hubspot.client.js";
 import { getCrmConnector } from "../services/crm-connector.registry.js";
+import { switchWorkbooksV2Off } from "../test/workbooks-v2-off.js";
 
 /**
  * WB2-023: importing HubSpot contacts and companies, through the real routes against a real database. HubSpot is the
@@ -1039,7 +1040,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRM import", () => {
         await refused(res, 403, "CRM_NOT_AVAILABLE");
       }
       await setEntitlement(u.workspaceId, "feature.crm", true);
-      await setEntitlement(u.workspaceId, "feature.workbooks_v2", false);
+      await switchWorkbooksV2Off(db, u.workspaceId);
       expect((await preview(u, b.id)).statusCode).toBe(403);
     });
   });

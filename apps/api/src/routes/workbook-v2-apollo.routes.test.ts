@@ -13,6 +13,7 @@ import { FakeApollo, type FakeApolloCall } from "../test/fake-apollo.js";
 import { importStorage } from "../services/workbook-import-storage.js";
 import { runImportJob } from "../services/workbook-import-runner.js";
 import { crmAccess } from "../services/workbook-crm-access.js";
+import { switchWorkbooksV2Off } from "../test/workbooks-v2-off.js";
 
 /**
  * WB2-024: importing saved Apollo contacts, through the real routes against a real database. Apollo is the stand-in in
@@ -960,7 +961,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 Apollo import", () => {
       saved(u, 2);
       await setEntitlement(u.workspaceId, "feature.crm", false);
       expect((await imported(u, b.id)).counts.imported).toBe(2);
-      await setEntitlement(u.workspaceId, "feature.workbooks_v2", false);
+      await switchWorkbooksV2Off(db, u.workspaceId);
       expect((await preview(u, b.id)).statusCode).toBe(403);
       expect((await call(u, "GET", `/${b.id}/apollo-source`)).statusCode).toBe(403);
     });

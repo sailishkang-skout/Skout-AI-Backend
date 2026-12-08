@@ -5,6 +5,7 @@ import { createDb, schema } from "@skout/db";
 import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
+import { switchWorkbooksV2Off } from "../test/workbooks-v2-off.js";
 
 /** WB2-013: the Columns API through the real routes against a real database. */
 const base = loadEnv();
@@ -48,6 +49,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 columns routes", () => {
     const [m] = await db.select().from(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, u!.id));
     await db.update(schema.workspaces).set({ accessStatus: "active" }).where(eq(schema.workspaces.id, m!.workspaceId));
     if (opts.flag !== false) await setEntitlement(m!.workspaceId, "feature.workbooks_v2", true);
+    else await switchWorkbooksV2Off(db, m!.workspaceId);
     return { email, userId: u!.id, workspaceId: m!.workspaceId, ip, headers: { "x-stub-user-email": email } };
   }
 
@@ -1007,7 +1009,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 columns routes", () => {
     it("is switched off unless the workspace has Workbooks V2, and needs a signed-in user", async () => {
       const { owner, wb, column } = await victim();
       const before = await snapshot(wb);
-      await setEntitlement(owner.workspaceId, "feature.workbooks_v2", false);
+      await switchWorkbooksV2Off(db, owner.workspaceId);
       for (const [method, path, body] of attempts(wb, column.id)) expect((await call(owner, method, path, body)).statusCode, `${method} ${path}`).toBe(403);
       const anonymous = await buildApp({ ...base, LOG_LEVEL: "fatal", OPENSEARCH_URL: undefined, CLERK_SECRET_KEY: "sk_test_unused", CLERK_JWT_ISSUER: "https://clerk.example.test" });
       try {

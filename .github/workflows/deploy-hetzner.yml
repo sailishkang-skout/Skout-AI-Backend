@@ -173,12 +173,6 @@ jobs:
           ENV_WARMUP_TOOL_POLICY: ${{ secrets.ENV_WARMUP_TOOL_POLICY }}
           # Security review F-6: encrypts the stored copy of each public API key. Its own secret, never in ENV_API.
           API_KEY_ENCRYPTION_KEY: ${{ secrets.API_KEY_ENCRYPTION_KEY }}
-          # Workbooks V2 open beta: on only while this environment variable is exactly "true".
-          WORKBOOKS_V2_OPEN_BETA: ${{ vars.WORKBOOKS_V2_OPEN_BETA }}
-          WORKBOOKS_V2_OPEN_BETA_ROW_LIMIT: ${{ vars.WORKBOOKS_V2_OPEN_BETA_ROW_LIMIT }}
-          # Workbooks V2 runs that spend Data Credits. "shared" needs the billing owner's approval first
-          # (docs/api/workbooks-v2-billing.md, "Before production").
-          WORKBOOK_CREDIT_HOLDS: ${{ vars.WORKBOOK_CREDIT_HOLDS }}
         run: |
           set -euo pipefail
           umask 077
@@ -190,9 +184,6 @@ jobs:
           write api "$ENV_API"
           [ -n "$API_KEY_ENCRYPTION_KEY" ] || { echo "secret API_KEY_ENCRYPTION_KEY is empty or missing" >&2; exit 1; }
           printf 'API_KEY_ENCRYPTION_KEY=%s\n' "$API_KEY_ENCRYPTION_KEY" >> deploy/hetzner/env/api.env
-          if [ "$WORKBOOKS_V2_OPEN_BETA" = true ]; then echo 'WORKBOOKS_V2_OPEN_BETA=true' >> deploy/hetzner/env/api.env; fi
-          if [[ "$WORKBOOKS_V2_OPEN_BETA_ROW_LIMIT" =~ ^[0-9]+$ ]]; then echo "WORKBOOKS_V2_OPEN_BETA_ROW_LIMIT=$WORKBOOKS_V2_OPEN_BETA_ROW_LIMIT" >> deploy/hetzner/env/api.env; fi
-          if [ "$WORKBOOK_CREDIT_HOLDS" = shared ]; then echo 'WORKBOOK_CREDIT_HOLDS=shared' >> deploy/hetzner/env/api.env; fi
           write crm "$ENV_CRM"
           write ai "$ENV_AI"
           write web "$ENV_WEB"

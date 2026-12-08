@@ -24,6 +24,8 @@ Written for: the release owner, the engineers who enable workspaces, and whoever
 
 ## How access works
 
+**Superseded in part by the open beta** (`docs/ops/workbooks-v2-flag.md`): the code now gives V2 to every workspace unless blocked. The gates below are unchanged, and none of them is recorded here as met by that.
+
 - Switch: entitlement `feature.workbooks_v2`, one workspace at a time. **Off unless a row says `true`.** Details: `docs/ops/workbooks-v2-flag.md`.
 - Turn on or off (COPS write permission and an `Idempotency-Key`; audited as `access.features_changed`):
 

@@ -346,17 +346,21 @@ export async function copsAccessRoutes(app: FastifyInstance, opts: { db: Db; dep
       const parsed = featuresSchema.safeParse(request.body ?? {});
       if (!parsed.success) return invalid(reply, ctx.requestId, parsed.error);
       const before = (await loadWorkspaceAccess(db, request.params.id)).features;
-      if (parsed.data.features.workbooks_v2 && !(await legacyWorkbooksArchived(db, request.params.id)) && !parsed.data.accept_old_workbooks_read_only && (await wouldStrandOldWorkbooks(db, request.params.id, app.config.NODE_ENV, app.config.WORKBOOK_CREDIT_HOLDS))) {
+      // Every workspace shows Workbooks V2 as on in its open beta, and a screen that saves all its switches sends that
+      // back. Beside other switches, an unchanged value decides nothing: it must not grant V2, which archives old workbooks.
+      const features = { ...parsed.data.features };
+      if (features.workbooks_v2 === before.workbooks_v2 && Object.keys(features).length > 1) delete features.workbooks_v2;
+      if (features.workbooks_v2 && !(await legacyWorkbooksArchived(db, request.params.id)) && !parsed.data.accept_old_workbooks_read_only && (await wouldStrandOldWorkbooks(db, request.params.id, app.config.NODE_ENV, app.config.WORKBOOK_CREDIT_HOLDS))) {
         return reply.status(copsErrorStatus("BUSINESS_STATE_CONFLICT")).send(copsErrorBody({ code: "BUSINESS_STATE_CONFLICT", message: STRANDED_MESSAGE, requestId: ctx.requestId }));
       }
       // Switching a workspace off must also take the open beta from it, or switching off would do nothing there.
-      const blocked = parsed.data.block_workbooks_v2_beta ?? (parsed.data.features.workbooks_v2 === undefined ? undefined : !parsed.data.features.workbooks_v2);
+      const blocked = parsed.data.block_workbooks_v2_beta ?? (features.workbooks_v2 === undefined ? undefined : !features.workbooks_v2);
       await db.transaction(async (tx) => {
-        await applyPlanAndFeatures(tx as unknown as Db, request.params.id, { features: parsed.data.features });
+        await applyPlanAndFeatures(tx as unknown as Db, request.params.id, { features });
         if (blocked !== undefined) await new EntitlementsService(tx as unknown as Db).set(request.params.id, WORKBOOKS_V2_BLOCKED_KEY, blocked, "cops");
       });
       invalidateWorkspaceAccess(request.params.id);
-      await auditChange(ctx, request.params.id, "access.features_changed", { features: before }, { features: parsed.data.features, ...(parsed.data.accept_old_workbooks_read_only ? { acceptedOldWorkbooksReadOnly: true } : {}), ...(blocked === undefined ? {} : { workbooksV2BetaBlocked: blocked }) });
+      await auditChange(ctx, request.params.id, "access.features_changed", { features: before }, { features, ...(parsed.data.accept_old_workbooks_read_only ? { acceptedOldWorkbooksReadOnly: true } : {}), ...(blocked === undefined ? {} : { workbooksV2BetaBlocked: blocked }) });
       return { data: await workspaceDetail(request.params.id) };
     })
   );

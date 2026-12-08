@@ -10,6 +10,7 @@ import { CONVERSION_CHUNK, CONVERSION_STALE_MS, runConversionJob, sweepConversio
 import { RetirementRefused, approveRetirement, assertRetirementApproved, retirementStatus, sixMonthsAfter } from "../services/legacy-workbook-retirement.service.js";
 import { runWorkbookRunJob } from "../services/workbook-run.runner.js";
 import { useLegacyConversionQueue } from "../workers/legacy-workbook-conversion.queue.js";
+import { switchWorkbooksV2Off } from "../test/workbooks-v2-off.js";
 
 /** WB2-100 to WB2-102: old workbooks become a read-only archive, are converted for free, and are removed only when allowed. */
 const base = loadEnv();
@@ -58,6 +59,7 @@ describe.skipIf(!hasDatabase)("Legacy workbook archive, conversion and retiremen
   type User = Awaited<ReturnType<typeof user>>;
 
   async function switchV2(workspaceId: string, on: boolean) {
+    if (!on) return switchWorkbooksV2Off(db, workspaceId);
     await db
       .insert(entitlements)
       .values({ workspaceId, key: "feature.workbooks_v2", value: on, source: "test" })
@@ -273,6 +275,18 @@ describe.skipIf(!hasDatabase)("Legacy workbook archive, conversion and retiremen
       expect(made.statusCode, made.body).toBe(201);
       expect((await call(other, "PATCH", `/workbooks/${made.json().id}`, { name: "Renamed" })).statusCode).toBe(200);
       expect((await call(other, "GET", "/workbooks-v2/archive")).statusCode).toBe(403);
+    });
+
+    it("archives nothing for a workspace that has Workbooks V2 only through the open beta", async () => {
+      const other = await user(false);
+      await db.delete(entitlements).where(eq(entitlements.workspaceId, other.workspaceId));
+      invalidateWorkspaceAccess(other.workspaceId);
+      const made = await call(other, "POST", "/workbooks", { name: "Still in use", fields: ["email"] });
+      expect(made.statusCode, made.body).toBe(201);
+      expect((await call(other, "PATCH", `/workbooks/${made.json().id}`, { name: "Renamed" })).statusCode).toBe(200);
+      const archive = await call(other, "GET", "/workbooks-v2/archive");
+      expect(archive.statusCode, archive.body).toBe(200);
+      expect(archive.json().total).toBe(0);
     });
   });
 

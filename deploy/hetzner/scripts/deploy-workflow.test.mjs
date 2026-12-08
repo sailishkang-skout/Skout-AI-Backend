@@ -74,13 +74,3 @@ test("a disk report that fails does not stop a deploy, and a prune that keeps fa
   assert.doesNotMatch(healthy.stdout, /::warning::/);
   assert.notEqual(run("return 1").status, 0);
 });
-
-test("the Workbooks V2 open beta is on only while its environment variable says true", () => {
-  assert.match(workflow, /WORKBOOKS_V2_OPEN_BETA: \$\{\{ vars\.WORKBOOKS_V2_OPEN_BETA \}\}/);
-  assert.match(workflow, /if \[ "\$WORKBOOKS_V2_OPEN_BETA" = true \]; then echo 'WORKBOOKS_V2_OPEN_BETA=true' >> deploy\/hetzner\/env\/api\.env; fi/);
-});
-
-test("Workbooks V2 settings reach the API only with a value the API understands", () => {
-  assert.match(workflow, /if \[\[ "\$WORKBOOKS_V2_OPEN_BETA_ROW_LIMIT" =~ \^\[0-9\]\+\$ \]\]; then/);
-  assert.match(workflow, /if \[ "\$WORKBOOK_CREDIT_HOLDS" = shared \]; then echo 'WORKBOOK_CREDIT_HOLDS=shared' >> deploy\/hetzner\/env\/api\.env; fi/);
-});

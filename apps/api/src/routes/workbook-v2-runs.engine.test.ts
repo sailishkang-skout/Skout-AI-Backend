@@ -26,6 +26,7 @@ import { createProviderThrottle } from "../services/workbook-provider-throttle.j
 import { processRunChunk, startRun, type ChunkOutcome, type EngineDeps } from "../services/workbook-run-engine.js";
 import { createIntegrationService } from "../services/integration.service.js";
 import { RUN_TEST_PROVIDERS, fakeFetch, phoneFor, type FakeProvider } from "../test/workbook-run-providers.js";
+import { switchWorkbooksV2Off } from "../test/workbooks-v2-off.js";
 import { handleWorkbookV2RunJob, sweepWorkbookV2Runs } from "../workers/workbook-run.worker.js";
 import { earlierCells, findReusable } from "../services/workbook-reuse.service.js";
 import { PLAN_WINDOW } from "../services/workbook-run-planner.js";
@@ -201,7 +202,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
   describe("switching Workbooks V2 off mid-run", () => {
     const OFF = "Workbooks V2 is switched off for this workspace.";
     const setSwitch = async (u: User, on: boolean) => {
-      await db.update(entitlements).set({ value: on }).where(and(eq(entitlements.workspaceId, u.workspaceId), eq(entitlements.key, "feature.workbooks_v2")));
+      if (on) await db.update(entitlements).set({ value: true }).where(and(eq(entitlements.workspaceId, u.workspaceId), eq(entitlements.key, "feature.workbooks_v2")));
+      else await switchWorkbooksV2Off(db, u.workspaceId);
       invalidateWorkspaceAccess(u.workspaceId);
     };
 
@@ -1124,16 +1126,10 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
     it("works a run in the open beta for a workspace never switched on itself", async () => {
       const u = await user();
       await db.delete(entitlements).where(and(eq(entitlements.workspaceId, u.workspaceId), eq(entitlements.key, "feature.workbooks_v2")));
-      process.env.WORKBOOKS_V2_OPEN_BETA = "true";
-      try {
-        invalidateWorkspaceAccess(u.workspaceId);
-        const b = await book(u, ["Open"]);
-        await work(u, (await start(u, b)).runId);
-        expect((await cellsOf(b))[0]).toMatchObject({ foundVia: "skout", value: phoneFor("Open") });
-      } finally {
-        delete process.env.WORKBOOKS_V2_OPEN_BETA;
-        invalidateWorkspaceAccess(u.workspaceId);
-      }
+      invalidateWorkspaceAccess(u.workspaceId);
+      const b = await book(u, ["Open"]);
+      await work(u, (await start(u, b)).runId);
+      expect((await cellsOf(b))[0]).toMatchObject({ foundVia: "skout", value: phoneFor("Open") });
     });
 
     it("reuses a company's domain only for the company that was asked about", async () => {
@@ -1571,7 +1567,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
         // Both are open and quiet before the access goes.
         await new Promise((resolve) => setTimeout(resolve, 600));
         if (lost === "role") await db.delete(workspaceMemberRoles).where(and(eq(workspaceMemberRoles.workspaceId, u.workspaceId), eq(workspaceMemberRoles.userId, u.userId)));
-        else await db.update(entitlements).set({ value: false }).where(and(eq(entitlements.workspaceId, u.workspaceId), eq(entitlements.key, "feature.workbooks_v2")));
+        else await switchWorkbooksV2Off(db, u.workspaceId);
         await recordCellChanges(db, b.id, b.column, [b.rows[0]!]);
         const [poll, stream] = await answers;
         expect([poll.statusCode, poll.json().code]).toEqual([403, "ACCESS_REVOKED"]);
