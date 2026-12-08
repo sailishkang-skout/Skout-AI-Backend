@@ -56,7 +56,7 @@ describe("getAiOpsReport", () => {
     expect(r.approvals.byStatus.map((x) => `${x.status}:${x.count}`).sort()).toEqual(["pending:1", "rejected:1"]);
     expect(r.approvals.decisionSeconds.p50).not.toBeNull();
     expect(r.policy).toContainEqual(expect.objectContaining({ actionKey: "sequence.enroll", outcome: "denied", heldBy: "kill_switch", count: 1 }));
-    expect(r.llm.byPurposeModel).toEqual([expect.objectContaining({ purpose: "reply_tag", model: "m1", calls: 2, errors: 1, tokens: 120 })]);
+    expect(r.llm.byFeature).toEqual([expect.objectContaining({ purpose: "reply_tag", feature: "Reply tagging", calls: 2, errors: 1, tokens: 120 })]);
     expect(r.llm.totalCostUsd).toBeCloseTo(0.01);
     expect(r.llm.errorRate).toBe(0.5);
     expect(r.eventSpine.waiting).toBe(1);

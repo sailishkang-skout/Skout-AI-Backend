@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { llmChat, redactPii, REDACTED_PURPOSES } from "./llm-gateway.js";
+import { llmChat, LLM_PURPOSES, redactPii, REDACTED_PURPOSES } from "./llm-gateway.js";
 import { getAiDataProcessingDisclosure } from "./ai-data-processing.js";
 
 describe("redactPii (review §10.3)", () => {
@@ -44,5 +44,16 @@ describe("AI data-processing disclosure", () => {
       expect(f.emailsAndPhonesRedacted).toBe(REDACTED_PURPOSES.has(f.purpose));
     }
     expect(d.retentionDays.llmCalls).toBe(400);
+  });
+
+  it("names no provider, model or vendor, and lists the revenue features computed inside Skout", () => {
+    const d = getAiDataProcessingDisclosure();
+    const text = JSON.stringify(d).toLowerCase();
+    for (const term of ["openrouter", "openai", "anthropic", "gpt", "claude", "model configured", "fenced"]) {
+      expect(text, term).not.toContain(term);
+    }
+    expect(d.features.map((f) => f.purpose).sort()).toEqual([...LLM_PURPOSES].sort());
+    expect(d.features.find((f) => f.purpose === "cro_copilot")?.feature).toBe("CRO Copilot");
+    expect(d.computedInSkout.map((c) => c.feature)).toEqual(expect.arrayContaining(["Deal health", "Forecast", "GTM learning"]));
   });
 });
