@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { searchProspectsRequestSchema } from "@skout/shared";
 import { getStore, InsufficientCreditsError } from "../services/enrichment/index.js";
+import { getWorkspaceIcpVersion } from "../services/icp.service.js";
 import { buildDetailFromSnapshot, createSearchService } from "../services/search.service.js";
 import { buildEntitlementsService } from "../services/entitlements.service.js";
 import {
@@ -126,8 +127,11 @@ export async function searchRoutes(app: FastifyInstance) {
     const workspaceId = requireWorkspaceId(request);
     const cache = createSearchCacheService(app.config);
 
+    // The workspace's ICP version now, so the client can tell a stored score is stale. Never cached.
+    const currentIcpVersion = await getWorkspaceIcpVersion(app.db, workspaceId).catch(() => null);
+
     const cached = await cache.getById(workspaceId, id);
-    if (cached) return reply.send(cached);
+    if (cached) return reply.send({ ...cached, currentIcpVersion });
 
     // Handle case where db might be null (matches other route patterns)
     const svc = createSearchService(app.config, app.db || {} as any);
@@ -145,6 +149,12 @@ export async function searchRoutes(app: FastifyInstance) {
           painPointsRationale: scoreRow.painPointsRationale ?? undefined,
           icpScore: scoreRow.score,
           outreachReadiness: scoreRow.priority ?? undefined,
+          // Score detail (null on rows scored before it was stored).
+          icpVersion: scoreRow.icpVersion ?? null,
+          source: scoreRow.source ?? null,
+          coverage: scoreRow.coverage ?? null,
+          lowConfidence: scoreRow.lowConfidence ?? (scoreRow.coverage == null ? null : scoreRow.coverage < 0.5),
+          dimensions: scoreRow.dimensions ?? null,
         }
       : {};
     if (activation && activation.snapshot && Object.keys(activation.snapshot).length > 0) {
@@ -156,7 +166,7 @@ export async function searchRoutes(app: FastifyInstance) {
         activation.updatedAt
       );
       // Snapshot fields win; backfill blanks from the corpus doc; score fields always included.
-      return reply.send({ ...(osDoc ?? {}), ...stripEmpty(fromSnapshot), ...scoreFields });
+      return reply.send({ ...(osDoc ?? {}), ...stripEmpty(fromSnapshot), ...scoreFields, currentIcpVersion });
     }
 
     const result = await svc.getProspectById(id, workspaceId);
@@ -165,7 +175,7 @@ export async function searchRoutes(app: FastifyInstance) {
     }
     const merged = { ...(result as Record<string, unknown>), ...scoreFields };
     await cache.setById(workspaceId, id, merged);
-    return reply.send(merged);
+    return reply.send({ ...merged, currentIcpVersion });
   });
 }
 

@@ -412,6 +412,10 @@ export class DbStore implements EnrichmentStore {
         priority: score.priority,
         painPoints: score.painPoints,
         painPointsRationale: score.painPointsRationale,
+        icpVersion: score.icpVersion ?? null,
+        source: score.source ?? null,
+        dimensions: score.dimensions ?? null,
+        coverage: score.coverage ?? null,
       })
       .onConflictDoUpdate({
         target: [prospectScores.workspaceId, prospectScores.prospectId],
@@ -421,6 +425,10 @@ export class DbStore implements EnrichmentStore {
           priority: score.priority,
           painPoints: score.painPoints,
           painPointsRationale: score.painPointsRationale,
+          icpVersion: score.icpVersion ?? null,
+          source: score.source ?? null,
+          dimensions: score.dimensions ?? null,
+          coverage: score.coverage ?? null,
           scoredAt: new Date(),
         },
       });
@@ -442,6 +450,7 @@ export class DbStore implements EnrichmentStore {
           painPoints: row.painPoints ?? [],
           painPointsRationale: row.painPointsRationale ?? null,
           scoredAt: row.scoredAt.toISOString(),
+          ...scoreDetail(row),
         }
       : null;
   }
@@ -463,6 +472,7 @@ export class DbStore implements EnrichmentStore {
       painPoints: row.painPoints ?? [],
       painPointsRationale: row.painPointsRationale ?? null,
       scoredAt: row.scoredAt.toISOString(),
+      ...scoreDetail(row),
     }));
   }
 
@@ -594,4 +604,15 @@ export class DbStore implements EnrichmentStore {
       createdAt: row.createdAt.toISOString(),
     };
   }
+}
+
+/** The 0216 score-detail columns; all null on rows scored before them. */
+function scoreDetail(row: typeof prospectScores.$inferSelect) {
+  return {
+    icpVersion: row.icpVersion ?? null,
+    source: row.source ?? null,
+    dimensions: (row.dimensions as Record<string, unknown> | null) ?? null,
+    coverage: row.coverage ?? null,
+    lowConfidence: row.coverage == null ? null : row.coverage < 0.5,
+  };
 }

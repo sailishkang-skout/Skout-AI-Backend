@@ -1569,6 +1569,13 @@
       "when": 1800600010000,
       "tag": "0215_account_deletion_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 230,
+      "version": "7",
+      "when": 1800600011000,
+      "tag": "0216_prospect_scores_detail",
+      "breakpoints": true
     }
   ]
 }

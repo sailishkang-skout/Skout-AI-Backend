@@ -5,7 +5,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { schema } from "@skout/db";
 import { buildEnrichmentService, InsufficientCreditsError, SCORE_CREDIT_COST } from "../services/enrichment/index.js";
 import { getEnrichmentEfficiency } from "../services/analytics.service.js";
-import { getWorkspaceIcp } from "../services/icp.service.js";
+import { getWorkspaceIcp, getWorkspaceIcpVersion } from "../services/icp.service.js";
 import { getAsyncJob } from "../services/async-job.service.js";
 import { personalizeProspect } from "../services/personalize.service.js";
 import { HttpError, errorResponse, requireWorkspaceId } from "../utils/http.js";
@@ -240,7 +240,9 @@ export async function enrichmentRoutes(app: FastifyInstance) {
     const body = z.object({ prospectIds: z.array(z.string()).min(1).max(100) }).parse(request.body ?? {});
     const svc = buildEnrichmentService(app.db, app.config);
     const scores = await svc.lookupScores(workspaceId, body.prospectIds);
-    return reply.send({ scores });
+    // Lets the client flag scores whose icpVersion is behind the workspace's ICP.
+    const currentIcpVersion = await getWorkspaceIcpVersion(app.db, workspaceId);
+    return reply.send({ scores, currentIcpVersion });
   });
 
   app.get("/enrichment/score-jobs/:jobId", async (request, reply) => {

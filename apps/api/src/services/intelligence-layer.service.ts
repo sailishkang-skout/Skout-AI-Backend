@@ -28,9 +28,10 @@ export async function scoreProspectIcp(
   input: ScoreInput,
   icp: IcpConfig,
   timeoutMs: number,
-  openrouterApiKey?: string
-): Promise<ScoreResult> {
-  return scoreProspect(aiServiceUrl, input, icp, timeoutMs, openrouterApiKey);
+  openrouterApiKey?: string,
+  opts?: Parameters<typeof scoreProspect>[5]
+): Promise<ScoreResult & { liveAiCall: boolean }> {
+  return scoreProspect(aiServiceUrl, input, icp, timeoutMs, openrouterApiKey, opts);
 }
 
 // ── Step 6: generate ─────────────────────────────────────────────────────────

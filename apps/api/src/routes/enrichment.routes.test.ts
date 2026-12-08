@@ -368,6 +368,40 @@ describe("enrichment API (strategy §5–§9, Tier 2 activation)", () => {
     expect(body.outreachReadiness).toBeTruthy();
   });
 
+  it("charges nothing for a rules-only score when no AI is configured", async () => {
+    const noAiApp = await buildApp({
+      ...loadEnv(),
+      ...BASE_OVERRIDES,
+      OPENROUTER_API_KEY: undefined as unknown as string,
+      ...buildTestAuthEnv(),
+    });
+    try {
+      const headers = {
+        "x-workspace-id": WORKSPACE,
+        "content-type": "application/json",
+        Authorization: testAuth.bearer,
+      };
+      const before = await noAiApp.inject({ method: "GET", url: "/api/v1/enrichment/credits", headers });
+      const res = await noAiApp.inject({
+        method: "POST",
+        url: "/api/v1/enrichment/score",
+        headers,
+        payload: {
+          prospect: { companyDomain: "acme.com", title: "VP Sales", industry: "Software", employeeCount: 250 },
+          icp: { industries: ["Software"], minEmployees: 50, maxEmployees: 500 },
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as { creditsUsed: number; source: string };
+      expect(body.creditsUsed).toBe(0);
+      expect(body.source).toBe("rules");
+      const after = await noAiApp.inject({ method: "GET", url: "/api/v1/enrichment/credits", headers });
+      expect((after.json() as { balance: number }).balance).toBe((before.json() as { balance: number }).balance);
+    } finally {
+      await noAiApp.close();
+    }
+  });
+
   it("creates a list and bulk-enriches members (§8 user intent trigger)", async () => {
     const create = await app.inject({
       method: "POST",
