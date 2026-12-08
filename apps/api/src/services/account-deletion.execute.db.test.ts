@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { eq, inArray } from "drizzle-orm";
 import { createDb, schema } from "@skout/db";
+import { eraseUserAccountInTx } from "./account-erasure.service.js";
 import { executeApprovedRequest, executeDueDeletions } from "./account-deletion.service.js";
 import type { MailOptions } from "./mail.service.js";
 
@@ -12,8 +13,10 @@ describe.skipIf(!url)("account deletion execution", () => {
   const userIds: string[] = [];
   const workspaceIds: string[] = [];
   const requestIds: string[] = [];
-  const past = () => new Date(Date.now() - 60_000);
-  const future = () => new Date(Date.now() + 86_400_000);
+  // Test rows live in the year 2000 and the sweep runs "as of" 2000-01-02, so it only ever sees them.
+  const past = () => new Date("2000-01-01T00:00:00Z");
+  const future = () => new Date("2000-01-03T00:00:00Z");
+  const asOf = new Date("2000-01-02T00:00:00Z");
 
   async function newUser() {
     const id = randomUUID();
@@ -75,8 +78,8 @@ describe.skipIf(!url)("account deletion execution", () => {
     const ws = await newWorkspace([{ userId: u, role: "owner" }]);
     const id = await newRequest(u, { plan: [{ workspaceId: ws, action: "delete_workspace" }] });
     const sent: MailOptions[] = [];
-    const out = await executeDueDeletions(db, new Date(), { notify: async (m) => void sent.push(m) });
-    expect(out.completed).toBeGreaterThanOrEqual(1);
+    const out = await executeDueDeletions(db, asOf, { notify: async (m) => void sent.push(m) });
+    expect(out).toEqual({ completed: 1, needsReview: 0 });
     const r = await reqRow(id);
     expect(r.status).toBe("completed");
     expect(r.completedAt).not.toBeNull();
@@ -88,7 +91,7 @@ describe.skipIf(!url)("account deletion execution", () => {
   it("skips a request not yet due", async () => {
     const u = await newUser();
     const id = await newRequest(u, { executeAfter: future() });
-    await executeDueDeletions(db, new Date(), { notify: async () => {} });
+    await executeDueDeletions(db, asOf, { notify: async () => {} });
     expect((await reqRow(id)).status).toBe("approved");
     expect((await userRow(u)).status).toBe("active");
   });
@@ -96,7 +99,7 @@ describe.skipIf(!url)("account deletion execution", () => {
   it("skips cancelled requests", async () => {
     const u = await newUser();
     const id = await newRequest(u, { status: "cancelled" });
-    await executeDueDeletions(db, new Date(), { notify: async () => {} });
+    await executeDueDeletions(db, asOf, { notify: async () => {} });
     expect((await reqRow(id)).status).toBe("cancelled");
     expect((await userRow(u)).status).toBe("active");
   });
@@ -155,6 +158,35 @@ describe.skipIf(!url)("account deletion execution", () => {
     expect((await userRow(u)).status).toBe("deleted");
   });
 
+  it("an afterCommit failure leaves the request completed and the user erased", async () => {
+    const u = await newUser();
+    const id = await newRequest(u);
+    const erase = async (d: never, userId: string, ctx: never) => {
+      const r = await eraseUserAccountInTx(d, userId, ctx);
+      return {
+        result: r.result,
+        afterCommit: async () => {
+          throw new Error("redis down");
+        },
+      };
+    };
+    const out = await executeApprovedRequest(db, id, { actorId: null }, { notify: async () => {}, erase: erase as never });
+    expect(out).toBe("completed");
+    expect((await reqRow(id)).status).toBe("completed");
+    expect((await userRow(u)).status).toBe("deleted");
+  });
+
+  it("a failure after erase work rolls the erasure back", async () => {
+    const u = await newUser();
+    const id = await newRequest(u);
+    const erase = async (d: never, userId: string, ctx: never) => {
+      await eraseUserAccountInTx(d, userId, ctx);
+      throw new Error("late failure");
+    };
+    expect(await executeApprovedRequest(db, id, { actorId: null }, { notify: async () => {}, erase: erase as never })).toBe("needs_review");
+    expect((await userRow(u)).status).toBe("active");
+  });
+
   it("two concurrent executions erase once", async () => {
     const u = await newUser();
     const id = await newRequest(u);
@@ -174,9 +206,10 @@ describe.skipIf(!url)("account deletion execution", () => {
     const goodId = await newRequest(good);
     const erase = vi.fn(async (d: never, userId: string, ctx: never) => {
       if (userId === bad) throw new Error("boom");
-      return (await import("./account-erasure.service.js")).eraseUserAccount(d, userId, ctx);
+      return eraseUserAccountInTx(d, userId, ctx);
     });
-    await executeDueDeletions(db, new Date(), { notify: async () => {}, erase: erase as never });
+    const out = await executeDueDeletions(db, asOf, { notify: async () => {}, erase: erase as never });
+    expect(out).toEqual({ completed: 1, needsReview: 1 });
     expect((await reqRow(badId)).status).toBe("needs_review");
     expect((await reqRow(goodId)).status).toBe("completed");
   });

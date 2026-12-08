@@ -3,7 +3,7 @@ import { schema } from "@skout/db";
 import { and, asc, desc, eq, inArray, lte } from "drizzle-orm";
 import { createLogger } from "@skout/observability";
 import { HttpError } from "../utils/http.js";
-import { eraseUserAccount, ownedWorkspaces, type OwnedWorkspace } from "./account-erasure.service.js";
+import { eraseUserAccount, eraseUserAccountInTx, ownedWorkspaces, type OwnedWorkspace } from "./account-erasure.service.js";
 import { buildAccountDeletedEmail, type MailOptions } from "./mail.service.js";
 
 const log = createLogger("account-deletion.service");
@@ -122,8 +122,8 @@ type AccountDeletionStatus = typeof schema.accountDeletionRequests.$inferSelect[
 export interface ExecuteDeps {
   /** Sends a mail best-effort. Failures are logged here and never thrown. */
   notify?: (mail: MailOptions) => Promise<void>;
-  /** Test seam: replace the erase. */
-  erase?: typeof eraseUserAccount;
+  /** Test seam: replace the in-transaction erase. */
+  erase?: typeof eraseUserAccountInTx;
 }
 
 /**
@@ -144,7 +144,7 @@ export async function executeApprovedRequest(
   ctx: { actorId: string | null },
   deps: ExecuteDeps = {}
 ): Promise<AccountDeletionStatus> {
-  const erase = deps.erase ?? eraseUserAccount;
+  const erase = deps.erase ?? eraseUserAccountInTx;
   const outcome = await db.transaction(async (tx) => {
     const [req] = await tx
       .select({ id: schema.accountDeletionRequests.id, userId: schema.accountDeletionRequests.userId, status: schema.accountDeletionRequests.status, plan: schema.accountDeletionRequests.plan })
@@ -152,7 +152,7 @@ export async function executeApprovedRequest(
       .where(eq(schema.accountDeletionRequests.id, requestId))
       .for("update");
     if (!req) throw new HttpError("Deletion request not found.", 404);
-    if (req.status !== "approved") return { status: req.status, email: null as string | null };
+    if (req.status !== "approved") return { status: req.status, email: null as string | null, afterCommit: null as (() => Promise<void>) | null };
 
     const markNeedsReview = async () => {
       const now = new Date();
@@ -160,7 +160,7 @@ export async function executeApprovedRequest(
         .update(schema.accountDeletionRequests)
         .set({ status: "needs_review", updatedAt: now })
         .where(eq(schema.accountDeletionRequests.id, requestId));
-      return { status: "needs_review" as const, email: null as string | null };
+      return { status: "needs_review" as const, email: null as string | null, afterCommit: null as (() => Promise<void>) | null };
     };
 
     if (!req.userId) return markNeedsReview();
@@ -171,8 +171,10 @@ export async function executeApprovedRequest(
     const owned = await ownedWorkspaces(tx as unknown as Db, req.userId);
     if (owned.some((w) => w.memberCount > 1 || !covered.has(w.workspaceId))) return markNeedsReview();
 
+    let afterCommit: () => Promise<void>;
     try {
-      await erase(tx as unknown as Db, req.userId, { actorId: ctx.actorId, requestId });
+      // A savepoint, so a failed erase rolls back its partial work and the outer tx stays usable.
+      ({ afterCommit } = await tx.transaction((sp) => erase(sp as unknown as Db, req.userId!, { actorId: ctx.actorId, requestId })));
     } catch (err) {
       log.warn("account deletion execution failed; moved to needs_review", { requestId, err: (err as Error).message });
       return markNeedsReview();
@@ -182,9 +184,17 @@ export async function executeApprovedRequest(
       .update(schema.accountDeletionRequests)
       .set({ status: "completed", completedAt: now, updatedAt: now })
       .where(eq(schema.accountDeletionRequests.id, requestId));
-    return { status: "completed" as const, email: user.email };
+    return { status: "completed" as const, email: user.email, afterCommit: afterCommit as (() => Promise<void>) | null };
   });
 
+  // Only after the outer commit: cache clean-up (never throws) and the mail (best effort).
+  if (outcome.afterCommit) {
+    try {
+      await outcome.afterCommit();
+    } catch (err) {
+      log.warn("account erasure clean-up failed", { requestId, err: (err as Error).message });
+    }
+  }
   if (outcome.status === "completed" && outcome.email && deps.notify) {
     try {
       await deps.notify(buildAccountDeletedEmail({ to: outcome.email }));

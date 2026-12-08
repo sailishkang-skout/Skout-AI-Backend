@@ -65,7 +65,23 @@ export async function ownedWorkspaces(db: Db, userId: string): Promise<OwnedWork
  * (best effort). Safe to run again: a second call finds nothing left and returns empty lists.
  */
 export async function eraseUserAccount(db: Db, userId: string, ctx: ErasureContext): Promise<ErasureResult> {
-  const result = await db.transaction(async (tx) => {
+  const { result, afterCommit } = await db.transaction((tx) => eraseUserAccountInTx(tx as unknown as Db, userId, ctx));
+  await afterCommit();
+  return result;
+}
+
+/**
+ * All the database work of {@link eraseUserAccount} on the given transaction, nothing else. Returns the
+ * cache clean-up as `afterCommit`; the caller must run it only once its transaction has committed.
+ * `afterCommit` never throws (every step is guarded and logged).
+ */
+export async function eraseUserAccountInTx(
+  db: Db,
+  userId: string,
+  ctx: ErasureContext
+): Promise<{ result: ErasureResult; afterCommit: () => Promise<void> }> {
+  const result = await (async () => {
+    const tx = db;
     // Lock the person so two erasures (or an erasure and a sign-in) run one at a time.
     const [user] = await tx
       .select({ id: schema.users.id, email: schema.users.email })
@@ -213,27 +229,35 @@ export async function eraseUserAccount(db: Db, userId: string, ctx: ErasureConte
     }
 
     return { deletedWorkspaceIds, leftWorkspaceIds, deletedKeyPrefixes };
-  });
+  })();
 
-  // Best effort after commit: the database is already right, so cache clean-up never throws.
-  for (const workspaceId of result.deletedWorkspaceIds) {
-    try {
-      invalidateWorkspaceAccess(workspaceId);
-      await notifyPublicKeyChange({ workspaceId });
-    } catch (err) {
-      log.warn("cache clean-up after account erasure failed", { userId, workspaceId, err: (err as Error).message });
+  const afterCommit = async () => {
+    // Best effort after commit: the database is already right, so cache clean-up never throws.
+    for (const workspaceId of result.deletedWorkspaceIds) {
+      try {
+        invalidateWorkspaceAccess(workspaceId);
+        await notifyPublicKeyChange({ workspaceId });
+      } catch (err) {
+        log.warn("cache clean-up after account erasure failed", { userId, workspaceId, err: (err as Error).message });
+      }
     }
-  }
-  if (result.deletedKeyPrefixes.length > 0) {
-    await notifyPublicKeyChange({ prefixes: result.deletedKeyPrefixes });
-  }
-
-  log.info("account erased", {
-    userId,
-    actorId: ctx.actorId,
-    requestId: ctx.requestId,
-    deletedWorkspaceIds: result.deletedWorkspaceIds,
-    leftWorkspaceIds: result.leftWorkspaceIds,
-  });
-  return { deletedWorkspaceIds: result.deletedWorkspaceIds, leftWorkspaceIds: result.leftWorkspaceIds };
+    if (result.deletedKeyPrefixes.length > 0) {
+      try {
+        await notifyPublicKeyChange({ prefixes: result.deletedKeyPrefixes });
+      } catch (err) {
+        log.warn("public key clean-up after account erasure failed", { userId, err: (err as Error).message });
+      }
+    }
+    log.info("account erased", {
+      userId,
+      actorId: ctx.actorId,
+      requestId: ctx.requestId,
+      deletedWorkspaceIds: result.deletedWorkspaceIds,
+      leftWorkspaceIds: result.leftWorkspaceIds,
+    });
+  };
+  return {
+    result: { deletedWorkspaceIds: result.deletedWorkspaceIds, leftWorkspaceIds: result.leftWorkspaceIds },
+    afterCommit,
+  };
 }
