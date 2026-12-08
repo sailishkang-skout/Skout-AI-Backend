@@ -27,6 +27,8 @@ import { processRunChunk, startRun, type ChunkOutcome, type EngineDeps } from ".
 import { createIntegrationService } from "../services/integration.service.js";
 import { RUN_TEST_PROVIDERS, fakeFetch, phoneFor, type FakeProvider } from "../test/workbook-run-providers.js";
 import { handleWorkbookV2RunJob, sweepWorkbookV2Runs } from "../workers/workbook-run.worker.js";
+import { earlierCells, findReusable } from "../services/workbook-reuse.service.js";
+import { PLAN_WINDOW } from "../services/workbook-run-planner.js";
 import { useWorkbookV2RunQueue } from "../workers/workbook-run.queue.js";
 import { CHANGE_RETENTION_MS, decodeCursor, encodeCursor, pruneCellChanges, recordCellChanges } from "../services/workbook-cell-changes.js";
 import { CHANGE_LIMIT, readChanges } from "../services/workbook-live.service.js";
@@ -43,6 +45,11 @@ vi.mock("../services/enrichment/contact-data.service.js", async (original) => {
 });
 
 const mail = vi.hoisted(() => ({ sent: [] as Array<{ to: string; subject: string; text: string; html: string }>, answer: "send" as "send" | "fail" | "off" }));
+vi.mock("../services/workbook-reuse.service.js", async (original) => {
+  const real = await original<typeof import("../services/workbook-reuse.service.js")>();
+  // Counted: how often a plan sets out to read the workspace's earlier cells.
+  return { ...real, earlierCells: vi.fn(real.earlierCells) };
+});
 vi.mock("../services/mail.service.js", async (original) => ({
   ...(await original<typeof import("../services/mail.service.js")>()),
   sendMail: async (_config: unknown, options: { to: string; subject: string; text: string; html: string }) => {
@@ -1082,6 +1089,36 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
       const v = await user();
       const theirs = await book(v, [{ name: "Ada Lovelace", domain: "acme.com" }]);
       expect((await preview(v, theirs)).rows).toMatchObject({ fromCache: 0, toRun: 1 });
+    });
+
+    it("reads the workspace's earlier cells once for a preview of many windows of rows, not once for each", async () => {
+      const u = await user(100_000);
+      const first = await book(u, [{ name: "Ada Lovelace", domain: "acme.com" }]);
+      await work(u, (await start(u, first)).runId);
+      const people = Array.from({ length: PLAN_WINDOW + 1 }, (_, i) => ({ name: `Person ${i}`, domain: "acme.com" }));
+      // One in the first window of rows and one in the second are people already paid for.
+      people[0] = { name: "Ada Lovelace", domain: "acme.com" };
+      people[PLAN_WINDOW] = { name: "ada lovelace", domain: "ACME.com" };
+      const many = await book(u, people);
+      vi.mocked(earlierCells).mockClear();
+      expect((await preview(u, many)).rows).toMatchObject({ fromCache: 2, toRun: PLAN_WINDOW - 1 });
+      expect(earlierCells).toHaveBeenCalledTimes(1);
+    });
+
+    it("also finds a value paid for after the earlier cells were read, and drops one that has gone since", async () => {
+      const u = await user();
+      const inputs = { fullName: "Ada Lovelace", companyDomain: "acme.com" };
+      const first = await book(u, [{ name: "Ada Lovelace", domain: "acme.com" }]);
+      const earlier = earlierCells(u.workspaceId, "find_phone");
+      const ask = () => findReusable(db, { workspaceId: u.workspaceId, operation: "find_phone", rule: {}, rows: [{ rowId: 1, prospectId: null, inputs }], earlier });
+      expect((await ask()).size).toBe(0);
+      await work(u, (await start(u, first)).runId);
+      // Read before the run: unknown until the run's own chunk says what it stored.
+      expect((await ask()).size).toBe(0);
+      await earlier.add(inputs, { workbookId: first.id, rowId: first.rows[0]!, columnId: first.column });
+      expect((await ask()).get(1)?.value).toBe(phoneFor("Ada"));
+      await db.delete(workbookCells).where(and(eq(workbookCells.workbookId, first.id), eq(workbookCells.columnId, first.column)));
+      expect((await ask()).size).toBe(0);
     });
 
     it("reuses a company's domain only for the company that was asked about", async () => {

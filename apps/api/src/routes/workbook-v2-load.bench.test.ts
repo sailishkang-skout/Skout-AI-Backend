@@ -29,6 +29,9 @@ import { useWorkbookExportQueue } from "../workers/workbook-export.queue.js";
  * LOAD_BENCHMARK_REPORT=<file> writes the results as JSON. LOAD_SECONDS (default 180) is how long the runs are watched.
  * LOAD_ROWS and LOAD_USERS change the size. LOAD_IMPORT=1 also imports a 100,000-row CSV into a second workbook while all
  * of that is going on, and holds it to the import target; the other measurements then include its load.
+ * LOAD_EXPORT_SAMPLES=1 also asks for an export every few seconds throughout, through the real queue, for the p50, p95 and
+ * p99 of acceptance: queued ones (cancelled once accepted) apart from small ones answered for direct download, which are
+ * not queued. Use a long run: 600 seconds gives about 90 samples.
  */
 const base = loadEnv();
 const redisUrl = process.env.WORKBOOK_LOAD_REDIS_URL;
@@ -41,6 +44,9 @@ const PROVIDER_LATENCY_MS = Number(process.env.LOAD_PROVIDER_LATENCY_MS ?? 100);
 const PROVIDER_PER_MINUTE = Number(process.env.LOAD_PROVIDER_PER_MINUTE ?? 3_000);
 const IMPORT = process.env.LOAD_IMPORT === "1";
 const IMPORT_ROWS = 100_000;
+const EXPORT_SAMPLES = process.env.LOAD_EXPORT_SAMPLES === "1";
+/** Creating an export is limited to ten a minute for each caller. */
+const EXPORT_SAMPLE_EVERY_MS = 6_500;
 const TARGETS = { windowP95: 300, queryP95: 1_500, liveP95: 2_000, exportAccepted: EXPORT_ACCEPT_TARGET_MS, overheadPerRow: 50, import: 120_000 };
 
 describe.skipIf(!enabled)("WB2-110 load: three enrichment columns and five users on 100,000 rows", () => {
@@ -283,7 +289,7 @@ describe.skipIf(!enabled)("WB2-110 load: three enrichment columns and five users
       t = performance.now();
       const made = (await api("POST", "/exports", { scope: "all", columnIds: all })).json.data;
       const acceptedMs = performance.now() - t;
-      useWorkbookExportQueue({ ready: async () => true, enqueue: async () => {} });
+      if (!EXPORT_SAMPLES) useWorkbookExportQueue({ ready: async () => true, enqueue: async () => {} });
       await runExportJob(db, config, importStorage(config)!, made.id, true);
       const fileReadyMs = performance.now() - t;
       t = performance.now();
@@ -296,8 +302,34 @@ describe.skipIf(!enabled)("WB2-110 load: three enrichment columns and five users
       return { firstRowsMs: Math.round(firstRowsMs), acceptedMs: Math.round(acceptedMs), fileReadyMs: Math.round(fileReadyMs), downloadFirstByteMs: Math.round(downloadFirstByteMs), megabytes: Number((bytes / 1024 / 1024).toFixed(1)) };
     })();
 
-    const [, exported, imported] = await Promise.all([Promise.all([...Array.from({ length: USERS }, (_, n) => user(n)), watch(), restart(), sample()]), exporting, importing]);
+    // Acceptance only, many times over: every row, or the rows a sort and a search give, through the real queue.
+    const accepting = (async () => {
+      if (!EXPORT_SAMPLES) return null;
+      const accepted: Record<"queued" | "direct", number[]> = { queued: [], direct: [] };
+      // After the one export above, so that the two do not share a minute's limit at the start.
+      await new Promise((resolve) => setTimeout(resolve, Math.min(60_000, (SECONDS * 1_000) / 3)));
+      useWorkbookExportQueue(null);
+      const columnIds = [col.firstName!, col.lastName!, col.company!, col.workEmail!];
+      const kinds = [{ scope: "all" }, { scope: "all", sort: [{ columnId: col.company!, direction: "asc" }] }, { scope: "filtered", search: "Labs" }];
+      for (let i = 0; Date.now() < until; i++) {
+        const began = performance.now();
+        try {
+          const made = await api("POST", "/exports", { ...kinds[i % kinds.length], columnIds });
+          // Over 10,000 rows is queued and emailed; fewer is ready at once, with nothing to cancel.
+          const queued = made.json.data.delivery === "email";
+          accepted[queued ? "queued" : "direct"].push(made.ms);
+          if (queued) await api("POST", `/exports/${made.json.data.id}/cancel`, {});
+        } catch (error) {
+          errors.push(String(error).slice(0, 200));
+        }
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, EXPORT_SAMPLE_EVERY_MS - (performance.now() - began))));
+      }
+      return { queued: stats(accepted.queued), direct: stats(accepted.direct) };
+    })();
+
+    const [, exported, imported, acceptance] = await Promise.all([Promise.all([...Array.from({ length: USERS }, (_, n) => user(n)), watch(), restart(), sample()]), exporting, importing, accepting]);
     if (imported) report.import = imported;
+    if (acceptance) report.exportAcceptance = acceptance;
     for (const id of runs) await api("POST", `/runs/${id}/cancel`, {});
     // Let the workers finish the rows they hold.
     await new Promise((resolve) => setTimeout(resolve, 5_000));
@@ -358,6 +390,7 @@ describe.skipIf(!enabled)("WB2-110 load: three enrichment columns and five users
       largestRequestP95: { target: TARGETS.queryP95, measured: latency.heavy!.p95, pass: latency.heavy!.p95 < TARGETS.queryP95 },
       liveP95: { target: TARGETS.liveP95, measured: live.p95, pass: live.p95 < TARGETS.liveP95 },
       exportAccepted: { target: TARGETS.exportAccepted, measured: exported.acceptedMs, pass: exported.acceptedMs < TARGETS.exportAccepted },
+      ...(acceptance ? { exportQueuedP99: { target: TARGETS.exportAccepted, measured: acceptance.queued.p99, pass: acceptance.queued.n > 0 && acceptance.queued.p99 < TARGETS.exportAccepted } } : {}),
       ...(imported ? { importMs: { target: TARGETS.import, measured: imported.ms, pass: imported.status === "completed" && imported.ms < TARGETS.import } } : {}),
     };
 

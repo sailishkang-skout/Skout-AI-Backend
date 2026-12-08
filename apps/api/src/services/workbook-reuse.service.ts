@@ -73,6 +73,87 @@ export function personKey(inputs: ColumnInputs | undefined): string | null {
 /** Operations whose value belongs to a person, so an unlinked row needs to be the same person to reuse it. */
 const ABOUT_A_PERSON: ReadonlySet<EnrichmentOperation> = new Set(["find_email", "find_phone", "linkedin_profile"]);
 
+/** What a lookup asked: the person, the address or the company. Null when the inputs say too little to match anything. */
+function askedKey(operation: EnrichmentOperation, inputs: ColumnInputs | undefined): string | null {
+  const text = (role: keyof ColumnInputs) => String(inputs?.[role] ?? "").trim().toLowerCase();
+  if (ABOUT_A_PERSON.has(operation)) return personKey(inputs);
+  if (operation === "verify_email") return text("email") || null;
+  if (operation === "company_domain") return text("companyName") || null;
+  return text("companyDomain") || text("companyName") ? JSON.stringify([text("companyDomain"), text("companyName")]) : null;
+}
+
+/** A value Skout or the workspace's own key fetched, recently enough: a copy of a copy would never grow old. */
+const paidSince = (since: Date) => [
+  eq(workbookCells.state, "found"),
+  sql`(${workbookCells.foundVia} = 'skout' OR ${workbookCells.foundVia} LIKE 'own_key:%')`,
+  sql`${workbookCells.internalProvenance} ->> 'retrievedAt' >= ${since.toISOString()}`,
+];
+
+interface Where {
+  workbookId: string;
+  rowId: number;
+  columnId: string;
+}
+
+/** The newest cells kept for one question: far more than a column's rule could turn down. */
+const PER_KEY = 20;
+
+/**
+ * Where the workspace's paid cells are, by what each asked. Read once, then shared by every lookup given the same
+ * object: a run's preview asks about 500 rows at a time, and reading the cells again for each 500 made starting a run on
+ * 100,000 rows take minutes (WB2-110). The read names the workspace's workbooks, so it touches only their partitions of
+ * `workbook_cells`, which is shared by every workspace and has no index but its key.
+ */
+export function earlierCells(workspaceId: string, operation: EnrichmentOperation) {
+  let read: Promise<Map<string, Where[]>> | null = null;
+  const load = async (db: Db, since: Date) => {
+    const columns = await db
+      .select({ workbookId: workbookColumns.workbookId, columnId: workbookColumns.id })
+      .from(workbookColumns)
+      .innerJoin(workbooks, and(eq(workbooks.id, workbookColumns.workbookId), eq(workbooks.workspaceId, workspaceId)))
+      .where(and(eq(workbookColumns.type, "enrichment"), eq(workbookColumns.operation, operation)));
+    const byKey = new Map<string, Where[]>();
+    if (!columns.length) return byKey;
+    const cells = await db
+      .select({ workbookId: workbookCells.workbookId, rowId: workbookCells.rowId, columnId: workbookCells.columnId, inputs: sql<ColumnInputs>`${workbookCells.internalProvenance} -> 'inputs'` })
+      .from(workbookCells)
+      .where(
+        and(
+          inArray(workbookCells.workbookId, [...new Set(columns.map((c) => c.workbookId))]),
+          inArray(workbookCells.columnId, columns.map((c) => c.columnId)),
+          sql`${workbookCells.internalProvenance} -> 'inputs' IS NOT NULL`,
+          ...paidSince(since)
+        )
+      )
+      .orderBy(sql`${workbookCells.internalProvenance} ->> 'retrievedAt' DESC`);
+    for (const { inputs, ...at } of cells) {
+      const key = askedKey(operation, inputs);
+      if (key === null) continue;
+      const kept = byKey.get(key);
+      if (!kept) byKey.set(key, [at]);
+      else if (kept.length < PER_KEY) kept.push(at);
+    }
+    return byKey;
+  };
+  return {
+    byKey(db: Db, since: Date) {
+      read ??= load(db, since).catch((error) => {
+        read = null;
+        throw error;
+      });
+      return read;
+    },
+    /** A value paid for after the read, so that a later row of the same person is not charged for it again. */
+    async add(inputs: ColumnInputs, at: Where) {
+      if (!read) return;
+      const byKey = await read.catch(() => null);
+      const key = askedKey(operation, inputs);
+      if (byKey && key !== null) byKey.set(key, [at, ...(byKey.get(key) ?? [])].slice(0, PER_KEY));
+    },
+  };
+}
+export type EarlierCells = ReturnType<typeof earlierCells>;
+
 /** Whether a stored email is good enough for the column's rule. */
 const emailPasses = (verification: string, rule: ReuseRule) =>
   (rule.mustBeValid ?? true) ? verification === "valid" || (verification === "catch_all" && Boolean(rule.acceptCatchAll)) : verification !== "invalid";
@@ -82,7 +163,7 @@ const fromStored = (stored: ReusableValue): Reused => ({ value: stored.value, ve
 /** Looks up many rows of one column at once. Rows with nothing to reuse are absent. */
 export async function findReusable(
   db: Db,
-  input: { workspaceId: string; operation: EnrichmentOperation; rule: ReuseRule; rows: ReuseRow[] },
+  input: { workspaceId: string; operation: EnrichmentOperation; rule: ReuseRule; rows: ReuseRow[]; earlier?: EarlierCells },
   now = new Date()
 ): Promise<Map<number, Reused>> {
   const out = new Map<number, Reused>();
@@ -147,69 +228,80 @@ export async function findReusable(
     }
   }
 
-  const left = [...rows.filter((r) => !out.has(r.rowId)), ...unlinked];
-  if (!left.length) return out;
-  const leftLinked = [...new Set(left.flatMap((r) => (r.prospectId ? [r.prospectId] : [])))];
-  // Unlinked rows: earlier cells asked about the same domain, company, address or profile, narrowed further below.
-  const asked = (role: keyof ColumnInputs) => sql`lower(${workbookCells.internalProvenance} -> 'inputs' ->> ${role})`;
-  const values = (role: keyof ColumnInputs, key: (v: string) => string) => [...new Set(unlinked.flatMap((r) => (r.inputs[role]?.trim() ? [key(r.inputs[role]!)] : [])))];
-  const byQuestion = [
-    ...(values("companyDomain", domainOf).length ? [sql`${asked("companyDomain")} IN ${sql`(${sql.join(values("companyDomain", domainOf).map((v) => sql`${v}`), sql`, `)})`}`] : []),
-    ...(values("linkedinUrl", (v) => v.trim().toLowerCase()).length ? [sql`${asked("linkedinUrl")} IS NOT NULL`] : []),
-    ...(values("email", (v) => v.trim().toLowerCase()).length ? [sql`${asked("email")} IN ${sql`(${sql.join(values("email", (v) => v.trim().toLowerCase()).map((v) => sql`${v}`), sql`, `)})`}`] : []),
-    ...(values("companyName", nameKey).length ? [sql`${asked("companyName")} IN ${sql`(${sql.join(values("companyName", nameKey).map((v) => sql`${v}`), sql`, `)})`}`] : []),
-  ];
-  const which = [
-    ...(leftLinked.length ? [inArray(workbookRows.prospectId, leftLinked)] : []),
-    ...(unlinked.length && byQuestion.length ? [sql`(${sql.join(byQuestion, sql` OR `)})`] : []),
-  ];
-  if (!which.length) return out;
-  const earlier = await db
-    .select({
-      prospectId: workbookRows.prospectId,
-      value: workbookCells.value,
-      verification: workbookCells.verification,
-      provenance: workbookCells.internalProvenance,
-      config: workbookColumns.config,
-    })
-    .from(workbookRows)
-    .innerJoin(workbooks, eq(workbooks.id, workbookRows.workbookId))
-    .innerJoin(workbookColumns, and(eq(workbookColumns.workbookId, workbookRows.workbookId), eq(workbookColumns.type, "enrichment"), eq(workbookColumns.operation, operation)))
-    .innerJoin(workbookCells, and(eq(workbookCells.workbookId, workbookRows.workbookId), eq(workbookCells.rowId, workbookRows.id), eq(workbookCells.columnId, workbookColumns.id)))
+  const leftLinked = rows.filter((r) => !out.has(r.rowId));
+  /** Whether a stored cell's value is good enough for this column. */
+  const passes = (cell: EarlierCell, row: ReuseRow): boolean => {
+    if (cell.value === null) return false;
+    if (operation === "find_email") return emailPasses(cell.verification ?? "unverified", rule);
+    if (operation === "find_phone") return (rule.phoneTypes?.length ?? 2) > 1;
+    // A verdict is about one address, a company's data or domain about the company that was asked about.
+    const asked = (cell.provenance as { inputs?: ColumnInputs } | null)?.inputs;
+    const sameAs = (...roles: Array<keyof ColumnInputs>) => asked !== undefined && roles.every((role) => same(asked[role] ?? "", row.inputs[role] ?? ""));
+    if (operation === "verify_email") return sameAs("email");
+    if (operation === "company_domain") return sameAs("companyName");
+    if (operation === "company_data" && !sameAs("companyDomain", "companyName")) return false;
+    return Boolean(rule.fields?.every((f) => (cell.value as Record<string, unknown>)[f] !== undefined));
+  };
+  const copy = (row: ReuseRow, cell: EarlierCell | undefined) => {
+    if (!cell) return;
+    out.set(row.rowId, {
+      value: cell.value,
+      verification: cell.verification,
+      provenance: { reusedFrom: "workbook_cell", observedAt: (cell.provenance as { retrievedAt?: string }).retrievedAt, original: cell.provenance },
+    });
+  };
+  const newestFirst = sql`${workbookCells.internalProvenance} ->> 'retrievedAt' DESC`;
+  const content = { value: workbookCells.value, verification: workbookCells.verification, provenance: workbookCells.internalProvenance };
+
+  // Rows linked to a prospect: that prospect's rows are found by their own index.
+  if (leftLinked.length) {
+    const cells = await db
+      .select({ prospectId: workbookRows.prospectId, ...content })
+      .from(workbookRows)
+      .innerJoin(workbooks, eq(workbooks.id, workbookRows.workbookId))
+      .innerJoin(workbookColumns, and(eq(workbookColumns.workbookId, workbookRows.workbookId), eq(workbookColumns.type, "enrichment"), eq(workbookColumns.operation, operation)))
+      .innerJoin(workbookCells, and(eq(workbookCells.workbookId, workbookRows.workbookId), eq(workbookCells.rowId, workbookRows.id), eq(workbookCells.columnId, workbookColumns.id)))
+      .where(and(eq(workbooks.workspaceId, workspaceId), inArray(workbookRows.prospectId, [...new Set(leftLinked.map((r) => r.prospectId))]), ...paidSince(since)))
+      .orderBy(newestFirst);
+    const byProspect = new Map<string, typeof cells>();
+    for (const cell of cells) byProspect.set(cell.prospectId!, [...(byProspect.get(cell.prospectId!) ?? []), cell]);
+    for (const row of leftLinked) copy(row, byProspect.get(row.prospectId)?.find((cell) => passes(cell, row)));
+  }
+
+  // Unlinked rows: earlier cells that asked the same question, whoever asked it.
+  const asking = unlinked.flatMap((row) => {
+    const key = askedKey(operation, row.inputs);
+    return key === null ? [] : [{ row, key }];
+  });
+  if (!asking.length) return out;
+  const byKey = await (input.earlier ?? earlierCells(workspaceId, operation)).byKey(db, since);
+  const places = [...new Set(asking.map((a) => a.key))].flatMap((key) => byKey.get(key) ?? []);
+  if (!places.length) return out;
+  const id = (at: Pick<Where, "rowId" | "columnId">) => `${at.rowId}:${at.columnId}`;
+  // Read again as they are now: a cell edited, replaced or erased since then no longer counts.
+  const cells = await db
+    .select({ rowId: workbookCells.rowId, columnId: workbookCells.columnId, ...content })
+    .from(workbookCells)
     .where(
       and(
-        eq(workbooks.workspaceId, workspaceId),
-        which.length === 1 ? which[0] : sql`(${sql.join(which, sql` OR `)})`,
-        eq(workbookCells.state, "found"),
-        // A value Skout fetched or the workspace's own key did; a copy of a copy would never grow old.
-        sql`(${workbookCells.foundVia} = 'skout' OR ${workbookCells.foundVia} LIKE 'own_key:%')`,
-        sql`${workbookCells.internalProvenance} ->> 'retrievedAt' >= ${since.toISOString()}`
+        inArray(workbookCells.workbookId, [...new Set(places.map((p) => p.workbookId))]),
+        inArray(workbookCells.rowId, [...new Set(places.map((p) => p.rowId))]),
+        inArray(workbookCells.columnId, [...new Set(places.map((p) => p.columnId))]),
+        ...paidSince(since)
       )
-    )
-    .orderBy(sql`${workbookCells.internalProvenance} ->> 'retrievedAt' DESC`);
-  for (const row of left) {
-    const mine = row.prospectId === null ? personKey(row.inputs) : null;
-    const cell = earlier.find((c) => {
-      if (c.value === null) return false;
-      const theirs = (c.provenance as { inputs?: ColumnInputs } | null)?.inputs;
-      if (row.prospectId !== null ? c.prospectId !== row.prospectId : ABOUT_A_PERSON.has(operation) && personKey(theirs) !== mine) return false;
-      if (operation === "find_email") return emailPasses(c.verification ?? "unverified", rule);
-      if (operation === "find_phone") return (rule.phoneTypes?.length ?? 2) > 1;
-      // A verdict is about one address, a company's data or domain about the company that was asked about.
-      const asked = (c.provenance as { inputs?: ColumnInputs } | null)?.inputs;
-      const sameAs = (...roles: Array<keyof ColumnInputs>) => asked !== undefined && roles.every((role) => same(asked[role] ?? "", row.inputs[role] ?? ""));
-      if (operation === "verify_email") return sameAs("email");
-      if (operation === "company_domain") return sameAs("companyName");
-      if (operation === "company_data" && !sameAs("companyDomain", "companyName")) return false;
-      return Boolean(rule.fields?.every((f) => (c.value as Record<string, unknown>)[f] !== undefined));
-    });
-    if (cell) {
-      out.set(row.rowId, {
-        value: cell.value,
-        verification: cell.verification,
-        provenance: { reusedFrom: "workbook_cell", observedAt: (cell.provenance as { retrievedAt?: string }).retrievedAt, original: cell.provenance },
-      });
-    }
+    );
+  const found = new Map(cells.map((cell) => [id(cell), cell]));
+  for (const { row, key } of asking) {
+    const cell = (byKey.get(key) ?? [])
+      .map((at) => found.get(id(at)))
+      .find((c) => c !== undefined && askedKey(operation, (c.provenance as { inputs?: ColumnInputs } | null)?.inputs) === key && passes(c, row));
+    copy(row, cell);
   }
   return out;
+}
+
+interface EarlierCell {
+  value: unknown;
+  verification: string | null;
+  provenance: Record<string, unknown> | null;
 }

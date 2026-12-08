@@ -1,0 +1,411 @@
+{
+  "environment": {
+    "postgres": "PostgreSQL 16.15 (Debian 16.15-1.pgdg13+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+    "shared_buffers": "512MB",
+    "work_mem": "4MB",
+    "rows": 100000,
+    "cells": 2000000,
+    "columns": 23,
+    "node": "v24.12.0",
+    "cpus": 8,
+    "users": 5,
+    "seconds": 600,
+    "providerLatencyMs": 100,
+    "providerPerMinute": 3000
+  },
+  "overhead": {
+    "rows": 1000,
+    "msPerRow": 19.2,
+    "targetMs": 50,
+    "pass": true
+  },
+  "runStartMs": {
+    "column1": 15883,
+    "column2": 18985,
+    "column3": 19304
+  },
+  "exportAcceptance": {
+    "queued": {
+      "n": 56,
+      "p50": 71,
+      "p95": 371,
+      "p99": 632,
+      "max": 632
+    },
+    "direct": {
+      "n": 28,
+      "p50": 1628,
+      "p95": 4256,
+      "p99": 4614,
+      "max": 4614
+    }
+  },
+  "users": {
+    "latency": {
+      "window": {
+        "n": 2438,
+        "p50": 65,
+        "p95": 229,
+        "p99": 514,
+        "max": 1288
+      },
+      "sort": {
+        "n": 366,
+        "p50": 456,
+        "p95": 1067,
+        "p99": 1522,
+        "max": 3085
+      },
+      "filter": {
+        "n": 365,
+        "p50": 673,
+        "p95": 1410,
+        "p99": 2338,
+        "max": 2708
+      },
+      "search": {
+        "n": 365,
+        "p50": 721,
+        "p95": 1566,
+        "p99": 2306,
+        "max": 3340
+      },
+      "heavy": {
+        "n": 121,
+        "p50": 1139,
+        "p95": 2268,
+        "p99": 2659,
+        "max": 3604
+      }
+    },
+    "errors": 0,
+    "firstErrors": []
+  },
+  "live": {
+    "n": 21955,
+    "p50": 251,
+    "p95": 547,
+    "p99": 720,
+    "max": 1527,
+    "batches": 1062,
+    "resyncs": 0
+  },
+  "export": {
+    "firstRowsMs": 181,
+    "acceptedMs": 216,
+    "fileReadyMs": 5135,
+    "downloadFirstByteMs": 36,
+    "megabytes": 7.9
+  },
+  "runs": {
+    "seconds": 613,
+    "rowsProcessed": 15938,
+    "perColumn": [
+      4902,
+      5616,
+      5420
+    ],
+    "rowsPerSecond": 26,
+    "providerCalls": 15170,
+    "peakCallsInACalendarMinute": 1924,
+    "peakCallsInAny60Seconds": 1957,
+    "providerLimitPerMinute": 3000,
+    "progress": [
+      {
+        "at": 59,
+        "done": [
+          500,
+          220,
+          0
+        ]
+      },
+      {
+        "at": 30515,
+        "done": [
+          721,
+          441,
+          200
+        ]
+      },
+      {
+        "at": 60897,
+        "done": [
+          1088,
+          791,
+          400
+        ]
+      },
+      {
+        "at": 91436,
+        "done": [
+          1396,
+          1181,
+          700
+        ]
+      },
+      {
+        "at": 121817,
+        "done": [
+          1700,
+          1434,
+          1010
+        ]
+      },
+      {
+        "at": 152616,
+        "done": [
+          1900,
+          1671,
+          1256
+        ]
+      },
+      {
+        "at": 183196,
+        "done": [
+          2085,
+          1900,
+          1461
+        ]
+      },
+      {
+        "at": 213902,
+        "done": [
+          2400,
+          2246,
+          1760
+        ]
+      },
+      {
+        "at": 244430,
+        "done": [
+          2697,
+          2500,
+          2051
+        ]
+      },
+      {
+        "at": 275115,
+        "done": [
+          2950,
+          2772,
+          2300
+        ]
+      },
+      {
+        "at": 305629,
+        "done": [
+          3253,
+          3100,
+          2641
+        ]
+      },
+      {
+        "at": 336249,
+        "done": [
+          3600,
+          3444,
+          2963
+        ]
+      },
+      {
+        "at": 366852,
+        "done": [
+          3916,
+          3726,
+          3300
+        ]
+      },
+      {
+        "at": 397704,
+        "done": [
+          4234,
+          4000,
+          3550
+        ]
+      },
+      {
+        "at": 428918,
+        "done": [
+          4388,
+          4168,
+          3700
+        ]
+      },
+      {
+        "at": 459934,
+        "done": [
+          4638,
+          4400,
+          3939
+        ]
+      },
+      {
+        "at": 490418,
+        "done": [
+          4900,
+          4701,
+          4101
+        ]
+      },
+      {
+        "at": 521959,
+        "done": [
+          5087,
+          4882,
+          4300
+        ]
+      },
+      {
+        "at": 553975,
+        "done": [
+          5251,
+          5000,
+          4544
+        ]
+      },
+      {
+        "at": 585203,
+        "done": [
+          5472,
+          5200,
+          4755
+        ]
+      }
+    ]
+  },
+  "integrity": {
+    "foundCellsChecked": 15938,
+    "wrongValues": 0,
+    "charges": 16876,
+    "chargedCells": 16876,
+    "reconciliationFindings": [],
+    "answeredLeft": 13
+  },
+  "topQueries": [
+    {
+      "total_ms": 323899,
+      "calls": 393,
+      "mean_ms": 824.2,
+      "query": "SELECT r.id, count(*) OVER ()::int AS matched FROM workbook_rows r WHERE r.workbook_id = $1::uuid AND r.id IN ( SELECT x.row_id FROM workbook_cells x WHERE x.workbook_id = $2::uuid AND jsonb_typeof(x.value) IN ($6, $7, $"
+    },
+    {
+      "total_ms": 244153,
+      "calls": 365,
+      "mean_ms": 668.9,
+      "query": "SELECT r.id, count(*) OVER ()::int AS matched FROM workbook_rows r LEFT JOIN workbook_cells f0 ON f0.workbook_id = $1::uuid AND f0.row_id = r.id AND f0.column_id = $2::uuid LEFT JOIN workbook_cells s0 ON s0.workbook_id ="
+    },
+    {
+      "total_ms": 183028,
+      "calls": 34099,
+      "mean_ms": 5.4,
+      "query": "select \"balance\" from \"credit_balances\" where \"credit_balances\".\"workspace_id\" = $1 for update"
+    },
+    {
+      "total_ms": 145687,
+      "calls": 121,
+      "mean_ms": 1204,
+      "query": "SELECT r.id, count(*) OVER ()::int AS matched FROM workbook_rows r LEFT JOIN workbook_cells s0 ON s0.workbook_id = $1::uuid AND s0.row_id = r.id AND s0.column_id = $2::uuid LEFT JOIN workbook_cells s1 ON s1.workbook_id ="
+    },
+    {
+      "total_ms": 97453,
+      "calls": 220,
+      "mean_ms": 443,
+      "query": "SELECT r.id FROM workbook_rows r LEFT JOIN workbook_cells s0 ON s0.workbook_id = $1::uuid AND s0.row_id = r.id AND s0.column_id = $2::uuid WHERE r.workbook_id = $3::uuid ORDER BY (jsonb_typeof((CASE WHEN NOT (s0.value IS"
+    },
+    {
+      "total_ms": 66102,
+      "calls": 146,
+      "mean_ms": 452.8,
+      "query": "SELECT r.id FROM workbook_rows r LEFT JOIN workbook_cells s0 ON s0.workbook_id = $1::uuid AND s0.row_id = r.id AND s0.column_id = $2::uuid WHERE r.workbook_id = $3::uuid ORDER BY (jsonb_typeof((CASE WHEN NOT (s0.value IS"
+    },
+    {
+      "total_ms": 37557,
+      "calls": 2497,
+      "mean_ms": 15,
+      "query": "SELECT r.id FROM workbook_rows r WHERE r.workbook_id = $1::uuid ORDER BY r.position ASC, r.id ASC LIMIT $2 OFFSET $3"
+    },
+    {
+      "total_ms": 35965,
+      "calls": 1,
+      "mean_ms": 35965.1,
+      "query": "with named as ( select workspace_id, split_part(reference_id, $3, $4) as workbook_id, split_part(reference_id, $5, $6) as row_id, split_part(reference_id, $7, $8) as column_id from credit_transactions t where reference_i"
+    },
+    {
+      "total_ms": 33258,
+      "calls": 3582,
+      "mean_ms": 9.3,
+      "query": "select \"workbook_id\", \"row_id\", \"column_id\", \"value\", \"state\", \"confidence\", \"credits_charged\", \"found_via\", \"verification\", \"error_code\", \"details\", \"updated_at\" from \"workbook_cells\" where (\"workbook_cells\".\"workbook_i"
+    },
+    {
+      "total_ms": 15290,
+      "calls": 16889,
+      "mean_ms": 0.9,
+      "query": "update \"workbook_run_rows\" set \"status\" = $1, \"result\" = $2, \"updated_at\" = $3 where (\"workbook_run_rows\".\"run_id\" = $4 and \"workbook_run_rows\".\"row_id\" = $5 and \"workbook_run_rows\".\"status\" <> $6)"
+    },
+    {
+      "total_ms": 14525,
+      "calls": 117,
+      "mean_ms": 124.1,
+      "query": "select run_id, count(*) filter (where status = $4)::int as n from workbook_run_rows where run_id in ($1,$2,$3) group by run_id"
+    },
+    {
+      "total_ms": 8584,
+      "calls": 4871,
+      "mean_ms": 1.8,
+      "query": "insert into \"auth_identities\" (\"id\", \"user_id\", \"provider\", \"provider_subject\", \"email_at_link\", \"email_verified_at\", \"created_at\", \"last_used_at\") values (default, $1, $2, $3, $4, $5, default, $6) on conflict (\"provider"
+    },
+    {
+      "total_ms": 6535,
+      "calls": 1200,
+      "mean_ms": 5.4,
+      "query": "select \"workbook_cells\".\"row_id\", \"workbook_cells\".\"value\", \"workbook_columns\".\"type\", \"workbook_columns\".\"operation\", \"workbook_columns\".\"config\" from \"workbook_cells\" inner join \"workbook_columns\" on (\"workbook_columns"
+    },
+    {
+      "total_ms": 5897,
+      "calls": 50975,
+      "mean_ms": 0.1,
+      "query": "insert into \"credit_balances\" (\"workspace_id\", \"balance\", \"updated_at\") values ($1, $2, default) on conflict do nothing"
+    },
+    {
+      "total_ms": 4510,
+      "calls": 16889,
+      "mean_ms": 0.3,
+      "query": "insert into \"provider_cost_events\" (\"id\", \"workspace_id\", \"api_key_id\", \"request_id\", \"source\", \"provider\", \"operation\", \"outcome\", \"credential_source\", \"units\", \"cost_micros\", \"latency_ms\", \"error_message\", \"created_at\""
+    }
+  ],
+  "memory": {
+    "peakRssMB": 751
+  },
+  "targets": {
+    "window200p95": {
+      "target": 300,
+      "measured": 229,
+      "pass": true
+    },
+    "sortFilterSearchP95": {
+      "target": 1500,
+      "measured": 1566,
+      "pass": false
+    },
+    "largestRequestP95": {
+      "target": 1500,
+      "measured": 2268,
+      "pass": false
+    },
+    "liveP95": {
+      "target": 2000,
+      "measured": 547,
+      "pass": true
+    },
+    "exportAccepted": {
+      "target": 5000,
+      "measured": 216,
+      "pass": true
+    },
+    "exportQueuedP99": {
+      "target": 5000,
+      "measured": 632,
+      "pass": true
+    }
+  }
+}
