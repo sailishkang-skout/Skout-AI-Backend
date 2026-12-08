@@ -9,6 +9,17 @@
 	header_up x-skout-public-origin https://{host}
 }
 
+# For /api/*: the user's address as the website sent it (used only with the shared secret), and never the headers.
+(edge_client) {
+	header_up X-Forwarded-For {header.X-Skout-Client-Ip}
+	header_up -X-Skout-Edge-Secret
+	header_up -X-Skout-Client-Ip
+}
+(no_edge_client) {
+	header_up -X-Skout-Edge-Secret
+	header_up -X-Skout-Client-Ip
+}
+
 # Certificates are issued automatically for this host (needs the DNS A record and ports 80/443 open).
 {$PUBLIC_HOST} {
 	# PAPI-001 / public API PRD §9.3. www.skoutai.io/api/public/* is rewritten here by the website (Vercel).
@@ -38,15 +49,39 @@
 	}
 
 	@crm path /api/v1/crm/health /api/v1/companies* /api/v1/contacts* /api/v1/deals* /api/v1/pipelines* /api/v1/tasks* /api/v1/activities* /api/v1/meetings* /api/v1/dashboard/overview* /api/v1/dashboard/switching-cost* /api/v1/dashboard/cro-summary* /api/v1/dashboard/pipeline-velocity* /api/v1/audit-logs* /api/v1/promotion-candidates* /api/v1/dashboard/stale-deals* /api/v1/dashboard/missing-stakeholder* /api/v1/dashboard/disengagement-flags* /api/v1/dashboard/renewal-risk-flags* /api/v1/dashboard/expansion-signal-flags* /api/v1/retention-rules* /api/v1/buying-committee*
+	# The app at www.skoutai.io/app is proxied by the website (Vercel) too, so for /api/* the peer is Vercel and
+	# every user would share its address (rate limits, audit logs, the IP a new API key is allowed from). The website
+	# sends the user's address with the shared secret; only then does it become X-Forwarded-For. A browser calling
+	# this host directly keeps its own address. Either way the two headers never reach the services.
 	handle @crm {
-		reverse_proxy crm:3002 {
-			import proxy
+		@edge_crm header X-Skout-Edge-Secret {$EDGE_SHARED_SECRET}
+		handle @edge_crm {
+			reverse_proxy crm:3002 {
+				import proxy
+				import edge_client
+			}
+		}
+		handle {
+			reverse_proxy crm:3002 {
+				import proxy
+				import no_edge_client
+			}
 		}
 	}
 
 	handle /api/* {
-		reverse_proxy api:3001 {
-			import proxy
+		@edge_api header X-Skout-Edge-Secret {$EDGE_SHARED_SECRET}
+		handle @edge_api {
+			reverse_proxy api:3001 {
+				import proxy
+				import edge_client
+			}
+		}
+		handle {
+			reverse_proxy api:3001 {
+				import proxy
+				import no_edge_client
+			}
 		}
 	}
 
