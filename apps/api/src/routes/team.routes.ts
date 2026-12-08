@@ -2,7 +2,7 @@ import { canGrantOpsAccess } from "../services/ops-access.service.js";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { schema } from "@skout/db";
-import { createTeamService } from "../services/team.service.js";
+import { createTeamService, transferOwnership } from "../services/team.service.js";
 import { sendMail, buildInviteEmail } from "../services/mail.service.js";
 import { errorResponse, HttpError } from "../utils/http.js";
 import { enforcePermission } from "@skout/auth";
@@ -62,6 +62,35 @@ export async function teamRoutes(app: FastifyInstance) {
       return reply.send({ data: updated });
     }
   );
+
+  // POST /team/transfer-ownership — hand the workspace to another member; the caller becomes admin (owner only)
+  app.post<{ Body: { toUserId?: string } }>("/team/transfer-ownership", async (request, reply) => {
+    if (!request.workspaceId || !request.userId) return reply.code(401).send(errorResponse("Unauthorized", 401));
+    if (request.role !== "owner") return reply.code(403).send(errorResponse("Requires role: owner", 403));
+    if (!app.db) return reply.code(500).send(errorResponse("Database not available", 500));
+    const toUserId = request.body?.toUserId;
+    if (typeof toUserId !== "string" || !UUID.test(toUserId)) {
+      return reply.code(400).send(errorResponse("toUserId must be a user id", 400));
+    }
+    await shadowCheckTeamManage(request.workspaceId, request.userId, "transfer-ownership");
+    await transferOwnership(app.db, {
+      workspaceId: request.workspaceId,
+      fromUserId: request.userId,
+      toUserId,
+      actorId: request.userId,
+    });
+    await writeCopsAudit(app.db, {
+      tenantId: request.workspaceId,
+      actor: { type: "user", id: request.userId },
+      entityType: "workspace",
+      entityId: request.workspaceId,
+      action: "team.ownership_transferred",
+      after: { workspaceId: request.workspaceId, fromUserId: request.userId, toUserId },
+      correlationId: resolveCorrelationId(request.headers["x-request-id"]),
+      sourceChannel: "api",
+    });
+    return reply.send({ data: { ok: true } });
+  });
 
   // POST /team/members/:userId/deactivate | /reactivate — turn sign-in off or on (owner or admin), with a reason.
   for (const [path, status] of [["deactivate", "deactivated"], ["reactivate", "active"]] as const) {
