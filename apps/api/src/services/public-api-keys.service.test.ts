@@ -245,6 +245,27 @@ maybe("public API key service (Postgres)", () => {
     await db.delete(schema.users).where(eq(schema.users.id, fresh!.id));
   });
 
+  it("counts a verified sign-in email as active, whatever users.is_active says, and never a blocked user (ADD-3)", async () => {
+    // Live test, 2026-12-08: nothing sets users.is_active, so every user created after the backfill was refused.
+    await db.update(schema.users).set({ isActive: false }).where(eq(schema.users.id, userId));
+    const identity = { userId, provider: "password", providerSubject: `papi021-${ws}`, emailAtLink: `papi021-${ws.slice(0, 8)}@test.com` };
+    try {
+      await db.insert(schema.authIdentities).values({ ...identity, emailVerifiedAt: null });
+      await expect(create({ type: "live" })).rejects.toMatchObject({ statusCode: 403, message: "user_not_active" });
+
+      await db.update(schema.authIdentities).set({ emailVerifiedAt: new Date() }).where(eq(schema.authIdentities.providerSubject, identity.providerSubject));
+      expect((await getAddonStatus(db, ws, userId)).liveKeyBlock).toBeNull();
+      const live = await create({ type: "live" });
+      await revokePublicApiKey(db, actor(), live.id, "cleanup");
+
+      await db.update(schema.users).set({ isBlocked: true }).where(eq(schema.users.id, userId));
+      await expect(create({ type: "live" })).rejects.toMatchObject({ statusCode: 403, message: "user_not_active" });
+    } finally {
+      await db.update(schema.users).set({ isActive: true, isBlocked: false }).where(eq(schema.users.id, userId));
+      await db.delete(schema.authIdentities).where(eq(schema.authIdentities.providerSubject, identity.providerSubject));
+    }
+  });
+
   it("refuses to work without a pepper", async () => {
     await expect(verifyPublicApiKey(db, { ...cfg, pepper: undefined }, "x")).rejects.toMatchObject({ statusCode: 503 });
   });

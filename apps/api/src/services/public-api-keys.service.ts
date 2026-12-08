@@ -4,11 +4,12 @@ import { schema, type Db } from "@skout/db";
 import { digestsEqual, hmacSha256Hex, newKeyPrefix, newKeySecret } from "../lib/api-key-crypto.js";
 import { HttpError } from "../utils/http.js";
 import { liveKeyBlock } from "./public-api-addon.service.js";
+import { isActiveApiUser } from "./api-user-active.service.js";
 import { notifyPublicKeyChange, type CachedKey } from "../lib/public-key-cache.js";
 import { signatureMatches, type SignedAuthorization } from "../public-api/signing.js";
 import { decryptApiKeyCopy, encryptApiKeyCopy, processKeyEncryptionRing, type KeyEncryptionRing } from "../public-api/key-encryption.js";
 
-const { apiKeys, workspaceApiSettings, auditLogs, users } = schema;
+const { apiKeys, workspaceApiSettings, auditLogs } = schema;
 
 /**
  * Public API keys (PAPI-021, public API PRD KEY-1 to KEY-10, D8).
@@ -332,14 +333,9 @@ async function assertCanCreate(db: Db, workspaceId: string, type: ApiKeyType, us
     });
   }
   // ADD-3: live keys need an active user (verified email). Test keys don't.
-  if (type === "live" && !(await isActiveUser(db, userId))) {
+  if (type === "live" && !(await isActiveApiUser(db, userId))) {
     throw new HttpError("user_not_active", 403, { message: "Verify your email address to create live keys. Test keys work meanwhile." });
   }
-}
-
-async function isActiveUser(db: Db, userId: string): Promise<boolean> {
-  const [row] = await db.select({ isActive: users.isActive }).from(users).where(eq(users.id, userId)).limit(1);
-  return row?.isActive === true;
 }
 
 async function auditKey(

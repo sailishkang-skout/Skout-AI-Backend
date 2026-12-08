@@ -7,6 +7,7 @@ import {
   SUBSCRIPTION_ENTITLEMENT_KEY,
 } from "./cops-subscription-access.js";
 import { notifyPublicKeyChange } from "../lib/public-key-cache.js";
+import { isActiveApiUser } from "./api-user-active.service.js";
 
 type ApiAddonRequestStatus = schema.ApiAddonRequestStatus;
 const {
@@ -36,7 +37,7 @@ export type LiveKeyBlock =
   | "workspace_suspended"
   /** Trial or early-access workspace that hasn't bought credits and has no CustomerOps override (ADD-4). */
   | "live_access_not_enabled"
-  /** The member asking hasn't verified their email (users.is_active false), ADD-3. Per user, not per workspace. */
+  /** The member asking hasn't verified their email (isActiveApiUser), ADD-3. Per user, not per workspace. */
   | "user_not_active";
 
 export interface AddonStatus {
@@ -138,14 +139,7 @@ export async function getAddonStatus(
     .orderBy(desc(apiTermsAcceptances.acceptedAt))
     .limit(1);
   let block: LiveKeyBlock | null = await liveKeyBlock(db, workspaceId);
-  if (!block && userId) {
-    const [u] = await db
-      .select({ isActive: users.isActive })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-    if (u?.isActive !== true) block = "user_not_active";
-  }
+  if (!block && userId && !(await isActiveApiUser(db, userId))) block = "user_not_active";
   const enabled = Boolean(settings?.addonEnabled);
   return {
     enabled,

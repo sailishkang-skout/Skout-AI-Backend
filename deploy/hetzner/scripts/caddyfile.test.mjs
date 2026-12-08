@@ -84,3 +84,32 @@ test("Caddy refuses upgrade requests to the web app, and only to it", () => {
   assert.match(web, /@upgrade header Upgrade \*\n\t\trespond @upgrade 400\n/);
   assert.equal(caddy.match(/@upgrade/g).length, 2, "one matcher and its response: nothing else is refused");
 });
+
+function block(opening) {
+  const start = caddy.indexOf(opening);
+  assert.ok(start > 0, `Caddyfile has no \`${opening}\``);
+  let depth = 0;
+  for (let i = caddy.indexOf("{", start); i < caddy.length; i++) {
+    if (caddy[i] === "{") depth++;
+    else if (caddy[i] === "}" && --depth === 0) return caddy.slice(start, i + 1);
+  }
+  throw new Error(`unclosed ${opening}`);
+}
+
+test("the app's /api/* and CRM calls take the user's address from the website only with the edge secret", () => {
+  // Live test 2026-12-08: behind the website's proxy every user had Vercel's address (a new key's allowlist,
+  // rate limits, audit logs).
+  for (const [opening, name] of [["handle /api/* {", "edge_api"], ["handle @crm {", "edge_crm"]]) {
+    const body = block(opening);
+    assert.ok(body.includes("@" + name + " header X-Skout-Edge-Secret {$EDGE_SHARED_SECRET}"), opening);
+    const edgeHandle = body.indexOf("handle @" + name + " {");
+    assert.ok(edgeHandle > 0 && body.indexOf("import edge_client", edgeHandle) > edgeHandle, opening);
+    assert.match(body, /handle \{[\s\S]*?import no_edge_client/, opening);
+  }
+  const edge = block("(edge_client) {");
+  assert.match(edge, /header_up X-Forwarded-For \{header\.X-Skout-Client-Ip\}/);
+  for (const snippet of [edge, block("(no_edge_client) {")]) {
+    assert.match(snippet, /header_up -X-Skout-Edge-Secret/);
+    assert.match(snippet, /header_up -X-Skout-Client-Ip/);
+  }
+});
