@@ -90,4 +90,33 @@ describe("scoreFit", () => {
     );
     expect(r.factors.geography.score).toBe(0);
   });
+  it("empty ICP lists fall back to onboarding answers", () => {
+    const sen = scoreFit(
+      { prospectId: P, title: "Sales Manager" },
+      { seniorities: [], onboarding: { people: { seniorities: ["manager"] } } },
+    );
+    expect(sen.factors.seniority).toMatchObject({ counted: true, score: 100 });
+    const geo = scoreFit(
+      { prospectId: P, country: "India" },
+      { countries: [], onboarding: { icp: { countries: ["IN"] } } },
+    );
+    expect(geo.factors.geography).toMatchObject({ counted: true, score: 100 });
+    const ind = scoreFit(
+      { prospectId: P, industry: "Software" },
+      { industries: [], onboarding: { icp: { industries: ["Software"] } } },
+    );
+    expect(ind.factors.industry).toMatchObject({ counted: true, score: 100 });
+    const title = scoreFit(
+      { prospectId: P, title: "Head of Engineering" },
+      { titles: [], onboarding: { people: { departments: ["Engineering"] } } },
+    );
+    expect(title.factors.title).toMatchObject({ counted: true, score: 100 });
+  });
+
+  it("NaN or negative employee counts are unknown", () => {
+    for (const n of [Number.NaN, -5]) {
+      const r = scoreFit({ prospectId: P, employeeCount: n }, { minEmployees: 50, maxEmployees: 500 });
+      expect(r.factors.company_size).toMatchObject({ counted: false, explanation: "Company size unknown" });
+    }
+  });
 });

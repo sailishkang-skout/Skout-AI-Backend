@@ -17,6 +17,8 @@ export interface FactorResult {
   score: number;
   matched: boolean;
   counted: boolean;
+  /** The ICP constrains this factor (counted or unknown); drives coverage. */
+  constrained: boolean;
   explanation: string;
 }
 
@@ -49,19 +51,30 @@ const KEYWORD_BONUS = 20;
 
 const clean = (xs: string[] | undefined): string[] => (xs ?? []).filter((x) => !isMissing(x)).map((x) => x.trim());
 
-const notInIcp = (): FactorResult => ({ score: 0, matched: false, counted: false, explanation: "Not in your ICP" });
+const notInIcp = (): FactorResult => ({ score: 0, matched: false, counted: false, constrained: false, explanation: "Not in your ICP" });
 const unknown = (k: FactorKey): FactorResult => ({
   score: 0,
   matched: false,
   counted: false,
+  constrained: true,
   explanation: `${LABELS[k]} unknown`,
 });
 const counted = (score: number, explanation: string): FactorResult => ({
   score,
   matched: score >= 60,
   counted: true,
+  constrained: true,
   explanation,
 });
+
+/** An empty or all-missing list counts as unset, so the onboarding fallback applies. */
+const firstNonEmpty = (...lists: (string[] | undefined)[]): string[] => {
+  for (const l of lists) {
+    const c = clean(l);
+    if (c.length) return c;
+  }
+  return [];
+};
 
 function scoreTitle(input: FitInput, icp: IcpConfig, sim?: number): FactorResult {
   const keywords = clean(icp.keywords);
@@ -95,7 +108,7 @@ function scoreTitle(input: FitInput, icp: IcpConfig, sim?: number): FactorResult
 }
 
 function scoreSeniority(input: FitInput, icp: IcpConfig): FactorResult {
-  const raw = clean(icp.seniorities ?? icp.onboarding?.people?.seniorities);
+  const raw = firstNonEmpty(icp.seniorities, icp.onboarding?.people?.seniorities);
   const targets = raw.map((s) => toSeniorityId(s)).filter((s): s is SeniorityId => !!s);
   if (!targets.length) return notInIcp();
   const have = toSeniorityId(input.seniority) ?? seniorityFromTitle(input.title);
@@ -110,7 +123,7 @@ function scoreSeniority(input: FitInput, icp: IcpConfig): FactorResult {
 }
 
 function scoreIndustry(input: FitInput, icp: IcpConfig, sim?: number): FactorResult {
-  const targets = clean(icp.industries ?? icp.onboarding?.icp?.industries);
+  const targets = firstNonEmpty(icp.industries, icp.onboarding?.icp?.industries);
   if (!targets.length) return notInIcp();
   if (isMissing(input.industry)) return unknown("industry");
   let score = Math.max(...targets.map((t) => industrySimilarity(t, input.industry!)));
@@ -145,7 +158,9 @@ function scoreSize(input: FitInput, icp: IcpConfig): FactorResult {
       .filter((r): r is [number, number] => !!r);
   }
   if (!ranges.length) return notInIcp();
-  if (input.employeeCount == null) return unknown("company_size");
+  if (input.employeeCount == null || !Number.isFinite(input.employeeCount) || input.employeeCount < 0) {
+    return unknown("company_size");
+  }
   const n = input.employeeCount;
   const score = Math.max(...ranges.map(([lo, hi]) => sizeScore(n, lo, hi)));
   const explanation =
@@ -155,7 +170,7 @@ function scoreSize(input: FitInput, icp: IcpConfig): FactorResult {
 
 function scoreGeography(input: FitInput, icp: IcpConfig): FactorResult {
   const targets = new Set(
-    clean(icp.countries ?? icp.onboarding?.icp?.countries)
+    firstNonEmpty(icp.countries, icp.onboarding?.icp?.countries)
       .map((c) => toIso2(c))
       .filter((c): c is string => !!c),
   );
@@ -184,8 +199,7 @@ export function scoreFit(input: FitInput, icp: IcpConfig, similarity?: Similarit
   let sum = 0;
   for (const k of Object.keys(factors) as FactorKey[]) {
     const f = factors[k];
-    // Constrained = in the ICP (counted, or unknown rather than "Not in your ICP").
-    if (f.counted || f.explanation !== "Not in your ICP") constrainedWeight += WEIGHTS[k];
+    if (f.constrained) constrainedWeight += WEIGHTS[k];
     if (f.counted) {
       countedWeight += WEIGHTS[k];
       sum += WEIGHTS[k] * f.score;
