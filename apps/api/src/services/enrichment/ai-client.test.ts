@@ -63,7 +63,7 @@ describe("scoreLocally", () => {
     expect(result.icpScore).toBeGreaterThanOrEqual(0);
     expect(result.icpScore).toBeLessThanOrEqual(100);
     expect(["strong", "medium", "weak"]).toContain(result.icpBand);
-    expect(result.source).toBe("heuristic");
+    expect(result.source).toBe("rules");
     expect(result.dimensions).toBeDefined();
   });
 
@@ -90,7 +90,8 @@ describe("scoreLocally", () => {
   it("marks company_size unmatched when outside range", () => {
     const result = scoreLocally({ ...baseInput, employeeCount: 50000 }, baseIcp);
     expect(result.dimensions.company_size.matched).toBe(false);
-    expect(result.dimensions.company_size.score).toBe(20);
+    expect(result.dimensions.company_size.score).toBe(0);
+    expect(result.dimensions.company_size.counted).toBe(true);
   });
 
   it("scores intent from signals with a boost for strong buying signals (R5.2)", () => {
@@ -111,10 +112,12 @@ describe("scoreLocally", () => {
     expect(result.dimensions.signals.matched).toBe(false);
   });
 
-  it("baseline icpScore is 40 with no ICP", () => {
+  it("scores 50 with low confidence when the ICP constrains nothing", () => {
     const result = scoreLocally({ prospectId: "bare-001" });
-    expect(result.source).toBe("heuristic");
-    expect(result.icpScore).toBe(40);
+    expect(result.source).toBe("rules");
+    expect(result.icpScore).toBe(50);
+    expect(result.lowConfidence).toBe(true);
+    expect(result.coverage).toBe(0);
   });
 
   it("includes all six expected dimension keys", () => {
@@ -136,7 +139,7 @@ describe("scoreLocally", () => {
 
   it("outreachReadiness is not_qualified for fully mismatched prospect", () => {
     const result = scoreLocally(
-      { prospectId: "bad-fit", industry: "Retail", country: "AU", seniority: "intern", employeeCount: 2 },
+      { prospectId: "bad-fit", title: "Intern", industry: "Retail", country: "AU", seniority: "intern", employeeCount: 2 },
       { industries: ["Software"], countries: ["US"], seniorities: ["c_level"], minEmployees: 100, maxEmployees: 1000 }
     );
     expect(result.icpScore).toBeLessThan(40);
@@ -160,19 +163,19 @@ describe("scoreLocally", () => {
 describe("scoreProspect — fallback routing", () => {
   it("returns heuristic when no aiServiceUrl and no key", async () => {
     const result = await scoreProspect(undefined, baseInput, baseIcp);
-    expect(result.source).toBe("heuristic");
+    expect(result.source).toBe("rules");
   });
 
   it("returns heuristic when aiServiceUrl is unreachable (ECONNREFUSED)", async () => {
     const result = await scoreProspect("http://localhost:19999", baseInput, baseIcp, 300);
-    expect(result.source).toBe("heuristic");
+    expect(result.source).toBe("rules");
     expect(result.prospectId).toBe("test-001");
   });
 
   it("returns heuristic when Python service returns non-200", async () => {
     mockPythonService({}, false);
     const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000);
-    expect(result.source).toBe("heuristic");
+    expect(result.source).toBe("rules");
   });
 
   it("returns heuristic when Python service JSON is unparseable", async () => {
@@ -181,7 +184,7 @@ describe("scoreProspect — fallback routing", () => {
       json: vi.fn().mockRejectedValue(new SyntaxError("Unexpected token")),
     }));
     const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000);
-    expect(result.source).toBe("heuristic");
+    expect(result.source).toBe("rules");
   });
 });
 
@@ -213,7 +216,7 @@ describe("scoreProspect — Python service path", () => {
     expect(result.icpScore).toBe(82);
     expect(result.icpBand).toBe("strong");
     expect(result.intentScore).toBe(50);
-    expect(result.source).toBe("llm");
+    expect(result.source).toBe("rules+llm");
     expect(result.painPoints).toEqual(["scaling"]);
     expect(result.dimensions.industry.score).toBe(90);
     expect(result.dimensions.seniority.matched).toBe(true);
@@ -265,7 +268,7 @@ describe("scoreProspect — OpenRouter LLM path", () => {
     });
 
     const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
-    expect(result.source).toBe("llm");
+    expect(result.source).toBe("rules+llm");
     expect(result.icpScore).toBe(78);
     expect(result.intentScore).toBe(50);
     expect(result.painPoints).toContain("hiring");
@@ -300,7 +303,7 @@ describe("scoreProspect — OpenRouter LLM path", () => {
     mockCreate.mockRejectedValueOnce(new Error("Rate limit exceeded"));
 
     const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-bad-key");
-    expect(result.source).toBe("heuristic");
+    expect(result.source).toBe("rules");
     expect(result.prospectId).toBe("test-001");
   });
 

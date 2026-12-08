@@ -39,7 +39,9 @@ const result = (input: ScoreInput, icpScore: number): ScoreResult => ({
   painPointsRationale: null,
   outreachReadiness: "warm",
   reasoning: `Fits on ${input.industry ?? input.title ?? "company"}`,
-  source: "heuristic",
+  source: "rules",
+  coverage: 1,
+  lowConfidence: false,
   dimensions: {},
 });
 

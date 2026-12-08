@@ -1,5 +1,6 @@
 import { injectTraceContext } from "@skout/observability";
 import { llmChat, resolveModel } from "../llm-gateway.js";
+import { scoreFit } from "../scoring/fit-score.js";
 
 export interface ScoreInput {
   prospectId: string;
@@ -12,6 +13,10 @@ export interface ScoreInput {
   companyDomain?: string;
   signals?: string[];
   jobPosts?: { title: string; department?: string }[];
+  location?: string;
+  state?: string;
+  city?: string;
+  companyHqCountry?: string;
 }
 
 export type IntentType = "in_market" | "researching" | "not_ready" | "unknown";
@@ -100,18 +105,22 @@ export interface DimensionScore {
   score: number;
   matched: boolean;
   explanation: string;
+  /** Whether this factor contributed to the total (ICP constrains it and the prospect value is known). */
+  counted?: boolean;
 }
 
 export interface ScoreResult {
   prospectId: string;
   icpScore: number;
   icpBand: string;
+  coverage: number;
+  lowConfidence: boolean;
   intentScore: number;
   painPoints: string[];
   painPointsRationale: string | null;
   outreachReadiness: string;
   reasoning: string;
-  source: "llm" | "heuristic";
+  source: "rules" | "rules+llm";
   creditsUsed?: number;
   dimensions: Record<string, DimensionScore>;
   intentClassification?: IntentClassification;
@@ -121,60 +130,13 @@ const BANDS = (s: number) => (s >= 75 ? "strong" : s >= 45 ? "medium" : "weak");
 const READINESS = (icp: number, intent: number) =>
   icp >= 75 && intent >= 60 ? "ready" : icp >= 60 ? "warm" : icp >= 40 ? "nurture" : "not_qualified";
 
-/** Local deterministic fallback mirroring apps/ai /v1/score (strategy §9). */
+/** Local deterministic scorer; thin wrapper over the weighted fit scorer (services/scoring/fit-score). */
 export function scoreLocally(input: ScoreInput, icp: IcpConfig = {}): ScoreResult {
-  let score = 40;
+  const fit = scoreFit(input, icp);
   const dimensions: Record<string, DimensionScore> = {};
-
-  if (icp.industries?.length && input.industry) {
-    if (icp.industries.includes(input.industry)) {
-      score += 20;
-      dimensions.industry = { score: 80, matched: true, explanation: `${input.industry} is in target industries` };
-    } else {
-      score -= 10;
-      dimensions.industry = { score: 20, matched: false, explanation: `${input.industry} not in target industries` };
-    }
-  } else {
-    dimensions.industry = { score: 50, matched: true, explanation: "Industry not specified in ICP" };
+  for (const [k, f] of Object.entries(fit.factors)) {
+    dimensions[k] = { score: f.score, matched: f.matched, explanation: f.explanation, counted: f.counted };
   }
-
-  if (icp.seniorities?.length && input.seniority) {
-    if (icp.seniorities.includes(input.seniority)) {
-      score += 15;
-      dimensions.seniority = { score: 80, matched: true, explanation: `${input.seniority} matches target seniority` };
-    } else {
-      dimensions.seniority = { score: 30, matched: false, explanation: `${input.seniority} not in target seniorities` };
-    }
-  } else {
-    dimensions.seniority = { score: 50, matched: true, explanation: "Seniority not specified in ICP" };
-  }
-
-  if (icp.countries?.length && input.country) {
-    if (icp.countries.includes(input.country)) {
-      score += 10;
-      dimensions.geography = { score: 80, matched: true, explanation: `${input.country} is in target countries` };
-    } else {
-      score -= 5;
-      dimensions.geography = { score: 20, matched: false, explanation: `${input.country} not in target countries` };
-    }
-  } else {
-    dimensions.geography = { score: 50, matched: true, explanation: "Geography not specified in ICP" };
-  }
-
-  if (input.employeeCount != null) {
-    const lo = icp.minEmployees ?? 0;
-    const hi = icp.maxEmployees ?? Number.MAX_SAFE_INTEGER;
-    if (input.employeeCount >= lo && input.employeeCount <= hi) {
-      score += 10;
-      dimensions.company_size = { score: 80, matched: true, explanation: `${input.employeeCount} employees fits range` };
-    } else {
-      dimensions.company_size = { score: 20, matched: false, explanation: `${input.employeeCount} employees outside range` };
-    }
-  } else {
-    dimensions.company_size = { score: 50, matched: true, explanation: "Employee count unknown" };
-  }
-
-  dimensions.title = { score: 50, matched: true, explanation: "Title not evaluated in local fallback" };
 
   // Signals / intent — mirrors apps/ai _intent_score_from_signals (R5.2)
   const signals = input.signals ?? [];
@@ -189,21 +151,23 @@ export function scoreLocally(input: ScoreInput, icp: IcpConfig = {}): ScoreResul
       ? { score: intentScore, matched: true, explanation: `${signals.length} signal(s): ${signals.join(", ")}` }
       : { score: 0, matched: false, explanation: "No intent signals detected" };
 
-  const icpScore = Math.max(0, Math.min(100, score));
-  const reasons = Object.entries(dimensions)
-    .filter(([k, d]) => d.matched && k !== "signals" && !d.explanation.includes("not specified") && !d.explanation.includes("unknown") && !d.explanation.includes("not evaluated"))
-    .map(([, d]) => d.explanation);
+  const icpScore = fit.icpScore;
+  const reasons = Object.values(fit.factors)
+    .filter((f) => f.counted && f.matched)
+    .map((f) => f.explanation);
 
   return {
     prospectId: input.prospectId,
     icpScore,
-    icpBand: BANDS(icpScore),
+    icpBand: fit.band,
+    coverage: fit.coverage,
+    lowConfidence: fit.lowConfidence,
     intentScore,
     painPoints: [],
     painPointsRationale: null,
     outreachReadiness: READINESS(icpScore, intentScore),
     reasoning: reasons.join("; ") || "baseline score",
-    source: "heuristic",
+    source: "rules",
     dimensions,
   };
 }
@@ -303,12 +267,14 @@ async function scoreWithLLM(
     prospectId: input.prospectId,
     icpScore,
     icpBand: BANDS(icpScore),
+    coverage: baseline.coverage,
+    lowConfidence: baseline.lowConfidence,
     intentScore,
     painPoints,
     painPointsRationale,
     outreachReadiness: READINESS(icpScore, intentScore),
     reasoning: String(data.reasoning ?? baseline.reasoning),
-    source: "llm",
+    source: "rules+llm",
     dimensions: parseDimensions(data.dimensions, baseline.dimensions),
   };
 }
@@ -444,12 +410,14 @@ export async function scoreProspect(
       prospectId: String(data.prospect_id ?? input.prospectId),
       icpScore: Number(data.icp_score ?? 0),
       icpBand: String(data.icp_band ?? "weak"),
+      coverage: localFallback.coverage,
+      lowConfidence: localFallback.lowConfidence,
       intentScore,
       painPoints: aiPainPoints,
       painPointsRationale: aiPainRationale,
       outreachReadiness,
       reasoning: String(data.reasoning ?? ""),
-      source: data.source === "llm" ? "llm" : "heuristic",
+      source: data.source === "llm" ? "rules+llm" : "rules",
       dimensions: parseDimensions(data.dimensions, localFallback.dimensions),
       intentClassification: intentResult ?? undefined,
     };

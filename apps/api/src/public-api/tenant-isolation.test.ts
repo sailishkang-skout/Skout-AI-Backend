@@ -472,7 +472,9 @@ maybe("PAPI-111 public API tenant isolation suite", () => {
             painPointsRationale: null,
             outreachReadiness: "warm",
             reasoning: "Mocked isolation score",
-            source: "heuristic",
+            source: "rules",
+  coverage: 1,
+  lowConfidence: false,
             dimensions: {},
           }),
         }) as never;
