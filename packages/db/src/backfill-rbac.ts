@@ -52,6 +52,7 @@ const PERMISSION_CATALOG: Array<{ key: string; description: string; category: st
   // Early access (migration 0161): approve self-signups, set plans and feature switches. Only acts
   // through COPS routes, which also need ops:access in the internal workspace.
   { key: "access:manage", description: "Approve early access requests and set workspace plans and feature switches (Skout staff).", category: "ops" },
+  { key: "accounts:delete", description: "Review and execute account deletion requests and transfer workspace ownership (Skout staff).", category: "ops" },
   ...(["crm", "commercial", "legal", "billing", "credits", "onboarding", "tickets", "analytics", "admin"] as const).flatMap(
     (resource) =>
       (["read", "write", "send", "approve", "refund", "adjust", "export", "admin"] as const).map((verb) => ({

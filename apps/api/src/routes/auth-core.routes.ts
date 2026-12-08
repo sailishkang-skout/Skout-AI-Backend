@@ -126,7 +126,7 @@ function setAuthCookies(reply: FastifyReply, config: Env, refreshToken: string):
   return csrf;
 }
 
-function clearAuthCookies(reply: FastifyReply, config: Env): void {
+export function clearAuthCookies(reply: FastifyReply, config: Env): void {
   reply.clearCookie(REFRESH_COOKIE_NAME, { path: COOKIE_PATH });
   reply.clearCookie(CSRF_COOKIE_NAME, { path: COOKIE_PATH });
 }
