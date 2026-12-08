@@ -125,6 +125,7 @@ import { accountScopeGuard } from "../services/cops-data-scope.service.js";
 import { accessGuard } from "../services/access-guard.js";
 import { accessRoutes } from "./access.routes.js";
 import { copsAccessRoutes } from "./cops-access.routes.js";
+import { copsAccountDeletionRoutes } from "./cops-account-deletion.routes.js";
 import { copsApiAddonRoutes } from "./cops-api-addon.routes.js";
 import { copsApiSettingsRoutes } from "./cops-api-settings.routes.js";
 import { copsApiPricesRoutes } from "./cops-api-prices.routes.js";
@@ -299,6 +300,7 @@ export async function registerRoutes(app: FastifyInstance) {
       await ops(copsAppsRoutes);
       await ops(copsUsageRoutes);
       await ops(copsAccessRoutes, { db: app.db });
+      await ops(copsAccountDeletionRoutes, { db: app.db });
       await ops(copsApiAddonRoutes, { db: app.db });
       await ops(copsApiSettingsRoutes, { db: app.db });
       await ops(copsApiPricesRoutes, { db: app.db });

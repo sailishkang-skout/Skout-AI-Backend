@@ -1,10 +1,13 @@
 import type { Db } from "@skout/db";
 import { schema } from "@skout/db";
-import { and, asc, desc, eq, inArray, lte } from "drizzle-orm";
+type AccountDeletionPlanEntry = schema.AccountDeletionPlanEntry;
+type AccountDeletionTiming = schema.AccountDeletionTiming;
+import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { createLogger } from "@skout/observability";
 import { HttpError } from "../utils/http.js";
 import { eraseUserAccount, eraseUserAccountInTx, ownedWorkspaces, type OwnedWorkspace } from "./account-erasure.service.js";
 import { buildAccountDeletedEmail, type MailOptions } from "./mail.service.js";
+import { transferOwnership } from "./team.service.js";
 
 const log = createLogger("account-deletion.service");
 
@@ -227,4 +230,202 @@ export async function executeDueDeletions(
     }
   }
   return result;
+}
+
+// ---- COPS review ---------------------------------------------------------------------------
+
+export const OPEN_REVIEW_STATUSES: AccountDeletionStatus[] = ["pending_review", "needs_review", "approved"];
+
+export interface ReviewMember {
+  userId: string;
+  fullName: string | null;
+  email: string;
+  role: string;
+  joinedAt: string;
+}
+export interface ReviewWorkspace {
+  workspaceId: string;
+  name: string;
+  members: ReviewMember[];
+  suggestedNewOwnerUserId: string | null;
+}
+export interface ReviewRequest {
+  id: string;
+  status: AccountDeletionStatus;
+  requesterEmail: string;
+  reason: string | null;
+  createdAt: string;
+  executeAfter: string | null;
+  ownedWorkspaces: ReviewWorkspace[];
+}
+
+const isActive = (m: { userStatus: string; isBlocked: boolean }) => m.userStatus === "active" && !m.isBlocked;
+
+/** Earliest-joined active admin, else earliest-joined active member, else null. Members arrive sorted by joinedAt. */
+function suggestOwner(members: Array<ReviewMember & { active: boolean }>): string | null {
+  const live = members.filter((m) => m.active);
+  return (live.find((m) => m.role === "admin") ?? live.find((m) => m.role === "member"))?.userId ?? null;
+}
+
+/** Requests for COPS, newest first, each with the user's CURRENT owned workspaces and their members. */
+export async function listDeletionRequests(db: Db, statuses: AccountDeletionStatus[] = OPEN_REVIEW_STATUSES): Promise<ReviewRequest[]> {
+  const rows = await db
+    .select()
+    .from(schema.accountDeletionRequests)
+    .where(inArray(schema.accountDeletionRequests.status, statuses))
+    .orderBy(desc(schema.accountDeletionRequests.createdAt))
+    .limit(200);
+  const out: ReviewRequest[] = [];
+  for (const r of rows) {
+    const owned = r.userId ? await ownedWorkspaces(db, r.userId) : [];
+    const workspaces: ReviewWorkspace[] = [];
+    for (const w of owned) {
+      const members = await db
+        .select({
+          userId: schema.users.id,
+          fullName: schema.users.fullName,
+          email: schema.users.email,
+          role: schema.workspaceMembers.role,
+          joinedAt: schema.workspaceMembers.joinedAt,
+          userStatus: schema.users.status,
+          isBlocked: schema.users.isBlocked,
+        })
+        .from(schema.workspaceMembers)
+        .innerJoin(schema.users, eq(schema.users.id, schema.workspaceMembers.userId))
+        .where(eq(schema.workspaceMembers.workspaceId, w.workspaceId))
+        .orderBy(asc(schema.workspaceMembers.joinedAt), asc(schema.users.id));
+      const mapped = members
+        .filter((m) => m.userId !== r.userId)
+        .map((m) => ({ userId: m.userId, fullName: m.fullName, email: m.email, role: m.role, joinedAt: m.joinedAt.toISOString(), active: isActive(m) }));
+      workspaces.push({
+        workspaceId: w.workspaceId,
+        name: w.name,
+        members: mapped.map(({ active: _a, ...m }) => m),
+        suggestedNewOwnerUserId: suggestOwner(mapped),
+      });
+    }
+    out.push({
+      id: r.id,
+      status: r.status,
+      requesterEmail: r.requesterEmail,
+      reason: r.reason,
+      createdAt: r.createdAt.toISOString(),
+      executeAfter: r.executeAfter?.toISOString() ?? null,
+      ownedWorkspaces: workspaces,
+    });
+  }
+  return out;
+}
+
+export interface ApproveResult {
+  userId: string | null;
+  requesterEmail: string;
+  executeAfter: Date;
+  timing: AccountDeletionTiming;
+}
+
+/**
+ * COPS approval. One transaction, request row locked FOR UPDATE: validate the plan against the user's
+ * CURRENT owned workspaces (exactly one entry each, valid targets), run every transfer, then mark approved.
+ * Any failure rolls everything back, including transfers already made.
+ */
+export async function approveDeletion(
+  db: Db,
+  requestId: string,
+  input: { actorId: string; plan: AccountDeletionPlanEntry[]; note?: string; timing: AccountDeletionTiming }
+): Promise<ApproveResult> {
+  return db.transaction(async (tx) => {
+    const [req] = await tx
+      .select({ userId: schema.accountDeletionRequests.userId, status: schema.accountDeletionRequests.status, requesterEmail: schema.accountDeletionRequests.requesterEmail })
+      .from(schema.accountDeletionRequests)
+      .where(eq(schema.accountDeletionRequests.id, requestId))
+      .for("update");
+    if (!req) throw new HttpError("Deletion request not found.", 404);
+    if (req.status !== "pending_review" && req.status !== "needs_review") {
+      throw new HttpError(`This request is ${req.status} and cannot be approved.`, 409);
+    }
+    if (!req.userId) throw new HttpError("The requester no longer exists.", 409);
+    const userId = req.userId;
+
+    const owned = await ownedWorkspaces(tx as unknown as Db, userId);
+    const ownedIds = new Set(owned.map((w) => w.workspaceId));
+    const planned = new Set(input.plan.map((p) => p.workspaceId));
+    if (planned.size !== input.plan.length) throw new HttpError("The plan has more than one entry for a workspace.", 400);
+    if (planned.size !== ownedIds.size || [...planned].some((id) => !ownedIds.has(id))) {
+      throw new HttpError("The plan must cover exactly the workspaces this person currently owns.", 409);
+    }
+
+    for (const entry of input.plan) {
+      const ws = owned.find((w) => w.workspaceId === entry.workspaceId)!;
+      if (entry.action === "delete_workspace") {
+        if (ws.memberCount !== 1) throw new HttpError(`${ws.name} has other members, so it cannot be deleted. Transfer it instead.`, 409);
+        continue;
+      }
+      if (entry.newOwnerUserId === userId) throw new HttpError("The new owner must be someone else.", 409);
+      const [target] = await tx
+        .select({ status: schema.users.status, isBlocked: schema.users.isBlocked })
+        .from(schema.workspaceMembers)
+        .innerJoin(schema.users, eq(schema.users.id, schema.workspaceMembers.userId))
+        .where(and(eq(schema.workspaceMembers.workspaceId, entry.workspaceId), eq(schema.workspaceMembers.userId, entry.newOwnerUserId)))
+        .limit(1);
+      if (!target) throw new HttpError(`The chosen new owner is no longer a member of ${ws.name}.`, 409);
+      if (target.status !== "active" || target.isBlocked) throw new HttpError(`The chosen new owner of ${ws.name} does not have an active account.`, 409);
+    }
+    for (const entry of input.plan) {
+      if (entry.action === "transfer") {
+        await transferOwnership(tx as unknown as Db, { workspaceId: entry.workspaceId, fromUserId: userId, toUserId: entry.newOwnerUserId, actorId: input.actorId });
+      }
+    }
+
+    const executeAfter = input.timing === "grace" ? sql`now() + interval '14 days'` : sql`now()`;
+    const [updated] = await tx
+      .update(schema.accountDeletionRequests)
+      .set({
+        status: "approved",
+        plan: input.plan,
+        timing: input.timing,
+        decidedBy: input.actorId,
+        decidedAt: sql`now()`,
+        decisionNote: input.note?.trim() || null,
+        executeAfter,
+        updatedAt: sql`now()`,
+      })
+      .where(eq(schema.accountDeletionRequests.id, requestId))
+      .returning({ executeAfter: schema.accountDeletionRequests.executeAfter });
+    return { userId, requesterEmail: req.requesterEmail, executeAfter: updated!.executeAfter!, timing: input.timing };
+  });
+}
+
+/**
+ * COPS rejection (also a stop during a grace period). Allowed from pending_review, needs_review or approved.
+ * Rejecting an approved request does NOT undo ownership transfers that approval already made: those are
+ * real workspace changes and stay as they are.
+ */
+export async function rejectDeletion(db: Db, requestId: string, input: { actorId: string; note: string }): Promise<{ userId: string | null; requesterEmail: string }> {
+  return db.transaction(async (tx) => {
+    const [req] = await tx
+      .select({ userId: schema.accountDeletionRequests.userId, status: schema.accountDeletionRequests.status, requesterEmail: schema.accountDeletionRequests.requesterEmail })
+      .from(schema.accountDeletionRequests)
+      .where(eq(schema.accountDeletionRequests.id, requestId))
+      .for("update");
+    if (!req) throw new HttpError("Deletion request not found.", 404);
+    if (!OPEN_REVIEW_STATUSES.includes(req.status)) throw new HttpError(`This request is ${req.status} and cannot be rejected.`, 409);
+    await tx
+      .update(schema.accountDeletionRequests)
+      .set({ status: "rejected", decidedBy: input.actorId, decidedAt: sql`now()`, decisionNote: input.note, updatedAt: sql`now()` })
+      .where(eq(schema.accountDeletionRequests.id, requestId));
+    return { userId: req.userId, requesterEmail: req.requesterEmail };
+  });
+}
+
+/** COPS "execute now": only an `approved` request (e.g. mid-grace). Returns the final status. */
+export async function executeNow(db: Db, requestId: string, ctx: { actorId: string }, deps: ExecuteDeps = {}): Promise<{ status: AccountDeletionStatus; userId: string | null }> {
+  const [req] = await db
+    .select({ status: schema.accountDeletionRequests.status, userId: schema.accountDeletionRequests.userId })
+    .from(schema.accountDeletionRequests)
+    .where(eq(schema.accountDeletionRequests.id, requestId))
+    .limit(1);
+  if (!req) throw new HttpError("Deletion request not found.", 404);
+  if (req.status !== "approved") throw new HttpError(`This request is ${req.status}; only an approved request can be executed now.`, 409);
+  return { status: await executeApprovedRequest(db, requestId, ctx, deps), userId: req.userId };
 }
