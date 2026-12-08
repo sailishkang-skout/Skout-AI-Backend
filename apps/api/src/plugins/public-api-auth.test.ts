@@ -83,7 +83,7 @@ maybe("a public key gets 401 on every internal route (PAPI-024, PRD §9.1)", () 
     const cases: [string, string, number][] = [
       ["OPTIONS", "/api/public/v1/health", 405],
       ["OPTIONS", "/api/public/v1/nope", 404],
-      ["OPTIONS", "/api/public/v1", 404],
+      ["OPTIONS", "/api/public/v1", 405], // the root answers GET (an index pointing to the docs)
       ["DELETE", "/api/public/v1/health", 405],
       ["PUT", "/api/public/v1/health", 405],
     ];
