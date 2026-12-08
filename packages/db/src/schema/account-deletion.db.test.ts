@@ -35,11 +35,26 @@ maybe("account_deletion_requests (Postgres)", () => {
   });
 
   afterAll(async () => {
-    if (users.length) {
-      await sql`delete from account_deletion_requests where user_id = any(${users})`;
-      await sql`delete from users where id = any(${users})`;
+    try {
+      if (users.length) {
+        await sql`delete from account_deletion_requests where user_id = any(${users})`;
+        await sql`delete from users where id = any(${users})`;
+      }
+    } finally {
+      await sql.end();
     }
-    await sql.end();
+  });
+
+  it("seeds the accounts:delete permission for owner and admin, not cs", async () => {
+    const perm = await sql`select category from permissions where key = 'accounts:delete'`;
+    expect(perm).toHaveLength(1);
+    expect(perm[0]!.category).toBe("ops");
+    const roles = await sql`
+      select r.key from role_permissions rp join roles r on r.id = rp.role_id
+      where rp.permission_key = 'accounts:delete' and r.workspace_id is null`;
+    const keys = roles.map((r) => r.key as string);
+    expect(keys).not.toContain("cs");
+    expect(keys).toEqual(expect.arrayContaining(["owner", "admin"]));
   });
 
   it("rejects a second open request for the same user", async () => {
