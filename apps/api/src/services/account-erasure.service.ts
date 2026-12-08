@@ -1,0 +1,179 @@
+import type { Db } from "@skout/db";
+import { schema } from "@skout/db";
+import { createLogger } from "@skout/observability";
+import { and, asc, count, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { HttpError } from "../utils/http.js";
+import { writeCopsAudit } from "./cops-platform.service.js";
+
+const log = createLogger("account-erasure.service");
+
+export interface ErasureContext {
+  /** Who triggered it: the user themselves, a COPS operator, or null for the scheduled worker. */
+  actorId: string | null;
+  /** The account deletion request id, when there is one. */
+  requestId: string | null;
+}
+
+export interface ErasureResult {
+  /** Workspaces the user owned alone, now deleted with their data. */
+  deletedWorkspaceIds: string[];
+  /** Workspaces the user was a member of and has now left. Their data stays with the team. */
+  leftWorkspaceIds: string[];
+}
+
+export interface OwnedWorkspace {
+  workspaceId: string;
+  name: string;
+  /** Everyone in the workspace, the owner included. 1 means the owner is alone. */
+  memberCount: number;
+}
+
+/** Workspaces the user owns, with how many members each has (owner included). */
+export async function ownedWorkspaces(db: Db, userId: string): Promise<OwnedWorkspace[]> {
+  const owned = await db
+    .select({ workspaceId: schema.workspaces.id, name: schema.workspaces.name })
+    .from(schema.workspaceMembers)
+    .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.workspaceMembers.workspaceId))
+    .where(and(eq(schema.workspaceMembers.userId, userId), eq(schema.workspaceMembers.role, "owner")))
+    .orderBy(asc(schema.workspaces.createdAt), asc(schema.workspaces.id));
+  if (owned.length === 0) return [];
+
+  const counts = await db
+    .select({ workspaceId: schema.workspaceMembers.workspaceId, n: count() })
+    .from(schema.workspaceMembers)
+    .where(inArray(schema.workspaceMembers.workspaceId, owned.map((w) => w.workspaceId)))
+    .groupBy(schema.workspaceMembers.workspaceId);
+  const byId = new Map(counts.map((c) => [c.workspaceId, Number(c.n)]));
+  return owned.map((w) => ({ ...w, memberCount: byId.get(w.workspaceId) ?? 0 }));
+}
+
+/**
+ * Permanently erase a person's account, in one transaction:
+ *  1. refuse (409 OWNER_WITH_TEAM) if they own a workspace that has anyone else in it;
+ *     workspaces they own alone are deleted with their data;
+ *  2. delete their sign-in and other personal rows;
+ *  3. remove their memberships, RBAC grants and open invites to their email;
+ *  4. anonymise the users row (it stays, so records they made keep a "Deleted user" owner);
+ *  5. audit `account.erased` (ids only) in every workspace they left, and log it.
+ *
+ * Safe to run again: a second call finds nothing left to remove and returns empty lists.
+ */
+export async function eraseUserAccount(db: Db, userId: string, ctx: ErasureContext): Promise<ErasureResult> {
+  const result = await db.transaction(async (tx) => {
+    // Lock the person so two erasures (or an erasure and a sign-in) run one at a time.
+    const [user] = await tx
+      .select({ id: schema.users.id, email: schema.users.email })
+      .from(schema.users)
+      .where(eq(schema.users.id, userId))
+      .for("update");
+    if (!user) throw new HttpError("User not found.", 404);
+
+    const memberships = await tx
+      .select({ workspaceId: schema.workspaceMembers.workspaceId, role: schema.workspaceMembers.role })
+      .from(schema.workspaceMembers)
+      .where(eq(schema.workspaceMembers.userId, userId))
+      .orderBy(asc(schema.workspaceMembers.joinedAt), asc(schema.workspaceMembers.workspaceId));
+
+    // 1. Owned workspaces. Locking the workspace rows stops anyone joining meanwhile
+    // (a new membership row takes a key-share lock on its workspace).
+    const deletedWorkspaceIds = memberships.filter((m) => m.role === "owner").map((m) => m.workspaceId);
+    const leftWorkspaceIds = memberships.filter((m) => m.role !== "owner").map((m) => m.workspaceId);
+    if (deletedWorkspaceIds.length > 0) {
+      await tx
+        .select({ id: schema.workspaces.id })
+        .from(schema.workspaces)
+        .where(inArray(schema.workspaces.id, deletedWorkspaceIds))
+        .for("update");
+      const [withTeam] = await tx
+        .select({ workspaceId: schema.workspaceMembers.workspaceId })
+        .from(schema.workspaceMembers)
+        .where(
+          and(inArray(schema.workspaceMembers.workspaceId, deletedWorkspaceIds), ne(schema.workspaceMembers.userId, userId))
+        )
+        .limit(1);
+      if (withTeam) throw new HttpError("OWNER_WITH_TEAM", 409);
+
+      // These link to workspaces with NO ACTION / RESTRICT, so deleting the workspace cannot
+      // cascade through them. Remove them first; their own children cascade from here.
+      await tx.delete(schema.sequenceExperiments).where(inArray(schema.sequenceExperiments.workspaceId, deletedWorkspaceIds));
+      await tx.delete(schema.prospectActivations).where(inArray(schema.prospectActivations.workspaceId, deletedWorkspaceIds));
+      await tx.delete(schema.lists).where(inArray(schema.lists.workspaceId, deletedWorkspaceIds));
+      await tx.delete(schema.workspaces).where(inArray(schema.workspaces.id, deletedWorkspaceIds));
+    }
+
+    // 2. Personal rows: sign-in, credentials, tokens, and things only this person used.
+    await tx.delete(schema.authIdentities).where(eq(schema.authIdentities.userId, userId));
+    await tx.delete(schema.authSessions).where(eq(schema.authSessions.userId, userId)); // refresh tokens cascade
+    await tx.delete(schema.userCredentials).where(eq(schema.userCredentials.userId, userId));
+    await tx.delete(schema.authVerificationTokens).where(eq(schema.authVerificationTokens.userId, userId));
+    await tx.delete(schema.inviteSessions).where(eq(schema.inviteSessions.userId, userId));
+    await tx.delete(schema.userAvatars).where(eq(schema.userAvatars.userId, userId));
+    await tx.delete(schema.googleSheetsConnections).where(eq(schema.googleSheetsConnections.userId, userId));
+    await tx.delete(schema.calendarConnections).where(eq(schema.calendarConnections.userId, userId));
+    await tx.delete(schema.notifications).where(eq(schema.notifications.userId, userId));
+    await tx.delete(schema.notificationPreferences).where(eq(schema.notificationPreferences.userId, userId));
+    await tx
+      .delete(schema.copsSavedViews)
+      .where(and(eq(schema.copsSavedViews.ownerUserId, userId), eq(schema.copsSavedViews.shared, false)));
+    await tx.delete(schema.workbookExports).where(eq(schema.workbookExports.createdBy, userId));
+    await tx.delete(schema.workbookActionConfirmations).where(eq(schema.workbookActionConfirmations.userId, userId));
+
+    // 3. Membership and what only exists because of it.
+    await tx.delete(schema.workbookCreditLimits).where(eq(schema.workbookCreditLimits.userId, userId));
+    await tx.delete(schema.copsMemberDataScopes).where(eq(schema.copsMemberDataScopes.userId, userId));
+    await tx.delete(schema.copsTrackerDepartmentMembers).where(eq(schema.copsTrackerDepartmentMembers.userId, userId));
+    await tx.delete(schema.workspaceMemberRoles).where(eq(schema.workspaceMemberRoles.userId, userId));
+    await tx.delete(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, userId));
+    // Invites are stored normalised (trim + lower); compare the same way in case of older rows.
+    await tx
+      .delete(schema.workspaceInvites)
+      .where(
+        and(
+          isNull(schema.workspaceInvites.acceptedAt),
+          sql`lower(trim(${schema.workspaceInvites.email})) = lower(trim(${user.email}))`
+        )
+      );
+
+    // 4. Anonymise. The row stays so owner_id / created_by links show a "Deleted user".
+    await tx
+      .update(schema.users)
+      .set({
+        email: `deleted+${userId}@deleted.skout.invalid`,
+        fullName: null,
+        phone: null,
+        clerkUserId: null,
+        status: "deleted",
+        isBlocked: true,
+        isActive: false,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.users.id, userId));
+
+    // 5. Audit, ids only. A deleted workspace takes its own audit rows with it, so the entry
+    // goes into each workspace the person left; the log line below covers the rest.
+    const after = { userId, requestId: ctx.requestId, deletedWorkspaceIds, leftWorkspaceIds };
+    for (const workspaceId of leftWorkspaceIds) {
+      await writeCopsAudit(tx, {
+        tenantId: workspaceId,
+        actor: ctx.actorId ? { type: "user", id: ctx.actorId } : { type: "system", id: null },
+        entityType: "user",
+        entityId: userId,
+        action: "account.erased",
+        after,
+        correlationId: ctx.requestId ?? `account-erasure:${userId}`,
+        sourceChannel: ctx.actorId ? "api" : "worker",
+      });
+    }
+
+    return { deletedWorkspaceIds, leftWorkspaceIds };
+  });
+
+  log.info("account erased", {
+    userId,
+    actorId: ctx.actorId,
+    requestId: ctx.requestId,
+    deletedWorkspaceIds: result.deletedWorkspaceIds,
+    leftWorkspaceIds: result.leftWorkspaceIds,
+  });
+  return result;
+}
