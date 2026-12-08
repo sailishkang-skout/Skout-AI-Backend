@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Db } from "@skout/db";
-import { copsErrorBody, resolveCorrelationId } from "@skout/shared";
+import { copsErrorBody, copsErrorStatus, resolveCorrelationId } from "@skout/shared";
 import { copsIdempotencyStore, writeCopsAudit } from "../services/cops-platform.service.js";
 import { withCopsIdempotentReply, type CopsCapturingReply } from "../services/cops-idempotent.js";
 import { productAppUrl } from "../services/cops-onboarding.service.js";
@@ -62,7 +62,7 @@ export async function copsAccountDeletionRoutes(app: FastifyInstance, opts: { db
         ? [{ path: "id", code: "invalid", message: error }]
         : error.issues.map((i) => ({ path: i.path.join(".") || "body", code: i.code, message: i.message }));
     return reply
-      .status(400)
+      .status(copsErrorStatus("VALIDATION_FAILED"))
       .send(copsErrorBody({ code: "VALIDATION_FAILED", message: fields[0]?.message ?? "Invalid request", requestId, details: { fields } }));
   }
 

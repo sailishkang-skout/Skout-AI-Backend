@@ -113,6 +113,7 @@ describe.skipIf(!hasDatabase)("COPS account deletion review routes", () => {
     expect(w.suggestedNewOwnerUserId).toBe(admin);
     expect(w.members.map((m) => m.userId).sort()).toEqual([admin, blockedAdmin, member].sort());
     expect(w.members[0]).toMatchObject({ email: expect.any(String), role: expect.any(String), joinedAt: expect.any(String) });
+    expect(Object.fromEntries(w.members.map((m) => [m.userId, (m as { active?: boolean }).active]))).toEqual({ [admin]: true, [blockedAdmin]: false, [member]: true });
   });
 
   it("default list hides closed requests, ?status= shows them", async () => {
@@ -176,7 +177,7 @@ describe.skipIf(!hasDatabase)("COPS account deletion review routes", () => {
     const ws = await workspace([{ userId: owner, role: "owner" }]);
     const id = await requestFor(owner);
     const res = await approve(id, { plan: [{ workspaceId: ws, action: "delete_workspace" }] });
-    expect(res.statusCode).toBe(400);
+    expect(res.statusCode).toBe(422);
     expect(res.json().code).toBe("VALIDATION_FAILED");
   });
 
@@ -230,12 +231,55 @@ describe.skipIf(!hasDatabase)("COPS account deletion review routes", () => {
     const ws = await workspace([{ userId: owner, role: "owner" }, { userId: admin, role: "admin" }]);
     const id = await requestFor(owner);
     await approve(id, { plan: [{ workspaceId: ws, action: "transfer", newOwnerUserId: admin }], timing: "grace" });
-    expect((await call(OPS, "POST", `/cops/account-deletions/${id}/reject`, { note: "  " })).statusCode).toBe(400);
+    expect((await call(OPS, "POST", `/cops/account-deletions/${id}/reject`, { note: "  " })).statusCode).toBe(422);
     const res = await call(OPS, "POST", `/cops/account-deletions/${id}/reject`, { note: "Stop" });
     expect(res.statusCode).toBe(200);
     expect(res.json().data.status).toBe("rejected");
     expect(await getRow(id)).toMatchObject({ status: "rejected", decisionNote: "Stop" });
     expect(await roleOf(ws, admin)).toBe("owner");
     expect((await call(OPS, "POST", `/cops/account-deletions/${id}/reject`, { note: "again" })).statusCode).toBe(409);
+  });
+
+  it("a duplicate plan entry is 422 VALIDATION_FAILED, as are a bad id and a bad ?status=", async () => {
+    const owner = await user();
+    const admin = await user();
+    const ws = await workspace([{ userId: owner, role: "owner" }, { userId: admin, role: "admin" }]);
+    const id = await requestFor(owner);
+    const entry = { workspaceId: ws, action: "transfer", newOwnerUserId: admin };
+    const dup = await approve(id, { plan: [entry, entry], timing: "grace" });
+    expect(dup.statusCode).toBe(422);
+    expect(dup.json().code).toBe("VALIDATION_FAILED");
+    expect((await approve("not-a-uuid", { plan: [], timing: "grace" })).statusCode).toBe(422);
+    expect((await call(OPS, "GET", "/cops/account-deletions?status=bogus")).statusCode).toBe(422);
+    expect((await getRow(id)).status).toBe("pending_review");
+  });
+
+  it("execute-now that loses the race is 409 and writes no executed_now audit entry", async () => {
+    const owner = await user();
+    const ws = await workspace([{ userId: owner, role: "owner" }]);
+    const id = await requestFor(owner);
+    await approve(id, { plan: [{ workspaceId: ws, action: "delete_workspace" }], timing: "grace" });
+    // Another transaction rejects it and holds the row lock: execute-now passes its pre-check (still
+    // approved), blocks on the FOR UPDATE, and then sees the committed `rejected`.
+    let release!: () => void;
+    const hold = new Promise<void>((r) => (release = r));
+    let locked!: () => void;
+    const isLocked = new Promise<void>((r) => (locked = r));
+    const rejector = db.transaction(async (tx) => {
+      await tx.update(schema.accountDeletionRequests).set({ status: "rejected" }).where(eq(schema.accountDeletionRequests.id, id));
+      locked();
+      await hold;
+    });
+    await isLocked;
+    const pendingCall = call(OPS, "POST", `/cops/account-deletions/${id}/execute-now`, {});
+    await new Promise((r) => setTimeout(r, 500));
+    release();
+    await rejector;
+    const res = await pendingCall;
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe("BUSINESS_STATE_CONFLICT");
+    const audits = await db.select().from(schema.auditLogs).where(and(eq(schema.auditLogs.entityId, id), eq(schema.auditLogs.action, "account_deletion.executed_now")));
+    expect(audits).toHaveLength(0);
+    expect(await db.select().from(schema.workspaces).where(eq(schema.workspaces.id, ws))).toHaveLength(1);
   });
 });

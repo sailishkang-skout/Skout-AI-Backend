@@ -242,6 +242,8 @@ export interface ReviewMember {
   email: string;
   role: string;
   joinedAt: string;
+  /** users.status is active and not blocked: a valid new-owner candidate. */
+  active: boolean;
 }
 export interface ReviewWorkspace {
   workspaceId: string;
@@ -300,7 +302,7 @@ export async function listDeletionRequests(db: Db, statuses: AccountDeletionStat
       workspaces.push({
         workspaceId: w.workspaceId,
         name: w.name,
-        members: mapped.map(({ active: _a, ...m }) => m),
+        members: mapped,
         suggestedNewOwnerUserId: suggestOwner(mapped),
       });
     }
@@ -427,5 +429,8 @@ export async function executeNow(db: Db, requestId: string, ctx: { actorId: stri
     .limit(1);
   if (!req) throw new HttpError("Deletion request not found.", 404);
   if (req.status !== "approved") throw new HttpError(`This request is ${req.status}; only an approved request can be executed now.`, 409);
-  return { status: await executeApprovedRequest(db, requestId, ctx, deps), userId: req.userId };
+  const status = await executeApprovedRequest(db, requestId, ctx, deps);
+  // The locked re-check found it no longer approved (rejected, cancelled or completed in the meantime).
+  if (status !== "completed" && status !== "needs_review") throw new HttpError(`This request is ${status}; nothing was executed.`, 409);
+  return { status, userId: req.userId };
 }
