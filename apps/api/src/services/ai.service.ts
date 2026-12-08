@@ -638,7 +638,9 @@ export class AiService {
     ];
 
     const toolRunner = input.toolRunner ?? null;
-    const model = resolveModel("copilot_chat");
+    // CRO Copilot is metered (and can be routed) on its own, so its cost shows as its own feature.
+    const purpose = input.agent === "cro" ? "cro_copilot" : "copilot_chat";
+    const model = resolveModel(purpose);
     // Cap tool-calling rounds so a misbehaving model can't loop forever.
     const MAX_TOOL_ROUNDS = 6;
 
@@ -678,7 +680,7 @@ export class AiService {
         const allowTools = toolsEnabled && round < MAX_TOOL_ROUNDS;
         let result;
         try {
-          result = await llmChat({ purpose: "copilot_chat", apiKey, timeoutMs: 60_000, workspaceId: input.workspaceId }, {
+          result = await llmChat({ purpose, apiKey, timeoutMs: 60_000, workspaceId: input.workspaceId }, {
             model,
             // A long sequence (e.g. 14 steps with HTML bodies) is sent as one tool-call argument;
             // 3500 truncated it, so the model learned to trim the cadence instead.

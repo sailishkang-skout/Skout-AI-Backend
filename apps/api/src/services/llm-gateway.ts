@@ -44,6 +44,7 @@ export const LLM_PURPOSES = [
   "account_brief",
   "workflow_draft",
   "copilot_plan",
+  "cro_copilot",
 ] as const;
 
 export type LlmPurpose = (typeof LLM_PURPOSES)[number];

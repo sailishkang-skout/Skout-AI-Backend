@@ -1,6 +1,7 @@
 import { and, eq, gte, sql } from "drizzle-orm";
 import type { Db } from "@skout/db";
 import { schema } from "@skout/db";
+import { aiFeatureLabel } from "./ai-data-processing.js";
 
 const { approvalRequests, attentionItems, automationRunSteps, automationRuns, llmCalls, modelDecisionEvents, policyDecisions, skoutEvents } = schema;
 
@@ -8,7 +9,7 @@ const n = (v: unknown) => Number(v ?? 0);
 
 /**
  * Phase F / review §12.3 — the AI operations view for one workspace: approvals and how long they
- * wait, policy outcomes (and what the kill switch or caps held), LLM cost by purpose and model,
+ * wait, policy outcomes (and what the kill switch or caps held), LLM cost by feature,
  * event-outbox health, attention-queue acceptance, automation outcomes and reply-tag acceptance.
  * Counts and timings only: no payloads, prompts or record contents.
  */
@@ -39,7 +40,6 @@ export async function getAiOpsReport(db: Db, workspaceId: string, since: Date) {
     db
       .select({
         purpose: llmCalls.purpose,
-        model: llmCalls.model,
         calls: sql<string>`count(*)`,
         errors: sql<string>`count(*) filter (where ${llmCalls.status} <> 'ok')`,
         tokens: sql<string>`coalesce(sum(${llmCalls.promptTokens} + ${llmCalls.completionTokens}), 0)`,
@@ -48,7 +48,7 @@ export async function getAiOpsReport(db: Db, workspaceId: string, since: Date) {
       })
       .from(llmCalls)
       .where(and(eq(llmCalls.workspaceId, workspaceId), gte(llmCalls.createdAt, since)))
-      .groupBy(llmCalls.purpose, llmCalls.model),
+      .groupBy(llmCalls.purpose),
     db
       .select({
         waiting: sql<string>`count(*) filter (where ${skoutEvents.publishedAt} is null and ${skoutEvents.deadLetteredAt} is null)`,
@@ -88,7 +88,7 @@ export async function getAiOpsReport(db: Db, workspaceId: string, since: Date) {
   const dismissed = n(attentionResolved.find((r) => r.status === "dismissed")?.count);
   const accepted = n(tags.find((r) => r.outcome === "accepted")?.count);
   const overridden = n(tags.find((r) => r.outcome === "overridden")?.count);
-  const llmRows = llm.map((r) => ({ purpose: r.purpose, model: r.model, calls: n(r.calls), errors: n(r.errors), tokens: n(r.tokens), costUsd: n(r.costUsd), p50LatencyMs: n(r.p50LatencyMs) }));
+  const llmRows = llm.map((r) => ({ purpose: r.purpose, feature: aiFeatureLabel(r.purpose), calls: n(r.calls), errors: n(r.errors), tokens: n(r.tokens), costUsd: n(r.costUsd), p50LatencyMs: n(r.p50LatencyMs) }));
 
   return {
     since: since.toISOString(),
@@ -98,7 +98,7 @@ export async function getAiOpsReport(db: Db, workspaceId: string, since: Date) {
     },
     policy: policies.map((r) => ({ actionKey: r.actionKey, outcome: r.outcome, heldBy: r.heldBy, count: n(r.count) })),
     llm: {
-      byPurposeModel: llmRows.sort((a, b) => b.costUsd - a.costUsd),
+      byFeature: llmRows.sort((a, b) => b.costUsd - a.costUsd),
       totalCostUsd: llmRows.reduce((s, r) => s + r.costUsd, 0),
       totalCalls: llmRows.reduce((s, r) => s + r.calls, 0),
       errorRate: llmRows.reduce((s, r) => s + r.calls, 0) ? llmRows.reduce((s, r) => s + r.errors, 0) / llmRows.reduce((s, r) => s + r.calls, 0) : null,
