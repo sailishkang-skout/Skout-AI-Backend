@@ -9,6 +9,17 @@ import { writeCopsAudit } from "./cops-platform.service.js";
 
 const log = createLogger("account-erasure.service");
 
+/**
+ * Section 7.1 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
+ * docs/adr/0003-read-model-exceptions.md.
+ *   - Tables touched directly: calendar_connections - delete by user id (owned by apps/crm)
+ *   - Owning service: apps/crm (apps/api has direct Postgres access via the shared instance)
+ *   - Reason: account erasure must remove the person's calendar OAuth tokens in the same
+ *     transaction that anonymises the user row, so a failed erase leaves nothing half-deleted.
+ *     An apps/crm call outside that transaction would lose that atomicity.
+ *   - Review date: revisit when apps/crm exposes a transactional per-user erase hook
+ */
+
 export interface ErasureContext {
   /** Who triggered it: the user themselves, a COPS operator, or null for the scheduled worker. */
   actorId: string | null;

@@ -6,6 +6,16 @@ import { resolveOrProvisionUser } from "@skout/auth";
 import { eraseUserAccount, ownedWorkspaces } from "./account-erasure.service.js";
 import { clearPublicKeyInvalidator, setPublicKeyInvalidator, type KeyInvalidation } from "../lib/public-key-cache.js";
 
+/**
+ * Section 7.1 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) - see
+ * docs/adr/0003-read-model-exceptions.md.
+ *   - Tables touched directly: companies - test fixture insert and read (owned by apps/crm)
+ *   - Owning service: apps/crm (the test runs against the shared migrated Postgres)
+ *   - Reason: proves erasure keeps a workspace's CRM records while clearing the erased person
+ *     as their owner; seeding and checking the row directly is the only way to assert that.
+ *   - Review date: revisit with the account-erasure.service.ts exception
+ */
+
 const url = process.env.DATABASE_URL;
 
 describe.skipIf(!url)("eraseUserAccount", () => {
