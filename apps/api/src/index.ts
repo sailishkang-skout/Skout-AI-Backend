@@ -36,6 +36,7 @@ import { startCreditHoldSweeperWorker } from "./workers/credit-hold-sweeper.work
 import { startCopsOnboardingEvaluatorWorker } from "./workers/cops-onboarding-evaluator.worker.js";
 import { startRetentionSignalsSweepWorker } from "./workers/retention-signals-sweep.worker.js";
 import { startEnrichmentEvidenceRetentionWorker } from "./workers/enrichment-evidence-retention.worker.js";
+import { startAccountDeletionWorker } from "./workers/account-deletion.worker.js";
 import { startEnrichmentProviderJobWorker } from "./workers/enrichment-provider-job.worker.js";
 import { startEnrichmentOpsWorker } from "./workers/enrichment-ops.worker.js";
 import { startCaptureAutoWorker } from "./workers/capture-auto.worker.js";
@@ -131,6 +132,7 @@ async function main() {
     startCopsOnboardingEvaluatorWorker,
     startRetentionSignalsSweepWorker,
     startEnrichmentEvidenceRetentionWorker,
+    startAccountDeletionWorker,
     startEnrichmentProviderJobWorker,
     startEnrichmentOpsWorker,
     startCaptureAutoWorker,

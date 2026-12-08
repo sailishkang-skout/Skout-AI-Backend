@@ -1,8 +1,12 @@
 import type { Db } from "@skout/db";
 import { schema } from "@skout/db";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lte } from "drizzle-orm";
+import { createLogger } from "@skout/observability";
 import { HttpError } from "../utils/http.js";
 import { eraseUserAccount, ownedWorkspaces, type OwnedWorkspace } from "./account-erasure.service.js";
+import { buildAccountDeletedEmail, type MailOptions } from "./mail.service.js";
+
+const log = createLogger("account-deletion.service");
 
 export interface OpenDeletionRequest {
   id: string;
@@ -111,4 +115,106 @@ export async function cancelDeletion(db: Db, userId: string): Promise<boolean> {
     .where(and(eq(schema.accountDeletionRequests.userId, userId), inArray(schema.accountDeletionRequests.status, [...OPEN])))
     .returning({ id: schema.accountDeletionRequests.id });
   return rows.length > 0;
+}
+
+type AccountDeletionStatus = typeof schema.accountDeletionRequests.$inferSelect["status"];
+
+export interface ExecuteDeps {
+  /** Sends a mail best-effort. Failures are logged here and never thrown. */
+  notify?: (mail: MailOptions) => Promise<void>;
+  /** Test seam: replace the erase. */
+  erase?: typeof eraseUserAccount;
+}
+
+/**
+ * Carry out ONE approved request now. Used by the daily worker and by COPS "delete now" / "execute now".
+ *
+ * - Only acts on `approved`. For any other status it returns that status unchanged and does nothing
+ *   (so a second concurrent caller, or a stale click, just sees "completed"/"cancelled"/...).
+ * - The request row is locked FOR UPDATE and the whole run (re-check, erase, completion) happens in
+ *   that one transaction, so the worker and a COPS click cannot both run it. Erasure runs on the same
+ *   transaction (a savepoint) because it updates this very row; a second connection would deadlock on the lock.
+ * - Goes to `needs_review`, erasing nothing, if the user now owns a workspace with other members, or a solo
+ *   workspace the plan does not delete (no workspace is deleted without COPS approving it), or if erasure throws.
+ * - The real email is read before erasure; the confirmation mail is best-effort, sent after commit.
+ */
+export async function executeApprovedRequest(
+  db: Db,
+  requestId: string,
+  ctx: { actorId: string | null },
+  deps: ExecuteDeps = {}
+): Promise<AccountDeletionStatus> {
+  const erase = deps.erase ?? eraseUserAccount;
+  const outcome = await db.transaction(async (tx) => {
+    const [req] = await tx
+      .select({ id: schema.accountDeletionRequests.id, userId: schema.accountDeletionRequests.userId, status: schema.accountDeletionRequests.status, plan: schema.accountDeletionRequests.plan })
+      .from(schema.accountDeletionRequests)
+      .where(eq(schema.accountDeletionRequests.id, requestId))
+      .for("update");
+    if (!req) throw new HttpError("Deletion request not found.", 404);
+    if (req.status !== "approved") return { status: req.status, email: null as string | null };
+
+    const markNeedsReview = async () => {
+      const now = new Date();
+      await tx
+        .update(schema.accountDeletionRequests)
+        .set({ status: "needs_review", updatedAt: now })
+        .where(eq(schema.accountDeletionRequests.id, requestId));
+      return { status: "needs_review" as const, email: null as string | null };
+    };
+
+    if (!req.userId) return markNeedsReview();
+    const [user] = await tx.select({ email: schema.users.email }).from(schema.users).where(eq(schema.users.id, req.userId)).limit(1);
+    if (!user) return markNeedsReview();
+
+    const covered = new Set((req.plan ?? []).filter((p) => p.action === "delete_workspace").map((p) => p.workspaceId));
+    const owned = await ownedWorkspaces(tx as unknown as Db, req.userId);
+    if (owned.some((w) => w.memberCount > 1 || !covered.has(w.workspaceId))) return markNeedsReview();
+
+    try {
+      await erase(tx as unknown as Db, req.userId, { actorId: ctx.actorId, requestId });
+    } catch (err) {
+      log.warn("account deletion execution failed; moved to needs_review", { requestId, err: (err as Error).message });
+      return markNeedsReview();
+    }
+    const now = new Date();
+    await tx
+      .update(schema.accountDeletionRequests)
+      .set({ status: "completed", completedAt: now, updatedAt: now })
+      .where(eq(schema.accountDeletionRequests.id, requestId));
+    return { status: "completed" as const, email: user.email };
+  });
+
+  if (outcome.status === "completed" && outcome.email && deps.notify) {
+    try {
+      await deps.notify(buildAccountDeletedEmail({ to: outcome.email }));
+    } catch (err) {
+      log.warn("account deleted email failed", { requestId, err: (err as Error).message });
+    }
+  }
+  return outcome.status;
+}
+
+/** Process approved requests whose grace period has passed, one at a time. One failure never stops the rest. */
+export async function executeDueDeletions(
+  db: Db,
+  now: Date = new Date(),
+  deps: ExecuteDeps = {}
+): Promise<{ completed: number; needsReview: number }> {
+  const due = await db
+    .select({ id: schema.accountDeletionRequests.id })
+    .from(schema.accountDeletionRequests)
+    .where(and(eq(schema.accountDeletionRequests.status, "approved"), lte(schema.accountDeletionRequests.executeAfter, now)))
+    .orderBy(asc(schema.accountDeletionRequests.executeAfter));
+  const result = { completed: 0, needsReview: 0 };
+  for (const { id } of due) {
+    try {
+      const status = await executeApprovedRequest(db, id, { actorId: null }, deps);
+      if (status === "completed") result.completed += 1;
+      else if (status === "needs_review") result.needsReview += 1;
+    } catch (err) {
+      log.error("account deletion request failed", err, { requestId: id });
+    }
+  }
+  return result;
 }
