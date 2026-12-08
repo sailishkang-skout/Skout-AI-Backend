@@ -10,6 +10,9 @@ import { getCustomerSubscription } from "./cops-subscriptions.service.js";
 
 const log = createLogger("team.service");
 
+/** A Drizzle handle: the pool or a transaction on it. */
+export type DbOrTx = Db | Parameters<Parameters<Db["transaction"]>[0]>[0];
+
 export type WorkspaceRole = "owner" | "admin" | "member";
 
 const VALID_ROLES: WorkspaceRole[] = ["owner", "admin", "member"];
@@ -35,7 +38,7 @@ function requireMinRole(requestingRole: string | undefined, ...allowed: Workspac
  * log and skip rather than failing the team mutation.
  */
 async function syncFineGrainedMemberRole(
-  db: Db,
+  db: DbOrTx,
   workspaceId: string,
   userId: string,
   coarseRole: WorkspaceRole,
@@ -78,6 +81,56 @@ async function syncFineGrainedMemberRole(
     roleId: roleRow.id,
     grantedBy: grantedBy ?? null,
   });
+}
+
+/**
+ * Make `toUserId` the workspace owner and demote `fromUserId` (the current owner) to admin, keeping
+ * workspace_member_roles in sync. Atomic: runs in its own transaction on a Db, or as a savepoint when
+ * the caller passes a transaction.
+ */
+export async function transferOwnership(
+  db: DbOrTx,
+  input: { workspaceId: string; fromUserId: string; toUserId: string; actorId: string }
+): Promise<void> {
+  const { workspaceId, fromUserId, toUserId, actorId } = input;
+  if (toUserId === fromUserId) throw new HttpError("Choose someone other than the current owner.", 400);
+
+  await db.transaction(async (tx) => {
+    const members = await tx
+      .select({ userId: schema.workspaceMembers.userId, role: schema.workspaceMembers.role })
+      .from(schema.workspaceMembers)
+      .where(
+        scopedTo(schema.workspaceMembers, workspaceId, inArray(schema.workspaceMembers.userId, [fromUserId, toUserId]))
+      )
+      .for("update");
+    const from = members.find((m) => m.userId === fromUserId);
+    const to = members.find((m) => m.userId === toUserId);
+    if (!to) throw new HttpError("Member not found.", 404);
+    if (from?.role !== "owner") throw new HttpError("That user is not the workspace owner.", 409);
+    // Plain read, no lock: erasure locks the user row before its memberships, so locking here could deadlock.
+    const [target] = await tx
+      .select({ status: schema.users.status, isBlocked: schema.users.isBlocked })
+      .from(schema.users)
+      .where(eq(schema.users.id, toUserId))
+      .limit(1);
+    if (target?.status !== "active" || target.isBlocked) {
+      throw new HttpError("The new owner must have an active account.", 409);
+    }
+
+    await tx
+      .update(schema.workspaceMembers)
+      .set({ role: "owner" })
+      .where(scopedTo(schema.workspaceMembers, workspaceId, eq(schema.workspaceMembers.userId, toUserId)));
+    await tx
+      .update(schema.workspaceMembers)
+      .set({ role: "admin" })
+      .where(scopedTo(schema.workspaceMembers, workspaceId, eq(schema.workspaceMembers.userId, fromUserId)));
+
+    await syncFineGrainedMemberRole(tx, workspaceId, toUserId, "owner", actorId);
+    await syncFineGrainedMemberRole(tx, workspaceId, fromUserId, "admin", actorId);
+  });
+
+  log.info("workspace ownership transferred", { workspaceId, fromUserId, toUserId, actorId });
 }
 
 export function createTeamService(db: Db) {
@@ -357,7 +410,7 @@ export function createTeamService(db: Db) {
 
       assertRole(newRole);
       if (newRole === "owner") {
-        throw new HttpError("Cannot promote to owner. Transfer ownership is not supported.", 400);
+        throw new HttpError("Use Transfer ownership to make someone the owner.", 400);
       }
 
       const [target] = await db
