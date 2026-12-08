@@ -14,6 +14,8 @@ export interface ErasureContext {
   actorId: string | null;
   /** The account deletion request id, when there is one. */
   requestId: string | null;
+  /** Refuse (409 OWNER_REVIEW_REQUIRED) if the user owns any workspace. Used by self-serve deletion so an owner always goes to COPS review. */
+  refuseIfOwner?: boolean;
 }
 
 export interface ErasureResult {
@@ -80,6 +82,10 @@ export async function eraseUserAccount(db: Db, userId: string, ctx: ErasureConte
       // Locked so a role change (e.g. an ownership transfer to this user) can't commit between
       // this read and the membership delete below.
       .for("update");
+
+    if (ctx.refuseIfOwner && memberships.some((m) => m.role === "owner")) {
+      throw new HttpError("OWNER_REVIEW_REQUIRED", 409);
+    }
 
     // 1. Owned workspaces. Locking the workspace rows stops anyone joining meanwhile
     // (a new membership row takes a key-share lock on its workspace).

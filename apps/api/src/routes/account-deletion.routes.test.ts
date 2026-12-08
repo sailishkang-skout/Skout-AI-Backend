@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq, inArray } from "drizzle-orm";
 import { createDb, schema } from "@skout/db";
+import { requestDeletion } from "../services/account-deletion.service.js";
+import { eraseUserAccount } from "../services/account-erasure.service.js";
 
 const sent = vi.hoisted(() => [] as Array<{ to: string; subject: string }>);
 vi.mock("../services/mail.service.js", async (orig) => ({
@@ -136,6 +138,28 @@ describe.skipIf(!url)("account deletion routes", () => {
     const again = await post({ confirm: "DELETE" }, me);
     expect(again.statusCode).toBe(202);
     expect(again.json().data.id).not.toBe(first);
+  });
+
+  it("a user who became an owner after the check goes to review, leaving no completed row", async () => {
+    const me = await user();
+    await workspace([{ userId: me, role: "owner" }]);
+    const res = await requestDeletion(db, me, {}, { ownedWorkspaces: async () => [] });
+    expect(res).toMatchObject({ outcome: "pending_review", created: true });
+    const all = await rows(me);
+    expect(all).toHaveLength(1);
+    expect(all[0]).toMatchObject({ kind: "owner_review", status: "pending_review" });
+    expect(await status(me)).toBe("active");
+  });
+
+  it("a failed erase leaves no completed row and the user active", async () => {
+    const me = await user();
+    await expect(
+      requestDeletion(db, me, {}, { erase: async () => { throw new Error("boom"); } })
+    ).rejects.toThrow("boom");
+    expect(await rows(me)).toHaveLength(0);
+    expect(await status(me)).toBe("active");
+    // and the real erase still works afterwards
+    expect((await requestDeletion(db, me, {}, { erase: eraseUserAccount })).outcome).toBe("completed");
   });
 
   it("requires a signed-in user", async () => {

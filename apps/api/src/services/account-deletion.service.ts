@@ -42,29 +42,16 @@ export async function getDeletionStatus(db: Db, userId: string): Promise<Deletio
   return { mode: owned.length > 0 ? "owner_review" : "immediate", ownedWorkspaces: owned, openRequest: open ? toOpen(open) : null };
 }
 
-/**
- * Non-owners are erased now. Owners get an `owner_review` request for COPS (one open request per
- * person, enforced by the partial unique index; a racing duplicate gets the existing one back).
- * Returns the real email so the caller can send the confirmation after erasure scrubs it.
- */
-export async function requestDeletion(db: Db, userId: string, opts: { reason?: string }): Promise<RequestDeletionResult> {
-  const [user] = await db.select({ email: schema.users.email }).from(schema.users).where(eq(schema.users.id, userId)).limit(1);
-  if (!user) throw new HttpError("User not found.", 404);
-  const email = user.email;
-  const reason = opts.reason?.trim() || null;
-  const owned = await ownedWorkspaces(db, userId);
+/** Test seam: replace the ownership pre-check and the erase. */
+export interface RequestDeletionDeps {
+  ownedWorkspaces?: typeof ownedWorkspaces;
+  erase?: typeof eraseUserAccount;
+}
 
-  if (owned.length === 0) {
-    const [row] = await db
-      .insert(schema.accountDeletionRequests)
-      .values({ userId, requesterEmail: email, kind: "self_serve", status: "completed", reason, completedAt: new Date() })
-      .returning({ id: schema.accountDeletionRequests.id });
-    await eraseUserAccount(db, userId, { actorId: userId, requestId: row?.id ?? null });
-    return { outcome: "completed", email };
-  }
-
+async function createOwnerReview(db: Db, userId: string, email: string, reason: string | null): Promise<RequestDeletionResult> {
   const existing = await findOpen(db, userId);
   if (existing) return { outcome: "pending_review", id: existing.id, created: false, email };
+  const owned = await ownedWorkspaces(db, userId);
   try {
     const [row] = await db
       .insert(schema.accountDeletionRequests)
@@ -77,6 +64,42 @@ export async function requestDeletion(db: Db, userId: string, opts: { reason?: s
     if (!raced) throw err;
     return { outcome: "pending_review", id: raced.id, created: false, email };
   }
+}
+
+/**
+ * Non-owners are erased now. Owners get an `owner_review` request for COPS (one open request per
+ * person, enforced by the partial unique index; a racing duplicate gets the existing one back).
+ * Returns the real email so the caller can send the confirmation after erasure scrubs it.
+ *
+ * The immediate path records its `completed` row first, then erases with `refuseIfOwner`, so a user
+ * who becomes an owner after the check is routed to review. If erasure fails the row is removed again.
+ */
+export async function requestDeletion(
+  db: Db,
+  userId: string,
+  opts: { reason?: string },
+  deps: RequestDeletionDeps = {}
+): Promise<RequestDeletionResult> {
+  const [user] = await db.select({ email: schema.users.email }).from(schema.users).where(eq(schema.users.id, userId)).limit(1);
+  if (!user) throw new HttpError("User not found.", 404);
+  const email = user.email;
+  const reason = opts.reason?.trim() || null;
+  const owned = await (deps.ownedWorkspaces ?? ownedWorkspaces)(db, userId);
+
+  if (owned.length > 0) return createOwnerReview(db, userId, email, reason);
+
+  const [row] = await db
+    .insert(schema.accountDeletionRequests)
+    .values({ userId, requesterEmail: email, kind: "self_serve", status: "completed", reason, completedAt: new Date() })
+    .returning({ id: schema.accountDeletionRequests.id });
+  try {
+    await (deps.erase ?? eraseUserAccount)(db, userId, { actorId: userId, requestId: row?.id ?? null, refuseIfOwner: true });
+  } catch (err) {
+    if (row) await db.delete(schema.accountDeletionRequests).where(eq(schema.accountDeletionRequests.id, row.id));
+    if (err instanceof HttpError && err.message === "OWNER_REVIEW_REQUIRED") return createOwnerReview(db, userId, email, reason);
+    throw err;
+  }
+  return { outcome: "completed", email };
 }
 
 /** Cancel the open request (pending review or in its grace period). Returns false when there is none. */

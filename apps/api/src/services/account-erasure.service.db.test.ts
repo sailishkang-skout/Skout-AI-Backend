@@ -274,6 +274,16 @@ describe.skipIf(!url)("eraseUserAccount", () => {
     expect(await count("workspaces", "id", solo)).toBe(1);
   });
 
+  it("refuseIfOwner turns an owner away and changes nothing", async () => {
+    const user = await newUser();
+    const solo = await newWorkspace([{ userId: user, role: "owner" }]);
+    await expect(eraseUserAccount(db, user, { actorId: user, requestId: null, refuseIfOwner: true }))
+      .rejects.toMatchObject({ statusCode: 409, message: "OWNER_REVIEW_REQUIRED" });
+    const [row] = await db.select().from(schema.users).where(eq(schema.users.id, user));
+    expect(row?.status).toBe("active");
+    expect(await count("workspaces", "id", solo)).toBe(1);
+  });
+
   it("is idempotent", async () => {
     const user = await newUser();
     const owner = await newUser();
