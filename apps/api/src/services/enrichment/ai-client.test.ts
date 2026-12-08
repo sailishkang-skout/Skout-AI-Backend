@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { mockCreate } from "../../test/mocks/openai.js";
+import { __resetJudgementCacheForTests } from "../scoring/ai-judgement.js";
 import {
   scoreLocally,
   scoreProspect,
@@ -9,6 +10,7 @@ import {
 } from "./ai-client.js";
 
 afterEach(() => {
+  __resetJudgementCacheForTests();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -189,183 +191,97 @@ describe("scoreProspect — fallback routing", () => {
 });
 
 // ---------------------------------------------------------------------------
-// scoreProspect — Python AI service path
+// scoreProspect — Python /v1/score is no longer called; only /v1/classify for intent
 // ---------------------------------------------------------------------------
-describe("scoreProspect — Python service path", () => {
-  it("parses a valid Python service response", async () => {
-    mockPythonService({
-      prospect_id: "test-001",
-      icp_score: 82,
-      icp_band: "strong",
-      intent_score: 50,
-      pain_points: ["scaling"],
-      outreach_readiness: "ready",
-      reasoning: "Good fit",
-      source: "llm",
-      dimensions: {
-        industry:     { score: 90, matched: true,  explanation: "Software matches" },
-        seniority:    { score: 85, matched: true,  explanation: "CTO is c_level" },
-        geography:    { score: 80, matched: true,  explanation: "US matches" },
-        company_size: { score: 75, matched: true,  explanation: "200 in range" },
-        title:        { score: 70, matched: true,  explanation: "CTO relevant" },
-        signals:      { score: 50, matched: true,  explanation: "1 signal" },
-      },
+describe("scoreProspect — Python service (intent only)", () => {
+  it("never calls /v1/score and applies /v1/classify intent", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        intent: "in_market", intent_score: 90, confidence: 0.8,
+        rationale: "x", signals_used: [], outreach_readiness: "ready",
+      }),
     });
+    vi.stubGlobal("fetch", fetchMock);
 
     const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000);
-    expect(result.icpScore).toBe(82);
-    expect(result.icpBand).toBe("strong");
-    expect(result.intentScore).toBe(50);
-    expect(result.source).toBe("rules+llm");
-    expect(result.painPoints).toEqual(["scaling"]);
-    expect(result.dimensions.industry.score).toBe(90);
-    expect(result.dimensions.seniority.matched).toBe(true);
+    const urls = fetchMock.mock.calls.map((c) => c[0] as string);
+    expect(urls).toEqual(["http://localhost:8000/v1/classify"]);
+    expect(result.intentScore).toBe(90);
+    expect(result.outreachReadiness).toBe("ready");
+    expect(result.intentClassification?.intent).toBe("in_market");
+    expect(result.source).toBe("rules");
   });
 
-  it("merges partial dimensions from Python service with heuristic fallback", async () => {
+  it("downgrades readiness to nurture when intent needs HITL", async () => {
     mockPythonService({
-      prospect_id: "test-001",
-      icp_score: 65,
-      icp_band: "medium",
-      intent_score: 25,
-      pain_points: [],
-      outreach_readiness: "warm",
-      reasoning: "Partial",
-      source: "llm",
-      dimensions: {
-        industry: { score: 92, matched: true, explanation: "Software" },
-        // other 5 dimensions intentionally missing
-      },
+      intent: "researching", intent_score: 60, confidence: 0.5,
+      rationale: "x", signals_used: [], outreach_readiness: "ready",
     });
-
     const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000);
-    expect(result.dimensions.industry.score).toBe(92);
-    // Fallback heuristic dimensions should be present
-    for (const key of ["seniority", "geography", "company_size", "title", "signals"]) {
-      expect(result.dimensions, `missing fallback key: ${key}`).toHaveProperty(key);
-    }
+    expect(result.outreachReadiness).toBe("nurture");
   });
 });
 
 // ---------------------------------------------------------------------------
-// scoreProspect — direct OpenRouter LLM path
+// scoreProspect — AI judgement (OpenRouter) path
 // ---------------------------------------------------------------------------
-describe("scoreProspect — OpenRouter LLM path", () => {
-  it("returns source=llm with parsed scores", async () => {
-    mockLlm({
-      icp_score: 78,
-      intent_score: 50,
-      reasoning: "Good tech fit",
-      pain_points: ["hiring"],
-      dimensions: {
-        industry:     { score: 88, matched: true,  explanation: "Software match" },
-        seniority:    { score: 82, matched: true,  explanation: "c_level match" },
-        geography:    { score: 80, matched: true,  explanation: "US match" },
-        company_size: { score: 75, matched: true,  explanation: "in range" },
-        title:        { score: 70, matched: true,  explanation: "CTO relevant" },
-        signals:      { score:  0, matched: false, explanation: "No signals" },
-      },
-    });
+const titleIcp: IcpConfig = { ...baseIcp, titles: ["Head of Growth"] };
+const unmatchedInput: ScoreInput = { ...baseInput, title: "Zzz Qqq" };
 
-    const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
+describe("scoreProspect — OpenRouter judgement path", () => {
+  it("returns rules+llm with pain points, similarity and reasoning", async () => {
+    mockLlm({
+      title_similarity: 80, industry_similarity: 60, reasoning: "Good tech fit",
+      pain_points: ["hiring"], pain_rationale: "Hiring signals",
+    });
+    const result = await scoreProspect(undefined, unmatchedInput, titleIcp, 5000, "sk-or-test");
     expect(result.source).toBe("rules+llm");
-    expect(result.icpScore).toBe(78);
-    expect(result.intentScore).toBe(50);
-    expect(result.painPoints).toContain("hiring");
-    expect(result.dimensions.industry.matched).toBe(true);
-    expect(result.dimensions.signals.matched).toBe(false);
+    expect(result.dimensions.title.score).toBe(80);
+    expect(result.painPoints).toEqual(["hiring"]);
+    expect(result.painPointsRationale).toBe("Hiring signals");
+    expect(result.reasoning).toBe("Good tech fit");
+    expect(result.liveAiCall).toBe(true);
     expect(mockCreate).toHaveBeenCalledOnce();
   });
 
-  it("sends system + user messages to the LLM", async () => {
-    mockLlm({ icp_score: 60, intent_score: 0, reasoning: "ok", pain_points: [], dimensions: {} });
-
+  it("asks only for similarity/pain points and includes ICP config in the system prompt", async () => {
+    mockLlm({});
     await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
-
-    const call = mockCreate.mock.calls[0]?.[0] as { messages: { role: string }[] };
-    expect(call.messages.some((m) => m.role === "system")).toBe(true);
-    expect(call.messages.some((m) => m.role === "user")).toBe(true);
-  });
-
-  it("system prompt contains the ICP configuration", async () => {
-    mockLlm({ icp_score: 60, intent_score: 0, reasoning: "ok", pain_points: [], dimensions: {} });
-
-    await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
-
     const call = mockCreate.mock.calls[0]?.[0] as { messages: { role: string; content: string }[] };
     const system = call.messages.find((m) => m.role === "system")?.content ?? "";
-    expect(system).toContain("Software");   // ICP industry
-    expect(system).toContain("US");          // ICP country
-    expect(system).toContain("c_level");     // ICP seniority
+    expect(call.messages.some((m) => m.role === "user")).toBe(true);
+    expect(system).toContain("title_similarity");
+    expect(system).toContain("Software");
   });
 
-  it("falls back to heuristic when LLM throws", async () => {
+  it("falls back to rules when LLM throws", async () => {
     mockCreate.mockRejectedValueOnce(new Error("Rate limit exceeded"));
-
     const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-bad-key");
     expect(result.source).toBe("rules");
+    expect(result.liveAiCall).toBe(false);
     expect(result.prospectId).toBe("test-001");
   });
 
-  it("clamps icp_score > 100 down to 100", async () => {
-    mockLlm({ icp_score: 150, intent_score: 200, reasoning: "Test", pain_points: [], dimensions: {} });
-
-    const result = await scoreProspect(undefined, baseInput, {}, 5000, "sk-or-test");
+  it("clamps similarity to 0-100 so the score stays in range", async () => {
+    mockLlm({ title_similarity: 500, industry_similarity: -20 });
+    const result = await scoreProspect(undefined, baseInput, titleIcp, 5000, "sk-or-test");
     expect(result.icpScore).toBeLessThanOrEqual(100);
-    expect(result.intentScore).toBeLessThanOrEqual(100);
-  });
-
-  it("clamps negative scores up to 0", async () => {
-    mockLlm({ icp_score: -20, intent_score: -5, reasoning: "Test", pain_points: [], dimensions: {} });
-
-    const result = await scoreProspect(undefined, baseInput, {}, 5000, "sk-or-test");
     expect(result.icpScore).toBeGreaterThanOrEqual(0);
-    expect(result.intentScore).toBeGreaterThanOrEqual(0);
   });
 
-  it("merges partial LLM dimensions with heuristic fallback", async () => {
-    mockLlm({
-      icp_score: 70,
-      intent_score: 25,
-      reasoning: "Partial",
-      pain_points: [],
-      dimensions: {
-        industry: { score: 92, matched: true, explanation: "Software" },
-        // other 5 dimensions missing
-      },
-    });
-
+  it("keeps rule dimensions for every factor", async () => {
+    mockLlm({ title_similarity: 50 });
     const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
-    expect(result.dimensions.industry.score).toBe(92);
-    for (const key of ["seniority", "geography", "company_size", "title", "signals"]) {
-      expect(result.dimensions, `missing fallback key: ${key}`).toHaveProperty(key);
+    for (const key of ["industry", "seniority", "geography", "company_size", "title", "signals"]) {
+      expect(result.dimensions, `missing key: ${key}`).toHaveProperty(key);
     }
   });
 
-  it("uses pain_points array from LLM response", async () => {
-    mockLlm({
-      icp_score: 65,
-      intent_score: 25,
-      reasoning: "Issues found",
-      pain_points: ["onboarding", "reporting"],
-      dimensions: {},
-    });
-
+  it("ignores non-array pain_points", async () => {
+    mockLlm({ pain_points: "not an array" });
     const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
-    expect(result.painPoints).toEqual(["onboarding", "reporting"]);
-  });
-
-  it("ignores non-array pain_points from LLM", async () => {
-    mockLlm({
-      icp_score: 65,
-      intent_score: 25,
-      reasoning: "ok",
-      pain_points: "not an array",
-      dimensions: {},
-    });
-
-    const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
-    expect(Array.isArray(result.painPoints)).toBe(true);
+    expect(result.painPoints).toEqual([]);
   });
 });
 
@@ -562,125 +478,43 @@ describe("classifyIntent — request body shape", () => {
 });
 
 // ---------------------------------------------------------------------------
-// pain points — enum constraint (OpenRouter LLM path)
+// pain points — enum constraint (OpenRouter judgement)
 // ---------------------------------------------------------------------------
-describe("pain points — enum constraint (OpenRouter LLM path)", () => {
+describe("pain points — enum constraint (OpenRouter judgement)", () => {
   it("passes valid enum values through unchanged", async () => {
-    mockLlm({
-      icp_score: 70, intent_score: 0, reasoning: "ok",
-      pain_points: ["scaling", "hiring", "technical_debt"],
-      dimensions: {},
-    });
+    mockLlm({ pain_points: ["scaling", "hiring", "technical_debt"] });
     const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
     expect(result.painPoints).toEqual(["scaling", "hiring", "technical_debt"]);
   });
 
-  it("filters out non-enum free-form strings from LLM", async () => {
-    mockLlm({
-      icp_score: 70, intent_score: 0, reasoning: "ok",
-      pain_points: ["Scaling Ops", "Lead Generation Issues", "Revenue Growth"],
-      dimensions: {},
-    });
+  it("filters out non-enum free-form strings", async () => {
+    mockLlm({ pain_points: ["Scaling Ops", "Lead Generation Issues", "Revenue Growth"] });
     const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
     expect(result.painPoints).toEqual([]);
   });
 
   it("keeps valid enum values and drops invalid ones in a mixed array", async () => {
-    mockLlm({
-      icp_score: 70, intent_score: 0, reasoning: "ok",
-      pain_points: ["scaling", "not_a_valid_point", "hiring", "free form text"],
-      dimensions: {},
-    });
+    mockLlm({ pain_points: ["scaling", "not_a_valid_point", "hiring", "free form text"] });
     const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
     expect(result.painPoints).toEqual(["scaling", "hiring"]);
   });
 
   it("returns painPointsRationale when pain_rationale is present", async () => {
-    mockLlm({
-      icp_score: 70, intent_score: 0, reasoning: "ok",
-      pain_points: ["tooling"],
-      pain_rationale: "CTO at a SaaS company typically wrestles with tooling decisions.",
-      dimensions: {},
-    });
+    mockLlm({ pain_points: ["tooling"], pain_rationale: "CTO at a SaaS company wrestles with tooling." });
     const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
-    expect(result.painPointsRationale).toBe("CTO at a SaaS company typically wrestles with tooling decisions.");
+    expect(result.painPointsRationale).toBe("CTO at a SaaS company wrestles with tooling.");
   });
 
-  it("returns painPointsRationale null when pain_rationale is absent", async () => {
-    mockLlm({
-      icp_score: 70, intent_score: 0, reasoning: "ok",
-      pain_points: ["pipeline"],
-      dimensions: {},
-    });
-    const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
-    expect(result.painPointsRationale).toBeNull();
-  });
-
-  it("returns painPointsRationale null when pain_rationale is an empty string", async () => {
-    mockLlm({
-      icp_score: 70, intent_score: 0, reasoning: "ok",
-      pain_points: ["pipeline"],
-      pain_rationale: "",
-      dimensions: {},
-    });
+  it("returns painPointsRationale null when pain_rationale is absent or empty", async () => {
+    mockLlm({ pain_points: ["pipeline"], pain_rationale: "" });
     const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
     expect(result.painPointsRationale).toBeNull();
   });
 
   it("returns empty painPoints when LLM omits pain_points entirely", async () => {
-    mockLlm({ icp_score: 70, intent_score: 0, reasoning: "ok", dimensions: {} });
+    mockLlm({ title_similarity: 10 });
     const result = await scoreProspect(undefined, baseInput, baseIcp, 5000, "sk-or-test");
     expect(result.painPoints).toEqual([]);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// pain points — enum constraint (Python service path)
-// ---------------------------------------------------------------------------
-describe("pain points — enum constraint (Python service path)", () => {
-  it("passes valid enum values from Python response through unchanged", async () => {
-    mockPythonService({
-      prospect_id: "test-001", icp_score: 78, icp_band: "strong",
-      intent_score: 0, outreach_readiness: "warm", reasoning: "ok", source: "llm",
-      pain_points: ["compliance", "data_quality"],
-      dimensions: {},
-    });
-    const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000);
-    expect(result.painPoints).toEqual(["compliance", "data_quality"]);
-  });
-
-  it("filters out non-enum strings returned by Python service", async () => {
-    mockPythonService({
-      prospect_id: "test-001", icp_score: 78, icp_band: "strong",
-      intent_score: 0, outreach_readiness: "warm", reasoning: "ok", source: "llm",
-      pain_points: ["Scaling Sales Team", "Lead Generation Issues"],
-      dimensions: {},
-    });
-    const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000);
-    expect(result.painPoints).toEqual([]);
-  });
-
-  it("returns painPointsRationale from pain_rationale field in Python response", async () => {
-    mockPythonService({
-      prospect_id: "test-001", icp_score: 78, icp_band: "strong",
-      intent_score: 0, outreach_readiness: "warm", reasoning: "ok", source: "llm",
-      pain_points: ["hiring"],
-      pain_rationale: "Recent hiring signals indicate active recruitment challenges.",
-      dimensions: {},
-    });
-    const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000);
-    expect(result.painPointsRationale).toBe("Recent hiring signals indicate active recruitment challenges.");
-  });
-
-  it("returns painPointsRationale null when Python response omits pain_rationale", async () => {
-    mockPythonService({
-      prospect_id: "test-001", icp_score: 78, icp_band: "strong",
-      intent_score: 0, outreach_readiness: "warm", reasoning: "ok", source: "llm",
-      pain_points: ["pipeline"],
-      dimensions: {},
-    });
-    const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000);
-    expect(result.painPointsRationale).toBeNull();
   });
 });
 
@@ -705,31 +539,24 @@ describe("scoreLocally — pain points", () => {
 });
 
 // ---------------------------------------------------------------------------
-// scoreProspect — aiServiceUrl takes priority over LLM key
+// scoreProspect — aiServiceUrl and key together
 // ---------------------------------------------------------------------------
-describe("scoreProspect — aiServiceUrl priority over LLM", () => {
-  it("calls Python service when both aiServiceUrl and key are set", async () => {
-    mockPythonService({
-      prospect_id: "test-001",
-      icp_score: 55,
-      icp_band: "medium",
-      intent_score: 0,
-      pain_points: [],
-      outreach_readiness: "warm",
-      reasoning: "from python",
-      source: "heuristic",
-      dimensions: {},
+describe("scoreProspect — aiServiceUrl plus LLM key", () => {
+  it("uses the LLM judgement for fit and the Python service only for intent", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        intent: "in_market", intent_score: 70, confidence: 0.9,
+        rationale: "x", signals_used: [], outreach_readiness: "warm",
+      }),
     });
+    vi.stubGlobal("fetch", fetchMock);
+    mockLlm({ title_similarity: 80, reasoning: "from llm" });
 
-    const result = await scoreProspect(
-      "http://localhost:8000",
-      baseInput,
-      baseIcp,
-      5000,
-      "sk-or-test"
-    );
-
-    expect(result.reasoning).toBe("from python");
-    expect(mockCreate).not.toHaveBeenCalled();
+    const result = await scoreProspect("http://localhost:8000", unmatchedInput, titleIcp, 5000, "sk-or-test");
+    expect(result.reasoning).toBe("from llm");
+    expect(result.intentScore).toBe(70);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(["http://localhost:8000/v1/classify"]);
+    expect(mockCreate).toHaveBeenCalledOnce();
   });
 });

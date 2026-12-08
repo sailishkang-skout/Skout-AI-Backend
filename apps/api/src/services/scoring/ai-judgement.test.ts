@@ -1,0 +1,119 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+vi.mock("../llm-gateway.js", () => ({
+  llmChat: vi.fn(),
+  resolveModel: vi.fn(() => "test-model"),
+}));
+
+import { llmChat } from "../llm-gateway.js";
+import {
+  getJudgement,
+  judgementCacheKey,
+  __resetJudgementCacheForTests,
+  __primeJudgementCacheForTests,
+} from "./ai-judgement.js";
+import { scoreProspect, type ScoreInput, type IcpConfig } from "../enrichment/ai-client.js";
+
+const mockChat = vi.mocked(llmChat);
+const llmReply = (p: Record<string, unknown>) =>
+  mockChat.mockResolvedValue({ choices: [{ message: { content: JSON.stringify(p) } }] } as never);
+
+const icp: IcpConfig = { titles: ["Head of Growth"], industries: ["Software"] };
+const input: ScoreInput = { prospectId: "p1", title: "Growth Lead", industry: "SaaS", signals: ["recent_funding"] };
+const base = { icp, icpVersion: 1, input, openrouterApiKey: "k", allowLiveCall: true, timeoutMs: 1000 };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockChat.mockReset();
+  __resetJudgementCacheForTests();
+});
+
+describe("getJudgement", () => {
+  it("cache hit makes no live call", async () => {
+    const key = judgementCacheKey(1, input.title, input.industry, input.signals!);
+    __primeJudgementCacheForTests(key, { similarity: { title: 80 }, painPoints: [], painPointsRationale: null, reasoning: null });
+    const r = await getJudgement(base);
+    expect(r.liveCall).toBe(false);
+    expect(r.judgement?.similarity.title).toBe(80);
+    expect(mockChat).not.toHaveBeenCalled();
+  });
+
+  it("miss with allowLiveCall calls once and caches", async () => {
+    llmReply({ title_similarity: 70, industry_similarity: 150, pain_points: ["hiring", "bogus"], pain_rationale: "r", reasoning: "x" });
+    const a = await getJudgement(base);
+    const b = await getJudgement(base);
+    expect(mockChat).toHaveBeenCalledTimes(1);
+    expect(a.liveCall).toBe(true);
+    expect(b.liveCall).toBe(false);
+    expect(a.judgement?.similarity).toEqual({ title: 70, industry: 100 });
+    expect(a.judgement?.painPoints).toEqual(["hiring"]);
+  });
+
+  it("allowLiveCall false never calls the LLM", async () => {
+    const r = await getJudgement({ ...base, allowLiveCall: false });
+    expect(r).toEqual({ judgement: null, liveCall: false });
+    expect(mockChat).not.toHaveBeenCalled();
+  });
+
+  it("no api key and no cache hit returns null", async () => {
+    const r = await getJudgement({ ...base, openrouterApiKey: undefined });
+    expect(r).toEqual({ judgement: null, liveCall: false });
+  });
+
+  it("uses and writes redis with a 30 day expiry", async () => {
+    llmReply({ title_similarity: 60 });
+    const redis = { get: vi.fn().mockResolvedValue(null), set: vi.fn().mockResolvedValue("OK") };
+    await getJudgement({ ...base, redis: redis as never });
+    expect(redis.set).toHaveBeenCalledWith(expect.stringMatching(/^score-judge:v1:1:/), expect.any(String), "EX", 2592000);
+  });
+
+  it("expired in-memory entries are not served", async () => {
+    llmReply({ title_similarity: 60 });
+    vi.useFakeTimers();
+    try {
+      await getJudgement(base);
+      vi.setSystemTime(Date.now() + 31 * 24 * 3600 * 1000);
+      await getJudgement(base);
+      expect(mockChat).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("judgementCacheKey", () => {
+  it("changes with icp version", () => {
+    expect(judgementCacheKey(1, "CTO", "SaaS", [])).not.toBe(judgementCacheKey(2, "CTO", "SaaS", []));
+  });
+  it("ignores signal order", () => {
+    expect(judgementCacheKey(1, "CTO", "SaaS", ["a", "b"])).toBe(judgementCacheKey(1, "CTO", "SaaS", ["b", "a"]));
+  });
+});
+
+describe("scoreProspect with judgement", () => {
+  it("llm failure keeps rule scores and charges nothing", async () => {
+    mockChat.mockRejectedValue(new Error("boom"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await scoreProspect(undefined, input, icp, 1000, "k");
+    expect(r.source).toBe("rules");
+    expect(r.liveAiCall).toBe(false);
+  });
+
+  it("judgement raises title factor", async () => {
+    llmReply({ title_similarity: 75, reasoning: "close titles" });
+    const rules = await scoreProspect(undefined, { ...input, title: "Zzz Qqq" }, icp, 1000);
+    const r = await scoreProspect(undefined, { ...input, title: "Zzz Qqq" }, icp, 1000, "k");
+    expect(rules.dimensions.title!.score).toBe(0);
+    expect(r.dimensions.title!.score).toBe(75);
+    expect(r.source).toBe("rules+llm");
+    expect(r.liveAiCall).toBe(true);
+    expect(r.reasoning).toBe("close titles");
+  });
+
+  it("allowLiveCall false scores rules-only", async () => {
+    const r = await scoreProspect(undefined, input, icp, 1000, "k", { allowLiveCall: false });
+    expect(r.source).toBe("rules");
+    expect(r.liveAiCall).toBe(false);
+    expect(mockChat).not.toHaveBeenCalled();
+  });
+});
