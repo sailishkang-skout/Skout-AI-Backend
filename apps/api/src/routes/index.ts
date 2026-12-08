@@ -42,6 +42,7 @@ import { userRoutes } from "./user.routes.js";
 import { trackingRoutes } from "./tracking.routes.js";
 import { unsubscribeRoutes } from "./unsubscribe.routes.js";
 import { teamRoutes } from "./team.routes.js";
+import { accountDeletionRoutes } from "./account-deletion.routes.js";
 import { inviteAuthRoutes } from "./invite-auth.routes.js";
 import { activationRuleRoutes } from "./activation-rule.routes.js";
 import { approvalRoutes } from "./approvals.routes.js";
@@ -200,6 +201,7 @@ export async function registerRoutes(app: FastifyInstance) {
     await v1.register(trackingRoutes);
     await v1.register(unsubscribeRoutes);
     await v1.register(teamRoutes);
+    await v1.register(accountDeletionRoutes);
     await v1.register(inviteAuthRoutes);
     await v1.register(authCoreRoutes);
     await v1.register(authRecoveryRoutes);

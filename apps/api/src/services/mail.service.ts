@@ -362,6 +362,61 @@ export function buildEarlyAccessEmail(opts: { to: string; code: string; url: str
   };
 }
 
+function simpleNotice(opts: { to: string; title: string; paragraphs: string[]; cta?: { url: string; label: string } }): MailOptions {
+  const bodyHtml =
+    opts.paragraphs.map((p) => `<p style="margin:0 0 16px;">${escapeHtml(p)}</p>`).join("") +
+    (opts.cta ? `<p style="margin:8px 0 0;">${ctaButton(opts.cta.url, opts.cta.label)}</p>` : "");
+  return {
+    to: opts.to,
+    subject: opts.title,
+    text: [...opts.paragraphs, ...(opts.cta ? ["", `${opts.cta.label}: ${opts.cta.url}`] : [])].join("\n"),
+    html: renderTransactionalLayout({ preheader: opts.title, title: opts.title, bodyHtml }),
+  };
+}
+
+export function buildAccountDeletedEmail(opts: { to: string }): MailOptions {
+  return simpleNotice({
+    to: opts.to,
+    title: "Your Skout AI account has been deleted",
+    paragraphs: [
+      "Your Skout AI account and personal data have been deleted, as you asked.",
+      "If you didn't ask for this, contact support right away.",
+    ],
+  });
+}
+
+export function buildDeletionRequestReceivedEmail(opts: { to: string }): MailOptions {
+  return simpleNotice({
+    to: opts.to,
+    title: "We received your account deletion request",
+    paragraphs: [
+      "Because you own a workspace, our team reviews account deletion requests before anything is removed.",
+      "We'll email you when the review is done. You can cancel the request any time from Settings > Account.",
+    ],
+  });
+}
+
+export function buildDeletionApprovedEmail(opts: { to: string; executeAfter: Date; cancelUrl: string }): MailOptions {
+  const when = opts.executeAfter.toUTCString();
+  return simpleNotice({
+    to: opts.to,
+    title: "Your account deletion request was approved",
+    paragraphs: [
+      `Your account will be deleted on or after ${when}.`,
+      "Changed your mind? You can cancel until then.",
+    ],
+    cta: { url: opts.cancelUrl, label: "Cancel deletion" },
+  });
+}
+
+export function buildDeletionRejectedEmail(opts: { to: string; note: string }): MailOptions {
+  return simpleNotice({
+    to: opts.to,
+    title: "Your account deletion request was not approved",
+    paragraphs: ["We couldn't approve your account deletion request.", opts.note],
+  });
+}
+
 async function sendViaResendApi(config: Env, opts: MailOptions): Promise<SendMailResult> {
   const from = config.RESEND_FROM ?? config.SES_FROM_EMAIL;
   const controller = new AbortController();
