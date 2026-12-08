@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS "account_deletion_requests" (
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "account_deletion_requests_status_execute_idx" ON "account_deletion_requests" ("status", "execute_after");
 --> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "account_deletion_requests_open_uidx" ON "account_deletion_requests" ("user_id") WHERE "status" IN ('pending_review', 'approved');
+CREATE UNIQUE INDEX IF NOT EXISTS "account_deletion_requests_open_uidx" ON "account_deletion_requests" ("user_id") WHERE "status" IN ('pending_review', 'approved', 'needs_review');
 --> statement-breakpoint
 -- accounts:delete lets COPS staff review and execute account deletions. Owner and admin carry every catalog
 -- permission (backfill-rbac.ts); the CS role does not get it. It only matters in the internal Skout

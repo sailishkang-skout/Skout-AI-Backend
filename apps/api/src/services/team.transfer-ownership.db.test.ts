@@ -80,6 +80,20 @@ describe.skipIf(!url)("transferOwnership", () => {
       .rejects.toMatchObject({ statusCode: 409 });
   });
 
+  it("refuses a deactivated or blocked target", async () => {
+    for (const change of [{ status: "deactivated" }, { isBlocked: true }]) {
+      await reset();
+      await db.update(schema.users).set(change).where(eq(schema.users.id, member));
+      try {
+        await expect(transferOwnership(db, { workspaceId: wsId, fromUserId: owner, toUserId: member, actorId: owner }))
+          .rejects.toMatchObject({ statusCode: 409 });
+        expect(await roles()).toEqual({ [owner]: "owner", [member]: "member" });
+      } finally {
+        await db.update(schema.users).set({ status: "active", isBlocked: false }).where(eq(schema.users.id, member));
+      }
+    }
+  });
+
   it("refuses when the caller is not the owner", async () => {
     await reset();
     callerRole = "admin";

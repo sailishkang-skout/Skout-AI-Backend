@@ -140,6 +140,41 @@ describe.skipIf(!url)("account deletion routes", () => {
     expect(again.json().data.id).not.toBe(first);
   });
 
+  it("a needs_review request is shown, returned on a repeat submit, and cancellable", async () => {
+    const me = await user();
+    await workspace([{ userId: me, role: "owner" }]);
+    const [nr] = await db
+      .insert(schema.accountDeletionRequests)
+      .values({ userId: me, requesterEmail: `del-${me}@example.test`, kind: "owner_review", status: "needs_review" })
+      .returning({ id: schema.accountDeletionRequests.id });
+    caller = me;
+    const st = (await app.inject({ method: "GET", url: "/me/account-deletion" })).json().data;
+    expect(st.openRequest).toMatchObject({ id: nr!.id, status: "needs_review" });
+    const again = await post({ confirm: "DELETE" }, me);
+    expect(again.statusCode).toBe(200);
+    expect(again.json().data).toEqual({ status: "needs_review", id: nr!.id });
+    expect(await rows(me)).toHaveLength(1);
+    caller = me;
+    expect((await app.inject({ method: "POST", url: "/me/account-deletion/cancel" })).statusCode).toBe(200);
+    expect((await rows(me))[0]).toMatchObject({ status: "cancelled" });
+  });
+
+  it("a non-owner with an open request gets it back instead of being erased", async () => {
+    // e.g. an owner whose grace-period approval already handed their workspace to a teammate
+    const owner = await user();
+    const me = await user();
+    await workspace([{ userId: owner, role: "owner" }, { userId: me, role: "admin" }]);
+    const [open] = await db
+      .insert(schema.accountDeletionRequests)
+      .values({ userId: me, requesterEmail: `del-${me}@example.test`, kind: "owner_review", status: "approved", executeAfter: new Date(Date.now() + 86_400_000) })
+      .returning({ id: schema.accountDeletionRequests.id });
+    const res = await post({ confirm: "DELETE" }, me);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toEqual({ status: "approved", id: open!.id });
+    expect(await status(me)).toBe("active");
+    expect(await rows(me)).toHaveLength(1);
+  });
+
   it("a user who became an owner after the check goes to review, leaving no completed row", async () => {
     const me = await user();
     await workspace([{ userId: me, role: "owner" }]);

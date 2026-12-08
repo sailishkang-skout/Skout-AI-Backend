@@ -396,7 +396,8 @@ export function buildDeletionRequestReceivedEmail(opts: { to: string }): MailOpt
   });
 }
 
-export function buildDeletionApprovedEmail(opts: { to: string; executeAfter: Date; cancelUrl: string }): MailOptions {
+/** `ownershipMoved`: the approval handed at least one workspace to a teammate (default true). */
+export function buildDeletionApprovedEmail(opts: { to: string; executeAfter: Date; cancelUrl: string; ownershipMoved?: boolean }): MailOptions {
   const when = opts.executeAfter.toUTCString();
   return simpleNotice({
     to: opts.to,
@@ -404,6 +405,9 @@ export function buildDeletionApprovedEmail(opts: { to: string; executeAfter: Dat
     paragraphs: [
       `Your account will be deleted on or after ${when}.`,
       "Changed your mind? You can cancel until then.",
+      ...(opts.ownershipMoved === false
+        ? []
+        : ["Ownership of your workspaces has already moved to a teammate; cancelling won't move it back."]),
     ],
     cta: { url: opts.cancelUrl, label: "Cancel deletion" },
   });

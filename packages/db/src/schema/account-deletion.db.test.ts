@@ -67,6 +67,13 @@ maybe("account_deletion_requests (Postgres)", () => {
     expect(again!.timing).toBeNull();
   });
 
+  it("counts a needs_review request as open", async () => {
+    const u = await user("nr");
+    await db.insert(accountDeletionRequests).values({ ...values(u), status: "needs_review" });
+    expect(await failsWith(() => db.insert(accountDeletionRequests).values(values(u)))).toBe("23505");
+    expect(await failsWith(() => db.insert(accountDeletionRequests).values({ ...values(u), status: "approved" }))).toBe("23505");
+  });
+
   it("keeps the row when the requester is deleted (user_id set null)", async () => {
     const u = await user("b");
     const [row] = await db.insert(accountDeletionRequests).values(values(u)).returning();

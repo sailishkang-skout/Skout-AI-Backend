@@ -107,6 +107,15 @@ export async function transferOwnership(
     const to = members.find((m) => m.userId === toUserId);
     if (!to) throw new HttpError("Member not found.", 404);
     if (from?.role !== "owner") throw new HttpError("That user is not the workspace owner.", 409);
+    // Plain read, no lock: erasure locks the user row before its memberships, so locking here could deadlock.
+    const [target] = await tx
+      .select({ status: schema.users.status, isBlocked: schema.users.isBlocked })
+      .from(schema.users)
+      .where(eq(schema.users.id, toUserId))
+      .limit(1);
+    if (target?.status !== "active" || target.isBlocked) {
+      throw new HttpError("The new owner must have an active account.", 409);
+    }
 
     await tx
       .update(schema.workspaceMembers)

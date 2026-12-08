@@ -35,7 +35,7 @@ export async function accountDeletionRoutes(app: FastifyInstance) {
       await notify(buildAccountDeletedEmail({ to: result.email }));
       return reply.send({ data: { status: "completed" } });
     }
-    if (!result.created) return reply.send({ data: { status: "pending_review", id: result.id } });
+    if (!result.created) return reply.send({ data: { status: result.status, id: result.id } });
     await notify(buildDeletionRequestReceivedEmail({ to: result.email }));
     return reply.code(202).send({ data: { status: "pending_review", id: result.id } });
   });

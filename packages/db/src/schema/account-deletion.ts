@@ -46,6 +46,6 @@ export const accountDeletionRequests = pgTable(
     statusExecuteAfterIdx: index("account_deletion_requests_status_execute_idx").on(t.status, t.executeAfter),
     openUidx: uniqueIndex("account_deletion_requests_open_uidx")
       .on(t.userId)
-      .where(sql`${t.status} in ('pending_review', 'approved')`),
+      .where(sql`${t.status} in ('pending_review', 'approved', 'needs_review')`),
   })
 );

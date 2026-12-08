@@ -97,17 +97,26 @@ export async function copsAccountDeletionRoutes(app: FastifyInstance, opts: { db
       if (!parsed.success) return invalid(reply, ctx.requestId, parsed.error);
       const { plan, note, timing } = parsed.data;
       return copsRun(reply as never, ctx.requestId, async () => {
-        const approved = await approveDeletion(db, id, { actorId: ctx.actorId, plan, note, timing });
+        const approved = await approveDeletion(db, id, { actorId: ctx.actorId, plan, note, timing, correlationId: ctx.requestId });
         await audit(ctx, id, "account_deletion.approved", {
           userId: approved.userId,
           workspaceIds: plan.map((p) => p.workspaceId),
           timing,
         });
         if (timing === "grace") {
-          await notify(buildDeletionApprovedEmail({ to: approved.requesterEmail, executeAfter: approved.executeAfter, cancelUrl }));
+          await notify(
+            buildDeletionApprovedEmail({
+              to: approved.requesterEmail,
+              executeAfter: approved.executeAfter,
+              cancelUrl,
+              ownershipMoved: plan.some((p) => p.action === "transfer"),
+            })
+          );
           return { id, status: "approved" as const, executeAfter: approved.executeAfter.toISOString() };
         }
         const status = await executeApprovedRequest(db, id, { actorId: ctx.actorId }, { notify });
+        // Approved but nothing deleted: record why the request is back in the queue.
+        if (status === "needs_review") await audit(ctx, id, "account_deletion.needs_review", { userId: approved.userId });
         return { id, status, executeAfter: approved.executeAfter.toISOString() };
       });
     })

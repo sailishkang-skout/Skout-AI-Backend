@@ -8,6 +8,7 @@ import { HttpError } from "../utils/http.js";
 import { eraseUserAccount, eraseUserAccountInTx, ownedWorkspaces, type OwnedWorkspace } from "./account-erasure.service.js";
 import { buildAccountDeletedEmail, type MailOptions } from "./mail.service.js";
 import { transferOwnership } from "./team.service.js";
+import { writeCopsAudit } from "./cops-platform.service.js";
 
 const log = createLogger("account-deletion.service");
 
@@ -25,9 +26,11 @@ export interface DeletionStatus {
 
 export type RequestDeletionResult =
   | { outcome: "completed"; email: string }
-  | { outcome: "pending_review"; id: string; created: boolean; email: string };
+  | { outcome: "pending_review"; id: string; created: boolean; email: string; status: OpenStatus };
 
-const OPEN = ["pending_review", "approved"] as const;
+/** A request still in progress: awaiting COPS, in its grace period, or back with COPS after a failed run. */
+const OPEN = ["pending_review", "approved", "needs_review"] as const;
+type OpenStatus = (typeof OPEN)[number];
 
 function toOpen(row: { id: string; status: string; executeAfter: Date | null }): OpenDeletionRequest {
   return { id: row.id, status: row.status, executeAfter: row.executeAfter?.toISOString() ?? null };
@@ -57,19 +60,19 @@ export interface RequestDeletionDeps {
 
 async function createOwnerReview(db: Db, userId: string, email: string, reason: string | null): Promise<RequestDeletionResult> {
   const existing = await findOpen(db, userId);
-  if (existing) return { outcome: "pending_review", id: existing.id, created: false, email };
+  if (existing) return { outcome: "pending_review", id: existing.id, created: false, email, status: existing.status as OpenStatus };
   const owned = await ownedWorkspaces(db, userId);
   try {
     const [row] = await db
       .insert(schema.accountDeletionRequests)
       .values({ userId, requesterEmail: email, kind: "owner_review", status: "pending_review", reason, ownedWorkspaces: owned })
       .returning({ id: schema.accountDeletionRequests.id });
-    return { outcome: "pending_review", id: row!.id, created: true, email };
+    return { outcome: "pending_review", id: row!.id, created: true, email, status: "pending_review" };
   } catch (err) {
     if ((err as { code?: string }).code !== "23505") throw err;
     const raced = await findOpen(db, userId);
     if (!raced) throw err;
-    return { outcome: "pending_review", id: raced.id, created: false, email };
+    return { outcome: "pending_review", id: raced.id, created: false, email, status: raced.status as OpenStatus };
   }
 }
 
@@ -77,6 +80,8 @@ async function createOwnerReview(db: Db, userId: string, email: string, reason: 
  * Non-owners are erased now. Owners get an `owner_review` request for COPS (one open request per
  * person, enforced by the partial unique index; a racing duplicate gets the existing one back).
  * Returns the real email so the caller can send the confirmation after erasure scrubs it.
+ * Anyone with an open request gets it back, owner or not: an owner whose grace-period approval already
+ * handed their workspaces over is no longer an owner, but must not skip that grace period.
  *
  * The immediate path records its `completed` row first, then erases with `refuseIfOwner`, so a user
  * who becomes an owner after the check is routed to review. If erasure fails the row is removed again.
@@ -91,6 +96,8 @@ export async function requestDeletion(
   if (!user) throw new HttpError("User not found.", 404);
   const email = user.email;
   const reason = opts.reason?.trim() || null;
+  const existing = await findOpen(db, userId);
+  if (existing) return { outcome: "pending_review", id: existing.id, created: false, email, status: existing.status as OpenStatus };
   const owned = await (deps.ownedWorkspaces ?? ownedWorkspaces)(db, userId);
 
   if (owned.length > 0) return createOwnerReview(db, userId, email, reason);
@@ -109,7 +116,7 @@ export async function requestDeletion(
   return { outcome: "completed", email };
 }
 
-/** Cancel the open request (pending review or in its grace period). Returns false when there is none. */
+/** Cancel the open request (pending review, back with COPS, or in its grace period). Returns false when there is none. */
 export async function cancelDeletion(db: Db, userId: string): Promise<boolean> {
   const now = new Date();
   const rows = await db
@@ -328,13 +335,14 @@ export interface ApproveResult {
 
 /**
  * COPS approval. One transaction, request row locked FOR UPDATE: validate the plan against the user's
- * CURRENT owned workspaces (exactly one entry each, valid targets), run every transfer, then mark approved.
- * Any failure rolls everything back, including transfers already made.
+ * CURRENT owned workspaces (exactly one entry each, valid targets), run every transfer (each audited as
+ * `team.ownership_transferred` in the customer workspace, ids only, the operator as actor), then mark
+ * approved. Any failure rolls everything back, including transfers already made.
  */
 export async function approveDeletion(
   db: Db,
   requestId: string,
-  input: { actorId: string; plan: AccountDeletionPlanEntry[]; note?: string; timing: AccountDeletionTiming }
+  input: { actorId: string; plan: AccountDeletionPlanEntry[]; note?: string; timing: AccountDeletionTiming; correlationId?: string }
 ): Promise<ApproveResult> {
   return db.transaction(async (tx) => {
     const [req] = await tx
@@ -376,6 +384,16 @@ export async function approveDeletion(
     for (const entry of input.plan) {
       if (entry.action === "transfer") {
         await transferOwnership(tx as unknown as Db, { workspaceId: entry.workspaceId, fromUserId: userId, toUserId: entry.newOwnerUserId, actorId: input.actorId });
+        await writeCopsAudit(tx, {
+          tenantId: entry.workspaceId,
+          actor: { type: "user", id: input.actorId },
+          entityType: "workspace",
+          entityId: entry.workspaceId,
+          action: "team.ownership_transferred",
+          after: { fromUserId: userId, toUserId: entry.newOwnerUserId, requestId },
+          correlationId: input.correlationId ?? requestId,
+          sourceChannel: "api",
+        });
       }
     }
 

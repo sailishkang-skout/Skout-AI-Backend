@@ -84,7 +84,10 @@ describe.skipIf(!url)("eraseUserAccount", () => {
     if (extra.length) {
       await db.delete(schema.workspaces).where(inArray(schema.workspaces.id, extra.map((e) => e.workspaceId)));
     }
-    if (userIds.length) await db.delete(schema.users).where(inArray(schema.users.id, userIds));
+    if (userIds.length) {
+      await db.delete(schema.accountDeletionRequests).where(inArray(schema.accountDeletionRequests.userId, userIds));
+      await db.delete(schema.users).where(inArray(schema.users.id, userIds));
+    }
     await sql.end();
   });
 
@@ -182,6 +185,32 @@ describe.skipIf(!url)("eraseUserAccount", () => {
     expect(audits[0]!.entityId).toBe(user);
     expect(audits[0]!.afterState).toMatchObject({ userId: user, deletedWorkspaceIds: [], leftWorkspaceIds: [team] });
     expect(JSON.stringify(audits[0])).not.toContain(email);
+  });
+
+  it("closes the user's other open deletion requests and drops every reason", async () => {
+    const user = await newUser();
+    const email = `erase-${user}@example.test`;
+    const [open] = await sql`insert into account_deletion_requests (user_id, requester_email, kind, status, reason)
+              values (${user}, ${email}, 'owner_review', 'pending_review', 'my private reason') returning id`;
+    const [running] = await sql`insert into account_deletion_requests (user_id, requester_email, kind, status, reason)
+              values (${user}, ${email}, 'self_serve', 'completed', 'another reason') returning id`;
+
+    await eraseUserAccount(db, user, { actorId: user, requestId: running!.id as string });
+
+    const rows = await sql`select id, status, reason, cancelled_at from account_deletion_requests where user_id = ${user}`;
+    const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+    expect(byId[open!.id]).toMatchObject({ status: "cancelled", reason: null });
+    expect(byId[open!.id]!.cancelled_at).not.toBeNull();
+    expect(byId[running!.id]).toMatchObject({ status: "completed", reason: null, cancelled_at: null });
+  });
+
+  it("leaves the request being executed open for its caller to complete", async () => {
+    const user = await newUser();
+    const [running] = await sql`insert into account_deletion_requests (user_id, requester_email, kind, status, reason)
+              values (${user}, ${`erase-${user}@example.test`}, 'owner_review', 'approved', 'why') returning id`;
+    await eraseUserAccount(db, user, { actorId: null, requestId: running!.id as string });
+    const [row] = await sql`select status, reason, cancelled_at from account_deletion_requests where id = ${running!.id}`;
+    expect(row).toMatchObject({ status: "approved", reason: null, cancelled_at: null });
   });
 
   it("deletes a workspace the user owned alone", async () => {

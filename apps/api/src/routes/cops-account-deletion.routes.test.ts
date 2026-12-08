@@ -142,6 +142,13 @@ describe.skipIf(!hasDatabase)("COPS account deletion review routes", () => {
     const days = (row.executeAfter!.getTime() - Date.now()) / 86_400_000;
     expect(days).toBeGreaterThan(13.99);
     expect(days).toBeLessThan(14.01);
+    // The customer workspace records the transfer, ids only, with the operator as actor.
+    const [ops] = await db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, OPS));
+    const audits = await db.select().from(schema.auditLogs)
+      .where(and(eq(schema.auditLogs.workspaceId, ws), eq(schema.auditLogs.action, "team.ownership_transferred")));
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ actorId: ops!.id, entityType: "workspace", entityId: ws });
+    expect(audits[0]!.afterState).toEqual({ fromUserId: owner, toUserId: admin, requestId: id });
   });
 
   it("approve with a departed or inactive target is 409 and changes nothing", async () => {
@@ -192,6 +199,29 @@ describe.skipIf(!hasDatabase)("COPS account deletion review routes", () => {
     expect(u!.s).toBe("deleted");
     expect(await db.select().from(schema.workspaces).where(eq(schema.workspaces.id, ws))).toHaveLength(0);
     expect((await getRow(id)).status).toBe("completed");
+  });
+
+  it("approve immediate that ends in needs_review says so and audits it", async () => {
+    const owner = await user();
+    const ws = await workspace([{ userId: owner, role: "owner" }]);
+    const id = await requestFor(owner);
+    // Make erasure fail for this one user only, so the run goes to needs_review.
+    const fn = `ad_fail_${suffix}`;
+    await sql.unsafe(`create function ${fn}() returns trigger language plpgsql as $$ begin raise exception 'erase blocked'; end $$`);
+    await sql.unsafe(`create trigger ${fn} before update on users for each row when (old.id = '${owner}' and new.status = 'deleted') execute function ${fn}()`);
+    try {
+      const res = await approve(id, { plan: [{ workspaceId: ws, action: "delete_workspace" }], timing: "immediate" });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.status).toBe("needs_review");
+    } finally {
+      await sql.unsafe(`drop trigger if exists ${fn} on users`);
+      await sql.unsafe(`drop function if exists ${fn}()`);
+    }
+    expect((await getRow(id)).status).toBe("needs_review");
+    const audits = await db.select().from(schema.auditLogs).where(eq(schema.auditLogs.entityId, id));
+    expect(audits.map((a) => a.action).sort()).toEqual(["account_deletion.approved", "account_deletion.needs_review"]);
+    const nr = audits.find((a) => a.action === "account_deletion.needs_review")!;
+    expect(nr.afterState).toEqual({ userId: owner });
   });
 
   it("approve delete_workspace on a team workspace is 409", async () => {

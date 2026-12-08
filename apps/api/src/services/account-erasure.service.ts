@@ -57,7 +57,7 @@ export async function ownedWorkspaces(db: Db, userId: string): Promise<OwnedWork
  *     workspaces they own alone are deleted with their data;
  *  2. delete their sign-in and other personal rows;
  *  3. remove their memberships, RBAC grants and every invite to their email; expire approvals only
- *     they could decide; scrub their early-access and earlier deletion requests;
+ *     they could decide; scrub their early-access and deletion requests, cancelling any other open one;
  *  4. anonymise the users row (it stays, so records they made keep a "Deleted user" owner);
  *  5. audit `account.erased` (ids only) in every workspace they left, and log it.
  *
@@ -191,11 +191,24 @@ export async function eraseUserAccountInTx(
           sql`lower(trim(${schema.accessRequests.email})) = lower(trim(${user.email}))`
         )
       );
-    // Their own earlier deletion requests keep no email either (the column is required).
+    // Their deletion requests keep no email (the column is required) and no free-text reason.
     await tx
       .update(schema.accountDeletionRequests)
-      .set({ requesterEmail: anonymisedEmail })
+      .set({ requesterEmail: anonymisedEmail, reason: null })
       .where(eq(schema.accountDeletionRequests.userId, userId));
+    // Any other request still open would linger in the COPS queue for an account that is gone.
+    // The request being executed (ctx.requestId) is left for its caller to complete.
+    const now = new Date();
+    await tx
+      .update(schema.accountDeletionRequests)
+      .set({ status: "cancelled", cancelledAt: now, updatedAt: now })
+      .where(
+        and(
+          eq(schema.accountDeletionRequests.userId, userId),
+          inArray(schema.accountDeletionRequests.status, ["pending_review", "approved", "needs_review"]),
+          ctx.requestId ? ne(schema.accountDeletionRequests.id, ctx.requestId) : undefined
+        )
+      );
 
     // 4. Anonymise. The row stays so owner_id / created_by links show a "Deleted user".
     await tx
