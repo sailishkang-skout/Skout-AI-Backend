@@ -17,6 +17,7 @@ import { HttpError, isDatabaseError } from "../../utils/http.js";
 import { isIcpConfigured } from "../icp.service.js";
 import { isVerifiedEmailStatus, stripUnverifiedEmail } from "../../utils/verified-email.js";
 import type { CompanyData } from "@skout/pal";
+import { seniorityFromTitle } from "../scoring/normalize.js";
 
 const log = createLogger("enrichment.service");
 
@@ -60,13 +61,7 @@ export interface EnrichOptions {
 }
 
 function inferSeniorityFromTitle(title?: string): string | undefined {
-  if (!title?.trim()) return undefined;
-  const t = title.toLowerCase();
-  if (/\b(cto|ceo|cfo|coo|chief|founder|president|vp|vice president|director|head of)\b/.test(t)) {
-    return "Executive";
-  }
-  if (/\bmanager|lead\b/.test(t)) return "Manager";
-  return undefined;
+  return seniorityFromTitle(title);
 }
 
 function scoreSnapshot(snapshot: ProspectSnapshot): ProspectSnapshot {
