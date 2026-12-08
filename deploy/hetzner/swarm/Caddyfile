@@ -57,6 +57,10 @@
 	}
 
 	handle {
+		# The web app uses no WebSockets, and Next 14 can be made to call other hosts with an upgrade request
+		# (GHSA-c4j6-fc7j-m34r; docs/security/next-14-advisories.md in the frontend repository).
+		@upgrade header Upgrade *
+		respond @upgrade 400
 		reverse_proxy web:3000 {
 			import proxy
 		}
