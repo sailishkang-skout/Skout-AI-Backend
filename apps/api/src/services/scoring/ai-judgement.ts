@@ -3,7 +3,7 @@ import type { Redis } from "ioredis";
 import { llmChat, resolveModel } from "../llm-gateway.js";
 import type { IcpConfig, ScoreInput } from "../enrichment/ai-client.js";
 import type { Similarity } from "./fit-score.js";
-import { isMissing, normalizeIndustry, titleTokens } from "./normalize.js";
+import { isMissing, normalizeIndustry, seniorityFromTitle, titleTokens, toSeniorityId } from "./normalize.js";
 
 export const PAIN_POINT_ENUM = [
   "scaling", "hiring", "tooling", "technical_debt", "data_quality",
@@ -37,17 +37,25 @@ export function judgementCacheKey(
   title: string | undefined,
   industry: string | undefined,
   signals: string[],
+  seniority?: string,
 ): string {
   const t = isMissing(title) ? "" : titleTokens(title!).join(" ");
   const i = isMissing(industry) ? "" : normalizeIndustry(industry!);
   const s = [...signals].sort().join(",");
-  const hash = createHash("sha256").update(`${t}|${i}|${s}`).digest("hex");
+  const sen = isMissing(seniority) ? "" : (toSeniorityId(seniority) ?? seniority!.trim().toLowerCase());
+  const hash = createHash("sha256").update(`${t}|${i}|${s}|${sen}`).digest("hex");
   return `score-judge:v1:${icpVersion}:${hash}`;
 }
 
 const clamp = (v: unknown): number | undefined => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : undefined;
+};
+
+const cap = (v: unknown): string | null => {
+  if (typeof v !== "string") return null;
+  const t = v.trim().slice(0, 500);
+  return t || null;
 };
 
 function parseJudgement(raw: string): Judgement {
@@ -63,8 +71,8 @@ function parseJudgement(raw: string): Judgement {
   return {
     similarity,
     painPoints,
-    painPointsRationale: typeof data.pain_rationale === "string" && data.pain_rationale ? data.pain_rationale : null,
-    reasoning: typeof data.reasoning === "string" && data.reasoning ? data.reasoning : null,
+    painPointsRationale: cap(data.pain_rationale),
+    reasoning: cap(data.reasoning),
   };
 }
 
@@ -136,7 +144,8 @@ export async function getJudgement(opts: {
 }): Promise<{ judgement: Judgement | null; liveCall: boolean }> {
   const { icp, icpVersion, input, openrouterApiKey, allowLiveCall, timeoutMs, redis } = opts;
   try {
-    const key = judgementCacheKey(icpVersion, input.title, input.industry, input.signals ?? []);
+    const seniority = toSeniorityId(input.seniority) ?? seniorityFromTitle(input.title) ?? "";
+    const key = judgementCacheKey(icpVersion, input.title, input.industry, input.signals ?? [], seniority);
     const cached = await readCache(key, redis);
     if (cached) return { judgement: cached, liveCall: false };
     if (!allowLiveCall || !openrouterApiKey) return { judgement: null, liveCall: false };
@@ -150,6 +159,13 @@ export async function getJudgement(opts: {
       ],
     });
     const judgement = parseJudgement(res.choices[0]?.message?.content ?? "{}");
+    const empty =
+      judgement.similarity.title === undefined &&
+      judgement.similarity.industry === undefined &&
+      judgement.painPoints.length === 0 &&
+      !judgement.painPointsRationale &&
+      !judgement.reasoning;
+    if (empty) return { judgement: null, liveCall: false };
     await writeCache(key, judgement, redis);
     return { judgement, liveCall: true };
   } catch (err) {

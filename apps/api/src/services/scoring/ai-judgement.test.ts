@@ -12,6 +12,7 @@ import {
   __resetJudgementCacheForTests,
   __primeJudgementCacheForTests,
 } from "./ai-judgement.js";
+import { seniorityFromTitle, toSeniorityId } from "./normalize.js";
 import { scoreProspect, type ScoreInput, type IcpConfig } from "../enrichment/ai-client.js";
 
 const mockChat = vi.mocked(llmChat);
@@ -30,7 +31,7 @@ beforeEach(() => {
 
 describe("getJudgement", () => {
   it("cache hit makes no live call", async () => {
-    const key = judgementCacheKey(1, input.title, input.industry, input.signals!);
+    const key = judgementCacheKey(1, input.title, input.industry, input.signals!, toSeniorityId(input.seniority) ?? seniorityFromTitle(input.title) ?? "");
     __primeJudgementCacheForTests(key, { similarity: { title: 80 }, painPoints: [], painPointsRationale: null, reasoning: null });
     const r = await getJudgement(base);
     expect(r.liveCall).toBe(false);
@@ -47,6 +48,22 @@ describe("getJudgement", () => {
     expect(b.liveCall).toBe(false);
     expect(a.judgement?.similarity).toEqual({ title: 70, industry: 100 });
     expect(a.judgement?.painPoints).toEqual(["hiring"]);
+  });
+
+  it("empty reply is not cached and not charged", async () => {
+    llmReply({});
+    const a = await getJudgement(base);
+    const b = await getJudgement(base);
+    expect(a).toEqual({ judgement: null, liveCall: false });
+    expect(b.liveCall).toBe(false);
+    expect(mockChat).toHaveBeenCalledTimes(2);
+  });
+
+  it("caps reasoning and pain_rationale at 500 chars", async () => {
+    llmReply({ reasoning: "r".repeat(900), pain_rationale: "p".repeat(900) });
+    const r = await getJudgement(base);
+    expect(r.judgement?.reasoning).toHaveLength(500);
+    expect(r.judgement?.painPointsRationale).toHaveLength(500);
   });
 
   it("allowLiveCall false never calls the LLM", async () => {
@@ -85,12 +102,22 @@ describe("judgementCacheKey", () => {
   it("changes with icp version", () => {
     expect(judgementCacheKey(1, "CTO", "SaaS", [])).not.toBe(judgementCacheKey(2, "CTO", "SaaS", []));
   });
+  it("changes with seniority", () => {
+    expect(judgementCacheKey(1, "CTO", "SaaS", [], "vp")).not.toBe(judgementCacheKey(1, "CTO", "SaaS", [], "director"));
+  });
   it("ignores signal order", () => {
     expect(judgementCacheKey(1, "CTO", "SaaS", ["a", "b"])).toBe(judgementCacheKey(1, "CTO", "SaaS", ["b", "a"]));
   });
 });
 
 describe("scoreProspect with judgement", () => {
+  it("empty llm reply scores rules-only", async () => {
+    llmReply({});
+    const r = await scoreProspect(undefined, input, icp, 1000, "k");
+    expect(r.source).toBe("rules");
+    expect(r.liveAiCall).toBe(false);
+  });
+
   it("llm failure keeps rule scores and charges nothing", async () => {
     mockChat.mockRejectedValue(new Error("boom"));
     vi.spyOn(console, "error").mockImplementation(() => {});
