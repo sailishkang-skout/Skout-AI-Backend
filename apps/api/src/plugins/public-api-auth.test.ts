@@ -70,6 +70,15 @@ maybe("a public key gets 401 on every internal route (PAPI-024, PRD §9.1)", () 
     expect(res.statusCode).toBe(200);
   });
 
+  it("answers the API root without a key, pointing to the docs; other paths still need one", async () => {
+    for (const url of ["/api/public/v1", "/api/public/v1/"]) {
+      const res = await app.inject({ method: "GET", url });
+      expect(res.statusCode, url).toBe(200);
+      expect(res.json()).toMatchObject({ service: "skout-public-api", version: "v1", docs: "https://www.skoutai.io/docs/api" });
+    }
+    expect((await app.inject({ method: "GET", url: "/api/public/v1/usage" })).statusCode).toBe(401);
+  });
+
   it("answers every method under the public prefix in the public format, never the internal 404 (PT-3)", async () => {
     const cases: [string, string, number][] = [
       ["OPTIONS", "/api/public/v1/health", 405],

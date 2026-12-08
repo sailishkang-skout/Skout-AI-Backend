@@ -49,7 +49,12 @@ declare module "fastify" {
 export const PUBLIC_KEY_PATTERN = /sk_(?:live|test)_[A-Za-z0-9_-]+/;
 
 /** Paths on the public prefix that need no key. */
-const UNAUTHENTICATED_PUBLIC_PATHS = new Set([`${PUBLIC_API_PREFIX}/health`]);
+const UNAUTHENTICATED_PUBLIC_PATHS = new Set([
+  `${PUBLIC_API_PREFIX}/health`,
+  // The API's root: an index pointing to the docs, for someone who opens it in a browser.
+  PUBLIC_API_PREFIX,
+  `${PUBLIC_API_PREFIX}/`,
+]);
 
 /** Last-used is written at most once a minute per key, off the request path. */
 const LAST_USED_WRITE_INTERVAL_MS = 60_000;
