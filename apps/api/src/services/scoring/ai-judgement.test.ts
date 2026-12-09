@@ -165,3 +165,62 @@ describe("scoreProspect with judgement", () => {
     expect(mockChat).not.toHaveBeenCalled();
   });
 });
+
+describe("scoreProspect intent classification (R11: no unbilled AI call)", () => {
+  const classifyReply = () =>
+    vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        intent: "in_market", intent_score: 90, confidence: 0.8,
+        rationale: "x", signals_used: [], outreach_readiness: "ready",
+      }),
+    });
+  const classifyCalls = (f: ReturnType<typeof vi.fn>) =>
+    f.mock.calls.filter((c) => String(c[0]).endsWith("/v1/classify")).length;
+
+  it("never calls /v1/classify when live AI is not allowed", async () => {
+    const fetchMock = classifyReply();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const r = await scoreProspect("http://ai:8000", input, icp, 1000, "k", { workspaceId: "ws-a", allowLiveCall: false });
+      expect(classifyCalls(fetchMock)).toBe(0);
+      expect(r.intentClassification).toBeUndefined();
+      expect(r.liveAiCall).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("never calls /v1/classify on a cached judgement hit", async () => {
+    const seniority = toSeniorityId(input.seniority) ?? seniorityFromTitle(input.title) ?? "";
+    __primeJudgementCacheForTests(
+      judgementCacheKey("ws-a", 1, input.title, input.industry, input.signals!, seniority),
+      { similarity: { title: 60 }, painPoints: [], painPointsRationale: null, reasoning: "cached" },
+    );
+    const fetchMock = classifyReply();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const r = await scoreProspect("http://ai:8000", input, icp, 1000, "k", { workspaceId: "ws-a", icpVersion: 1 });
+      expect(r.source).toBe("rules+llm");
+      expect(r.liveAiCall).toBe(false);
+      expect(classifyCalls(fetchMock)).toBe(0);
+      expect(mockChat).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("calls /v1/classify when this score makes a live (paid) judgement call", async () => {
+    llmReply({ title_similarity: 75 });
+    const fetchMock = classifyReply();
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const r = await scoreProspect("http://ai:8000", input, icp, 1000, "k", { workspaceId: "ws-a", icpVersion: 1 });
+      expect(r.liveAiCall).toBe(true);
+      expect(classifyCalls(fetchMock)).toBe(1);
+      expect(r.intentClassification?.intent).toBe("in_market");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

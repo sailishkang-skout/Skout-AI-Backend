@@ -243,7 +243,8 @@ export async function classifyIntent(
 /**
  * Scores a prospect: deterministic rules first, then an optional (cached) AI judgement that can only
  * raise the title/industry factors and adds pain points. Intent comes from the Python /v1/classify
- * service when aiServiceUrl is set. `liveAiCall` is true only when a fresh (billable) LLM call was made.
+ * service only when aiServiceUrl is set AND this score made a live judgement call; otherwise it is the
+ * local signal-based intent. `liveAiCall` is true only when a fresh (billable) LLM call was made.
  */
 export async function scoreProspect(
   aiServiceUrl: string | undefined,
@@ -279,7 +280,9 @@ export async function scoreProspect(
     liveAiCall = liveCall;
   }
 
-  if (aiServiceUrl) {
+  // /v1/classify can call an LLM, so it runs only when this score already makes a live (paid)
+  // judgement call. Rules-only and cached scores keep the local signal-based intent: no AI, no charge.
+  if (aiServiceUrl && liveAiCall) {
     const intentResult = await classifyIntent(aiServiceUrl, input, timeoutMs);
     if (intentResult) {
       result = {

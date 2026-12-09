@@ -359,8 +359,12 @@ export class EnrichmentService {
       const icp = opts.icp ?? (this.loadIcp ? await this.loadIcp(workspaceId) : {});
       const scoredSnapshot = scoreSnapshot(snapshot);
       const existingScore = await this.getStoredScore(workspaceId, snapshot);
+      // Live (paid) AI only when the score decides a gated phone lookup; email-only reveals and
+      // gate bypasses score rules-only, free.
+      const gatedPhone = fields.includes("phone") && !opts.bypassPhoneGate;
       let leadScore =
-        existingScore?.score ?? (await this.score(workspaceId, scoredSnapshot, icp)).icpScore;
+        existingScore?.score ??
+        (await this.score(workspaceId, scoredSnapshot, icp, SCORE_CREDIT_COST, { allowLiveCall: gatedPhone })).icpScore;
 
       const engine = await this.resolveEngine(workspaceId);
       const activationSnap: Partial<ProspectSnapshot> =

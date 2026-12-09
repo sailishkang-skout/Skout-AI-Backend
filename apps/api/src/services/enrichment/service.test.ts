@@ -274,6 +274,32 @@ describe("EnrichmentService.score inputs, credits and storage", () => {
     }
   });
 
+  it("initial lead score uses live AI only for a gated phone reveal", async () => {
+    const mocked = await mockedScoreProspect();
+    const actual = await vi.importActual<typeof import("./ai-client.js")>("./ai-client.js");
+    mocked.mockReset();
+    mocked.mockImplementation(actual.scoreProspect);
+    try {
+      const store = new MemoryStore();
+      const engine = { enrich: vi.fn(async () => ({ results: [], creditsUsed: 0, attempts: [] })) };
+      const svc = new EnrichmentService(store, async () => engine as never);
+      const run = async (id: string, opts: { fields: ("email" | "phone" | "company" | "validation")[]; bypassPhoneGate?: boolean }) => {
+        mocked.mockClear();
+        await svc.enrichProspect(ws, { prospectId: id, companyDomain: "acme.com", title: "VP Sales" }, { ...opts, icp });
+        return mocked.mock.calls[0]?.[5];
+      };
+
+      // Email-only reveal: no gate reads the score, so it is rules-only and free.
+      expect(await run("p-email", { fields: ["email"] })).toMatchObject({ allowLiveCall: false });
+      // Phone reveal that bypasses the gate: the score does not decide anything, so no AI.
+      expect(await run("p-bypass", { fields: ["phone"], bypassPhoneGate: true })).toMatchObject({ allowLiveCall: false });
+      // Gated phone reveal: the score decides the paid lookup, so live AI is allowed.
+      expect(await run("p-phone-gated", { fields: ["phone"] })).toMatchObject({ allowLiveCall: true });
+    } finally {
+      mocked.mockReset();
+    }
+  });
+
   it("workspace phoneScoreGate is used and bypass only comes from options", async () => {
     await realScoring();
     const store = new MemoryStore();

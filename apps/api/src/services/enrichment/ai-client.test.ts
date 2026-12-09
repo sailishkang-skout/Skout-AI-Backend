@@ -191,10 +191,20 @@ describe("scoreProspect — fallback routing", () => {
 });
 
 // ---------------------------------------------------------------------------
-// scoreProspect — Python /v1/score is no longer called; only /v1/classify for intent
+// scoreProspect — Python /v1/score is no longer called; /v1/classify only on a live (paid) AI score
 // ---------------------------------------------------------------------------
 describe("scoreProspect — Python service (intent only)", () => {
+  it("makes no /v1/classify call when the score uses no live AI (rules-only, free)", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.source).toBe("rules");
+    expect(result.intentClassification).toBeUndefined();
+  });
+
   it("never calls /v1/score and applies /v1/classify intent", async () => {
+    mockLlm({ title_similarity: 80 });
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: vi.fn().mockResolvedValue({
@@ -204,13 +214,14 @@ describe("scoreProspect — Python service (intent only)", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000);
+    const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000, "sk-or-test");
     const urls = fetchMock.mock.calls.map((c) => c[0] as string);
     expect(urls).toEqual(["http://localhost:8000/v1/classify"]);
     expect(result.intentScore).toBe(90);
     expect(result.outreachReadiness).toBe("ready");
     expect(result.intentClassification?.intent).toBe("in_market");
-    expect(result.source).toBe("rules");
+    expect(result.source).toBe("rules+llm");
+    expect(result.liveAiCall).toBe(true);
   });
 
   it("downgrades readiness to nurture when intent needs HITL", async () => {
@@ -218,7 +229,8 @@ describe("scoreProspect — Python service (intent only)", () => {
       intent: "researching", intent_score: 60, confidence: 0.5,
       rationale: "x", signals_used: [], outreach_readiness: "ready",
     });
-    const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000);
+    mockLlm({ title_similarity: 80 });
+    const result = await scoreProspect("http://localhost:8000", baseInput, baseIcp, 5000, "sk-or-test");
     expect(result.outreachReadiness).toBe("nurture");
   });
 });
