@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
-import { getMemberPermissions } from "@skout/auth";
+import { getMemberPermissions, workbooksV2Access } from "@skout/auth";
 import { CHANGE_RETENTION_MS, currentSnapshot, decodeCursor, encodeCursor } from "./workbook-cell-changes.js";
 import { toCellDto, type CellDto } from "./workbook-rows.service.js";
 import { liveRuns, type RunDto } from "./workbook-run-engine.js";
@@ -30,8 +30,7 @@ export interface ChangeSet {
 
 /** Whether this person may still watch workbooks in this workspace; asked again while they do. */
 export async function mayWatch(db: Db, workspaceId: string, userId: string): Promise<boolean> {
-  const [feature] = await db.select({ value: entitlements.value }).from(entitlements).where(and(eq(entitlements.workspaceId, workspaceId), eq(entitlements.key, "feature.workbooks_v2"))).limit(1);
-  if (feature?.value !== true) return false;
+  if (!(await workbooksV2Access(db, workspaceId))) return false;
   const [member] = await db.select({ id: workspaceMembers.userId }).from(workspaceMembers).where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId))).limit(1);
   return Boolean(member) && (await getMemberPermissions(db, workspaceId, userId)).includes("enrichment:read");
 }

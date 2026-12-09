@@ -6,6 +6,7 @@ import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
 import { withFailingCellInserts } from "../test/failing-cell-inserts.js";
+import { switchWorkbooksV2Off } from "../test/workbooks-v2-off.js";
 
 /** WB2-012: the Rows API through the real routes against a real database. */
 const base = loadEnv();
@@ -57,6 +58,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 rows routes", () => {
     const [m] = await db.select().from(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, u!.id));
     await db.update(schema.workspaces).set({ accessStatus: "active" }).where(eq(schema.workspaces.id, m!.workspaceId));
     if (opts.flag !== false) await setEntitlement(m!.workspaceId, "feature.workbooks_v2", true);
+    else await switchWorkbooksV2Off(db, m!.workspaceId);
     return { email, userId: u!.id, workspaceId: m!.workspaceId, ip, headers: { "x-stub-user-email": email } };
   }
 
@@ -1087,7 +1089,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 rows routes", () => {
 
     it("is switched off unless the workspace has Workbooks V2", async () => {
       const { owner, b, rowId } = await victim();
-      await setEntitlement(owner.workspaceId, "feature.workbooks_v2", false);
+      await switchWorkbooksV2Off(db, owner.workspaceId);
       const before = await snapshot(b);
       for (const [method, path, body] of attempts(b, rowId)) {
         const res = await call(owner, method, path, body);

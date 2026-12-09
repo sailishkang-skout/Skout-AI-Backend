@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { createDb, schema } from "@skout/db";
-import { resolveOrProvisionUser } from "@skout/auth";
+import { invalidateWorkspaceAccess, resolveOrProvisionUser, workbooksV2Access } from "@skout/auth";
+import { mayWatch } from "../services/workbook-live.service.js";
 import { PLAN_PRESETS } from "@skout/shared";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
@@ -141,7 +142,7 @@ describe.skipIf(!hasDatabase)("COPS early access routes", () => {
     expect(after.json()).toMatchObject({ code: "feature_disabled", feature: "sequences" });
   });
 
-  it("COPS switches WORKBOOKS_V2 on for one workspace only, and off again, at once", async () => {
+  it("COPS switches WORKBOOKS_V2 off for one workspace only, and on again, at once", async () => {
     const mine = `ea-cops-v2-${suffix}@test.com`;
     const theirs = `ea-cops-v2b-${suffix}@test.com`;
     const wsOf = async (email: string) => {
@@ -152,17 +153,18 @@ describe.skipIf(!hasDatabase)("COPS early access routes", () => {
     };
     const mineWs = await wsOf(mine);
     await wsOf(theirs);
-    expect((await call(mine, "GET", "/workbooks-v2/status")).statusCode).toBe(403);
-
-    const on = await call(OPS, "PUT", `/cops/workspaces/${mineWs}/features`, { features: { workbooks_v2: true } });
-    expect(on.statusCode).toBe(200);
-    expect(on.json().data.features.workbooks_v2).toBe(true);
+    // The open beta: both have it before anyone switches anything.
     expect((await call(mine, "GET", "/workbooks-v2/status")).statusCode).toBe(200);
-    expect((await call(theirs, "GET", "/workbooks-v2/status")).statusCode).toBe(403);
 
     const off = await call(OPS, "PUT", `/cops/workspaces/${mineWs}/features`, { features: { workbooks_v2: false } });
+    expect(off.statusCode).toBe(200);
     expect(off.json().data.features.workbooks_v2).toBe(false);
     expect((await call(mine, "GET", "/workbooks-v2/status")).statusCode).toBe(403);
+    expect((await call(theirs, "GET", "/workbooks-v2/status")).statusCode).toBe(200);
+
+    const on = await call(OPS, "PUT", `/cops/workspaces/${mineWs}/features`, { features: { workbooks_v2: true } });
+    expect(on.json().data.features.workbooks_v2).toBe(true);
+    expect((await call(mine, "GET", "/workbooks-v2/status")).statusCode).toBe(200);
   });
 
   it("refuses to switch WORKBOOKS_V2 on where it would leave a workspace unable to run old or new workbooks", async () => {
@@ -179,7 +181,8 @@ describe.skipIf(!hasDatabase)("COPS early access routes", () => {
       const refused = await call(OPS, "PUT", path, { features: { workbooks_v2: true } });
       expect(refused.statusCode, refused.body).toBe(409);
       expect(refused.body).toContain("unable to run either");
-      expect((await call(OPS, "GET", `/cops/workspaces/${m!.workspaceId}`)).json().data.features.workbooks_v2).toBe(false);
+      // Refused means not granted: it keeps only what the open beta gives, which archives nothing.
+      expect(await workbooksV2Access(db, m!.workspaceId)).toBe("beta");
       expect((await call(OPS, "PUT", path, { features: { sequences: true } })).statusCode).toBe(200);
       const accepted = await call(OPS, "PUT", path, { features: { workbooks_v2: true }, accept_old_workbooks_read_only: true });
       expect(accepted.statusCode, accepted.body).toBe(200);
@@ -189,13 +192,97 @@ describe.skipIf(!hasDatabase)("COPS early access routes", () => {
     }
   });
 
-  it("approving with the original twelve keys still works and leaves WORKBOOKS_V2 off", async () => {
+  it("gives every workspace WORKBOOKS_V2 in the open beta, leaving old workbooks as they were", async () => {
+    const make = async (name: string) => {
+      const email = `ea-cops-open-${suffix}-${name}@test.com`;
+      await call(email, "GET", "/me");
+      const [u] = await db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, email));
+      const [m] = await db.select().from(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, u!.id));
+      await db.update(schema.workspaces).set({ accessStatus: "active" }).where(eq(schema.workspaces.id, m!.workspaceId));
+      const [old] = await db.insert(schema.enrichmentWorkbooks).values({ workspaceId: m!.workspaceId, name: "Old", fields: ["email"] }).returning();
+      invalidateWorkspaceAccess(m!.workspaceId);
+      return { email, userId: u!.id, workspaceId: m!.workspaceId, old: old!.id };
+    };
+    const never = await make("never");
+    const refused = await make("refused");
+    await db.insert(schema.entitlements).values({ workspaceId: refused.workspaceId, key: "feature.workbooks_v2", value: false, source: "test" });
+    const status = async (who: { email: string }) => (await call(who.email, "GET", "/workbooks-v2/status")).statusCode;
+    const access = async (who: { email: string }) => (await call(who.email, "GET", "/access-request")).json().data;
+    const rename = (who: { email: string; old: string }) => app.inject({ method: "PATCH", url: `/api/v1/workbooks/${who.old}`, headers: { "x-stub-user-email": who.email }, payload: { name: "Renamed" } });
+    const nodeEnv = app.config.NODE_ENV;
+    try {
+      for (const who of [never, refused]) {
+        invalidateWorkspaceAccess(who.workspaceId);
+        expect(await status(who)).toBe(200);
+        expect(await access(who)).toMatchObject({ features: { workbooks_v2: true }, legacyWorkbooksArchived: false, workbookRunsAvailable: true });
+        expect(await mayWatch(db, who.workspaceId, who.userId)).toBe(true);
+        const renamed = await rename(who);
+        expect(renamed.statusCode, renamed.body).toBe(200);
+        expect((await call(who.email, "GET", "/workbooks-v2/archive")).json().total).toBe(0);
+      }
+      // Having V2 through the beta doesn't lift the guard against locking old workbooks where runs can't start.
+      app.config.NODE_ENV = "production";
+      expect(await access(never)).toMatchObject({ workbookRunsAvailable: false });
+      const path = `/cops/workspaces/${never.workspaceId}/features`;
+      const guarded = await call(OPS, "PUT", path, { features: { workbooks_v2: true } });
+      expect(guarded.statusCode, guarded.body).toBe(409);
+      app.config.NODE_ENV = nodeEnv;
+      // A workspace granted V2 itself is archived, as before.
+      expect((await call(OPS, "PUT", path, { features: { workbooks_v2: true }, accept_old_workbooks_read_only: true })).statusCode).toBe(200);
+      expect(await access(never)).toMatchObject({ legacyWorkbooksArchived: true });
+      expect((await rename(never)).statusCode).toBe(409);
+    } finally {
+      app.config.NODE_ENV = nodeEnv;
+      for (const who of [never, refused]) invalidateWorkspaceAccess(who.workspaceId);
+    }
+  });
+
+  it("can take the open beta from one workspace, which also stops what it has under way", async () => {
+    const email = `ea-cops-block-${suffix}@test.com`;
+    await call(email, "GET", "/me");
+    const [u] = await db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, email));
+    const [m] = await db.select().from(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, u!.id));
+    const workspaceId = m!.workspaceId;
+    await db.update(schema.workspaces).set({ accessStatus: "active" }).where(eq(schema.workspaces.id, workspaceId));
+    const path = `/cops/workspaces/${workspaceId}/features`;
+    const status = async () => (await call(email, "GET", "/workbooks-v2/status")).statusCode;
+    const limit = async () => (await call(email, "POST", "/workbooks-v2", { name: "Limit" })).json().data.rowLimit;
+    expect(await status()).toBe(200);
+    // Through the beta alone, a workbook holds 10,000 rows.
+    expect(await limit()).toBe(10_000);
+
+    // The rollback in the runbook: switching it off takes the beta away too, at once, here and in running work.
+    expect((await call(OPS, "PUT", path, { features: { workbooks_v2: false } })).json().data.features.workbooks_v2).toBe(false);
+    expect(await status()).toBe(403);
+    expect(await mayWatch(db, workspaceId, u!.id)).toBe(false);
+
+    expect((await call(OPS, "PUT", path, { features: {}, block_workbooks_v2_beta: false })).json().data.features.workbooks_v2).toBe(true);
+    expect(await status()).toBe(200);
+    expect((await call(OPS, "PUT", path, { features: {}, block_workbooks_v2_beta: true })).json().data.features.workbooks_v2).toBe(false);
+
+    // Saving every switch back, with V2 shown as on, grants nothing.
+    expect((await call(OPS, "PUT", path, { features: {}, block_workbooks_v2_beta: false })).statusCode).toBe(200);
+    expect((await call(OPS, "PUT", path, { features: { workbooks_v2: true, sequences: false } })).statusCode).toBe(200);
+    expect(await workbooksV2Access(db, workspaceId)).toBe("beta");
+    // Nor does saving them all lift a block.
+    await call(OPS, "PUT", path, { features: { workbooks_v2: false } });
+    await call(OPS, "PUT", path, { features: { workbooks_v2: false, sequences: true } });
+    expect(await workbooksV2Access(db, workspaceId)).toBeNull();
+
+    // Granted by itself: the full limit.
+    expect((await call(OPS, "PUT", path, { features: { workbooks_v2: true } })).statusCode).toBe(200);
+    expect(await limit()).toBe(100_000);
+  });
+
+  it("approving with the original twelve keys still works and grants no WORKBOOKS_V2 of its own", async () => {
     const p = await pending();
     const { workbooks_v2: _omit, ...twelve } = PLAN_PRESETS.full.features;
     const res = await call(OPS, "POST", `/cops/access-requests/${p.requestId}/approve`, approveBody({ features: twelve }));
     expect(res.statusCode).toBe(200);
     const detail = await call(OPS, "GET", `/cops/workspaces/${p.workspaceId}`);
-    expect(detail.json().data.features.workbooks_v2).toBe(false);
+    // It has V2 as every workspace does, through the open beta, which a grant would turn into archiving.
+    expect(detail.json().data.features.workbooks_v2).toBe(true);
+    expect(await workbooksV2Access(db, p.workspaceId)).toBe("beta");
     expect(detail.json().data.features.sequences).toBe(true);
   });
 

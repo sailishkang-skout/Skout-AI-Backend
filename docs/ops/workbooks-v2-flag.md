@@ -1,14 +1,16 @@
 # WORKBOOKS_V2 feature flag (WB2-002)
 
-Controls access to the new Workbooks V2 experience, one workspace at a time. It is stored and read the same way as the other product feature switches (`feature.<key>` entitlements, see `packages/shared/src/product-features.ts`), with one difference: **it is off unless explicitly granted** (`OPT_IN_FEATURES`).
+Controls access to the new Workbooks V2 experience, one workspace at a time. It is stored and read the same way as the other product feature switches (`feature.<key>` entitlements, see `packages/shared/src/product-features.ts`), with one difference: it is in open beta, so a workspace has it without a switch of its own.
+
+**Workbooks V2 is in open beta: every workspace has it unless blocked.** There is no server setting; the code gives it.
 
 | | |
 |---|---|
-| Key | `workbooks_v2` (entitlement `feature.workbooks_v2`) |
-| Default | **off**. No row, a `false` row, or any value other than boolean `true` all mean off. |
-| Gated API | everything under `/api/v1/workbooks-v2/*` → `403 feature_disabled` (`feature: "workbooks_v2"`) |
-| Not gated | the legacy `/api/v1/workbooks/*` routes. They stay under the `enrichment` switch and are unchanged. |
-| Read by the app | `GET /api/v1/access-request` → `data.features.workbooks_v2` for the signed-in user's own workspace |
+| Key | `workbooks_v2` (entitlement `feature.workbooks_v2`): a workspace's **own grant**, which also archives its old workbooks |
+| Block | entitlement `feature.workbooks_v2_blocked` true: no V2 for that workspace |
+| Gated API | everything under `/api/v1/workbooks-v2/*` → `403 feature_disabled` for a blocked workspace |
+| Not gated | the legacy `/api/v1/workbooks/*` routes. They stay under the `enrichment` switch, writable unless the workspace has its own grant |
+| Read by the app | `GET /api/v1/access-request` → `data.features.workbooks_v2`, `data.legacyWorkbooksArchived`, `data.workbookRunsAvailable` |
 
 ## Turn it on or off for a workspace
 
@@ -24,6 +26,19 @@ Switching on is refused with 409 in production for a workspace that has old work
 The change is audited (`access.features_changed`) and applies to the process that handled it at once and to the others within 30 seconds (`WORKSPACE_ACCESS_TTL_MS`).
 
 Customers cannot grant it to themselves: `feature.*` entitlements are platform-managed (`PUT /entitlements/feature.workbooks_v2` → 403). Approving an early-access request never turns it on; the plan presets leave it off, and the approve call may omit it.
+
+## The open beta
+
+| | |
+|---|---|
+| Rows per workbook | 10,000 without an own grant; a workspace's `workbooks.row_limit` overrides it |
+| Old workbooks | unchanged and writable; only an own grant archives them |
+| Credit-spending runs | refused in production until `WORKBOOK_CREDIT_HOLDS=shared` (billing owner's approval), and the app says so beforehand |
+| **Switch off one workspace** | `PUT …/features { "features": { "workbooks_v2": false } }`: removes any grant and blocks it. Within 30 seconds, no deploy |
+| Block or unblock only | `{ "features": {}, "block_workbooks_v2_beta": true }` (or `false`) |
+| Switch off for everyone | **revert the code and deploy**. There is no setting for it |
+
+A `workbooks_v2` value that only repeats what the workspace has, sent together with other switches, is ignored.
 
 ## How a request is decided
 

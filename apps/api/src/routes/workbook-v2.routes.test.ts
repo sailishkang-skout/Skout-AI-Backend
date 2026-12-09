@@ -2,11 +2,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { and, asc, eq } from "drizzle-orm";
 import { createDb, schema } from "@skout/db";
-import { invalidateWorkspaceAccess } from "@skout/auth";
+import { buildTestAuthEnv, invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
 import { remapColumnReferences } from "../services/workbook-v2.service.js";
 import { withFailingCellInserts } from "../test/failing-cell-inserts.js";
+import { switchWorkbooksV2Off } from "../test/workbooks-v2-off.js";
 
 /** WB2-011: one route test per operation, plus the row limit, permissions, the feature flag and isolation. */
 const base = loadEnv();
@@ -56,6 +57,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRUD routes", () => {
     const [m] = await db.select().from(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, u!.id));
     await db.update(schema.workspaces).set({ accessStatus: "active" }).where(eq(schema.workspaces.id, m!.workspaceId));
     if (opts.flag !== false) await setEntitlement(m!.workspaceId, "feature.workbooks_v2", true);
+    else await switchWorkbooksV2Off(db, m!.workspaceId);
     return { email, userId: u!.id, workspaceId: m!.workspaceId, ip, headers: { "x-stub-user-email": email } };
   }
 
@@ -776,8 +778,20 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRUD routes", () => {
     });
 
     it("requires a signed-in user", async () => {
-      const res = await app.inject({ method: "GET", url: URL_BASE, headers: { authorization: "Bearer nonsense" }, remoteAddress: "10.200.0.1" });
-      expect([401, 403]).toContain(res.statusCode);
+      // Stubbed sign-in (the rest of this file) turns any request into a test user, whose workspace has Workbooks V2 in
+      // its open beta, so only real token checking can show that a stranger gets nothing.
+      const real = await buildApp({ ...base, ...buildTestAuthEnv(), AUTH_USE_STUB: false, LOG_LEVEL: "fatal", OPENSEARCH_URL: undefined } as typeof base);
+      try {
+        const strangers: Record<string, string>[] = [{}, { authorization: "Bearer nonsense" }, { "x-stub-user-email": "stranger@test.com" }];
+        for (const [i, headers] of strangers.entries()) {
+          for (const method of ["GET", "POST"] as const) {
+            const res = await real.inject({ method, url: URL_BASE, headers, remoteAddress: `10.200.0.${i + 1}`, ...(method === "POST" ? { payload: { name: "x" } } : {}) });
+            expect(res.statusCode, `${method} ${JSON.stringify(headers)}`).toBe(401);
+          }
+        }
+      } finally {
+        await real.close();
+      }
     });
   });
 

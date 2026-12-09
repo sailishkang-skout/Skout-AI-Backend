@@ -12,6 +12,7 @@ import { buildApp } from "../app.js";
 import { useWorkbookV2RunQueue } from "../workers/workbook-run.queue.js";
 import { useLegacyConversionQueue } from "../workers/legacy-workbook-conversion.queue.js";
 import { liveTiming } from "./workbook-v2-live.routes.js";
+import { switchWorkbooksV2Off } from "../test/workbooks-v2-off.js";
 
 /** WB2-014: `enrichment.run` decides who may run columns and push to a CRM. Editing does not need it. */
 const base = loadEnv();
@@ -149,6 +150,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     const [m] = await db.select().from(workspaceMembers).where(eq(workspaceMembers.userId, u!.id));
     await db.update(schema.workspaces).set({ accessStatus: "active" }).where(eq(schema.workspaces.id, m!.workspaceId));
     if (opts.flag !== false) await setEntitlement(m!.workspaceId, "feature.workbooks_v2", true);
+    else await switchWorkbooksV2Off(db, m!.workspaceId);
     return { email, userId: u!.id, workspaceId: m!.workspaceId, ip, headers: { "x-stub-user-email": email } };
   }
 
@@ -513,7 +515,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
     it("stay behind the Workbooks V2 switch and sign-in", async () => {
       const owner = await user();
       const b = await book(owner);
-      await setEntitlement(owner.workspaceId, "feature.workbooks_v2", false);
+      await switchWorkbooksV2Off(db, owner.workspaceId);
       for (const [path, body] of runAttempts(b)) expect((await call(owner, "POST", path, body)).statusCode, path).toBe(403);
       const anonymous = await buildApp({ ...base, LOG_LEVEL: "fatal", OPENSEARCH_URL: undefined, CLERK_SECRET_KEY: "sk_test_unused", CLERK_JWT_ISSUER: "https://clerk.example.test" });
       try {

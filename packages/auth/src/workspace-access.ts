@@ -1,4 +1,4 @@
-import { and, eq, like } from "drizzle-orm";
+import { and, eq, like, inArray } from "drizzle-orm";
 import { schema, type Db } from "@skout/db";
 import { defaultFeatures, isOptInFeature, type ProductFeature, type WorkspaceAccessStatus } from "@skout/shared";
 
@@ -21,6 +21,29 @@ export const WORKSPACE_ACCESS_TTL_MS = 30_000;
 const FEATURE_PREFIX = "feature.";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cache = new Map<string, { value: WorkspaceAccessState; expires: number }>();
+
+const V2_KEY = `${FEATURE_PREFIX}workbooks_v2`;
+/** Takes Workbooks V2 away from one workspace. Platform-managed like every `feature.*` entitlement. */
+export const WORKBOOKS_V2_BLOCKED_KEY = `${FEATURE_PREFIX}workbooks_v2_blocked`;
+
+/**
+ * Workbooks V2 is in open beta: every workspace has it unless blocked from it. A workspace's own grant is still told
+ * apart ("granted"), because only that archives its old workbooks and lifts the beta's row limit.
+ */
+function workbooksV2From(rows: ReadonlyArray<{ key: string; value: unknown }>): "granted" | "beta" | null {
+  const isTrue = (key: string) => rows.some((r) => r.key === key && r.value === true);
+  if (isTrue(V2_KEY)) return "granted";
+  return isTrue(WORKBOOKS_V2_BLOCKED_KEY) ? null : "beta";
+}
+
+/** How a workspace has Workbooks V2 right now, read afresh: for work that must stop as soon as it is switched off. */
+export async function workbooksV2Access(db: Db, workspaceId: string): Promise<"granted" | "beta" | null> {
+  const rows = await db
+    .select({ key: schema.entitlements.key, value: schema.entitlements.value })
+    .from(schema.entitlements)
+    .where(and(eq(schema.entitlements.workspaceId, workspaceId), inArray(schema.entitlements.key, [V2_KEY, WORKBOOKS_V2_BLOCKED_KEY])));
+  return workbooksV2From(rows);
+}
 
 export async function loadWorkspaceAccess(db: Db, workspaceId: string): Promise<WorkspaceAccessState> {
   // Pseudo-workspaces (e.g. the external email-intel caller) are not tenants: nothing to gate, and
@@ -47,6 +70,7 @@ export async function loadWorkspaceAccess(db: Db, workspaceId: string): Promise<
     if (isOptInFeature(key)) features[key] = row.value === true;
     else if (row.value === false) features[key] = false;
   }
+  features.workbooks_v2 = workbooksV2From(rows) !== null;
   const value: WorkspaceAccessState = { status: ws?.status ?? "active", features };
   cache.set(workspaceId, { value, expires: Date.now() + WORKSPACE_ACCESS_TTL_MS });
   return value;

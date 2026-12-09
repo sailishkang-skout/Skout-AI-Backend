@@ -6,6 +6,7 @@ import { invalidateWorkspaceAccess } from "@skout/auth";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
 import { withFailingCellInserts } from "../test/failing-cell-inserts.js";
+import { switchWorkbooksV2Off } from "../test/workbooks-v2-off.js";
 
 /**
  * WB2-026: a workbook's inbound webhook, through the real routes against a real database. A second app instance on the
@@ -369,7 +370,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 inbound webhook", () => {
 
     it("is behind the Workbooks V2 switch, for managing and for receiving", async () => {
       const hook = await webhook();
-      await setEntitlement(hook.owner.workspaceId, "feature.workbooks_v2", false);
+      await switchWorkbooksV2Off(db, hook.owner.workspaceId);
       expect((await call(hook.owner, "GET", `/${hook.workbookId}/webhook`)).statusCode).toBe(403);
       const res = await post(hook);
       expect(res.statusCode).toBe(403);

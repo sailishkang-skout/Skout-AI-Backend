@@ -7,6 +7,8 @@
  * Opt-in features (OPT_IN_FEATURES) invert that: they are OFF unless a row explicitly says `true`, so a
  * workspace never gains a feature that is still in controlled rollout just by existing. WORKBOOKS_V2
  * (WB2-002) is the first: entitlement `feature.workbooks_v2`, switched on per workspace through COPS.
+ * Workbooks V2 is now in open beta: `loadWorkspaceAccess` (@skout/auth) also gives it to every workspace not blocked
+ * from it, so `defaultFeatures` below no longer says who can use it.
  */
 export const PRODUCT_FEATURES = [
   "ai",

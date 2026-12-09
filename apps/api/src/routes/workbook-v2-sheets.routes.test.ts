@@ -14,6 +14,7 @@ import { importStorage } from "../services/workbook-import-storage.js";
 import { runImportJob } from "../services/workbook-import-runner.js";
 import { sheetsReader } from "../services/workbook-sheets-access.js";
 import { SHEETS_RETRY } from "../services/google-sheets.client.js";
+import { switchWorkbooksV2Off } from "../test/workbooks-v2-off.js";
 
 /**
  * WB2-025: Google Sheets as a row source, through the real routes against a real database. Google is the stand-in in
@@ -1396,7 +1397,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 Google Sheets import", () => {
       const u = await user();
       const b = await workbook(u);
       const s = sheet(u);
-      await setEntitlement(u.workspaceId, "feature.workbooks_v2", false);
+      await switchWorkbooksV2Off(db, u.workspaceId);
       for (const res of [preview(u, b.id, s), call(u, "GET", `/${b.id}/sheet-sources`)]) expect((await res).statusCode).toBe(403);
       // Disconnecting is never blocked.
       expect((await send(u, "DELETE", "/google-sheets/connection")).statusCode).toBe(200);
