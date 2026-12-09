@@ -90,6 +90,7 @@ const icpSchema = z.object({
   customerPainPoints: z.array(z.string()).optional(),
   autoRescoreOnChange: z.boolean().optional(),
   autoRescoreOnEnrichment: z.boolean().optional(),
+  phoneScoreGate: z.number().int().min(0).max(100).nullish(),
   onboarding: onboardingSchema.optional(),
 });
 
@@ -164,7 +165,9 @@ export async function icpRoutes(app: FastifyInstance) {
 
   app.put("/workspace/icp", async (request, reply) => {
     const workspaceId = requireWorkspaceId(request);
-    const body = icpSchema.parse(request.body ?? {});
+    const parsed = icpSchema.parse(request.body ?? {});
+    // null (or absent) clears the workspace phone gate back to the platform default.
+    const body = { ...parsed, phoneScoreGate: parsed.phoneScoreGate ?? undefined };
     assertValidOnboardingCompletion(body.onboarding);
     const previousVersion = await getWorkspaceIcpVersion(app.db, workspaceId);
     const row = await setWorkspaceIcp(app.db, workspaceId, body);

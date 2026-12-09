@@ -273,23 +273,35 @@ export class EnrichmentEngine {
         ? await input.resolveLeadScoreForPhone(companyData)
         : (input.leadScore ?? 0);
 
-      if (score <= this.phoneScoreGate) {
+      const gate = input.phoneScoreGate ?? this.phoneScoreGate;
+      const gated = score <= gate;
+      if (gated && input.bypassPhoneGate) {
+        attempts.push({
+          order: ++order,
+          provider: "phone-gate",
+          operation: "score-gate",
+          status: "bypassed",
+          latencyMs: 0,
+          detail: `lead score ${score} <= ${gate}, bypassed by user`,
+        });
+      }
+      if (gated && !input.bypassPhoneGate) {
         attempts.push({
           order: ++order,
           provider: "phone-gate",
           operation: "score-gate",
           status: "skipped",
           latencyMs: 0,
-          detail: `lead score ${score} <= ${this.phoneScoreGate}`,
+          detail: `lead score ${score} <= ${gate}`,
         });
         results.push({
           field: "phone",
           provider: "phone-gate",
           validationStatus: "skipped",
           valueJson: {
-            reason: `Lead score ${score} must be above ${this.phoneScoreGate} for phone lookup`,
+            reason: `Lead score ${score} must be above ${gate} for phone lookup`,
             leadScore: score,
-            gate: this.phoneScoreGate,
+            gate,
           },
         });
       } else if (!input.fullName) {

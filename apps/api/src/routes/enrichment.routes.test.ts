@@ -206,6 +206,60 @@ describe("enrichment API (strategy §5–§9, Tier 2 activation)", () => {
     expect(body.creditsUsed).toBe(0);
   });
 
+  it("single enrich passes bypassPhoneGate past the score gate", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/v1/prospects/low-score-phone-bypass/enrich",
+      headers: { "x-workspace-id": WORKSPACE, "content-type": "application/json", Authorization: testAuth.bearer },
+      payload: {
+        prospect: { fullName: "Jane Doe", companyDomain: "example.com", industry: "Retail", country: "US" },
+        fields: ["phone"],
+        bypassPhoneGate: true,
+      },
+    });
+    expect(res.statusCode).toBe(202);
+    const body = res.json() as { attempts: { operation: string; status: string }[] };
+    expect(body.attempts.some((a) => a.operation === "score-gate" && a.status === "bypassed")).toBe(true);
+  });
+
+  it("list enrich ignores bypassPhoneGate", async () => {
+    const create = await app.inject({
+      method: "POST",
+      url: "/api/v1/lists",
+      headers: { "x-workspace-id": WORKSPACE, "content-type": "application/json", Authorization: testAuth.bearer },
+      payload: { name: "Bypass Ignored List", mode: "static" },
+    });
+    expect(create.statusCode).toBe(201);
+    const list = create.json() as { id: string };
+    const members = await app.inject({
+      method: "POST",
+      url: `/api/v1/lists/${list.id}/members`,
+      headers: { "x-workspace-id": WORKSPACE, "content-type": "application/json", Authorization: testAuth.bearer },
+      payload: {
+        prospects: [{ prospectId: "bypass-list-amy", fullName: "Amy Lee", companyDomain: "example.com", title: "Intern" }],
+      },
+    });
+    expect(members.statusCode).toBe(200);
+    const enrich = await app.inject({
+      method: "POST",
+      url: `/api/v1/lists/${list.id}/enrich`,
+      headers: { "x-workspace-id": WORKSPACE, "content-type": "application/json", Authorization: testAuth.bearer },
+      payload: { fields: ["phone"], bypassPhoneGate: true },
+    });
+    expect(enrich.statusCode).toBe(202);
+    const jobs = await app.inject({
+      method: "GET",
+      url: "/api/v1/enrichment/jobs",
+      headers: { "x-workspace-id": WORKSPACE, Authorization: testAuth.bearer },
+    });
+    const listJobs = (jobs.json() as { data: { prospectId?: string }[] }).data.filter(
+      (j) => j.prospectId === "bypass-list-amy"
+    );
+    expect(listJobs.length).toBeGreaterThan(0);
+    expect(JSON.stringify(listJobs)).toContain("score-gate");
+    expect(JSON.stringify(listJobs)).not.toContain("bypassed");
+  });
+
   it("allows phone when gate is overridden via env (§6)", async () => {
     const config = loadEnv();
     const gateApp = await buildApp({

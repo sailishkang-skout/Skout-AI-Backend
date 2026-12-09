@@ -47,6 +47,8 @@ export interface IcpConfig {
   autoRescoreOnChange?: boolean;
   /** R14 — re-score a prospect (or list) after enrichment completes. Spends score credits. Default: false. */
   autoRescoreOnEnrichment?: boolean;
+  /** Per-workspace phone lookup gate (integer 0-100): phone lookups run only above this lead score. Unset = platform default. */
+  phoneScoreGate?: number;
   /** Raw answers captured by the signup onboarding wizard (stored alongside the derived ICP). */
   onboarding?: OnboardingProfile;
 }

@@ -273,4 +273,28 @@ describe("EnrichmentService.score inputs, credits and storage", () => {
       mocked.mockReset();
     }
   });
+
+  it("workspace phoneScoreGate is used and bypass only comes from options", async () => {
+    await realScoring();
+    const store = new MemoryStore();
+    const engine = { enrich: vi.fn(async () => ({ results: [], creditsUsed: 0, attempts: [] })) };
+    const svc = new EnrichmentService(store, async () => engine as never);
+
+    await svc.enrichProspect(ws, { prospectId: "p-gate", companyDomain: "acme.com" }, {
+      fields: ["phone"],
+      icp: { ...icp, phoneScoreGate: 10 },
+    });
+    expect(engine.enrich).toHaveBeenLastCalledWith(
+      expect.objectContaining({ phoneScoreGate: 10, bypassPhoneGate: undefined })
+    );
+
+    await svc.enrichProspect(ws, { prospectId: "p-gate", companyDomain: "acme.com" }, {
+      fields: ["phone"],
+      icp,
+      bypassPhoneGate: true,
+    });
+    expect(engine.enrich).toHaveBeenLastCalledWith(
+      expect.objectContaining({ phoneScoreGate: undefined, bypassPhoneGate: true })
+    );
+  });
 });

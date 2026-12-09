@@ -67,6 +67,8 @@ export interface EnrichOptions {
   icp?: IcpConfig;
   /** 8.3 workbook quality threshold — passed straight through to the engine. */
   emailQualityThreshold?: number;
+  /** Per-request "Reveal phone anyway": skip the lead-score gate (name gate still applies). Never set by list/automatic paths. */
+  bypassPhoneGate?: boolean;
 }
 
 function inferSeniorityFromTitle(title?: string): string | undefined {
@@ -384,6 +386,8 @@ export class EnrichmentService {
         leadScore,
         fields,
         emailQualityThreshold: opts.emailQualityThreshold,
+        phoneScoreGate: icp.phoneScoreGate,
+        bypassPhoneGate: opts.bypassPhoneGate,
         resolveLeadScoreForPhone: fields.includes("phone")
           ? async (enrichedCompany) => {
               // Phone-only enrich has no company result: fall back to the cached company.

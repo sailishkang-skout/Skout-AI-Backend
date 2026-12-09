@@ -34,6 +34,7 @@ export async function getWorkspaceIcp(db: Db | null, workspaceId: string): Promi
     customerPainPoints: cfg.customerPainPoints as string[] | undefined,
     autoRescoreOnChange: cfg.autoRescoreOnChange as boolean | undefined,
     autoRescoreOnEnrichment: cfg.autoRescoreOnEnrichment as boolean | undefined,
+    phoneScoreGate: typeof cfg.phoneScoreGate === "number" ? cfg.phoneScoreGate : undefined,
     onboarding: cfg.onboarding as OnboardingProfile | undefined,
   };
 }
