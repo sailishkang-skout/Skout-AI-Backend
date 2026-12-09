@@ -15,6 +15,7 @@ import {
 } from "./types.js";
 import { trackCreditAdd, trackCreditSpend } from "../analytics-events.js";
 import { assertSubscriptionAllowsUse } from "../cops-subscription-access.js";
+import { availableCredits } from "../api-credits.service.js";
 
 const {
   creditBalances,
@@ -41,6 +42,17 @@ export class DbStore implements EnrichmentStore {
       .from(creditBalances)
       .where(scopedTo(creditBalances, workspaceId));
     return row?.balance ?? 0;
+  }
+
+  /** Mirrors deductCredits' checks (subscription access, balance minus active holds) without spending. */
+  async canSpend(workspaceId: string, amount: number): Promise<boolean> {
+    try {
+      await assertSubscriptionAllowsUse(this.db, workspaceId);
+      const { available } = await availableCredits(this.db, workspaceId);
+      return available >= amount;
+    } catch {
+      return false;
+    }
   }
 
   /** Positive amounts are refunds of earlier spend (e.g. a failed export) unless they are grants. */

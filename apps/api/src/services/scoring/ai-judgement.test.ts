@@ -21,7 +21,7 @@ const llmReply = (p: Record<string, unknown>) =>
 
 const icp: IcpConfig = { titles: ["Head of Growth"], industries: ["Software"] };
 const input: ScoreInput = { prospectId: "p1", title: "Growth Lead", industry: "SaaS", signals: ["recent_funding"] };
-const base = { icp, icpVersion: 1, input, openrouterApiKey: "k", allowLiveCall: true, timeoutMs: 1000 };
+const base = { workspaceId: "ws-a", icp, icpVersion: 1, input, openrouterApiKey: "k", allowLiveCall: true, timeoutMs: 1000 };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -31,7 +31,7 @@ beforeEach(() => {
 
 describe("getJudgement", () => {
   it("cache hit makes no live call", async () => {
-    const key = judgementCacheKey(1, input.title, input.industry, input.signals!, toSeniorityId(input.seniority) ?? seniorityFromTitle(input.title) ?? "");
+    const key = judgementCacheKey("ws-a", 1, input.title, input.industry, input.signals!, toSeniorityId(input.seniority) ?? seniorityFromTitle(input.title) ?? "");
     __primeJudgementCacheForTests(key, { similarity: { title: 80 }, painPoints: [], painPointsRationale: null, reasoning: null });
     const r = await getJudgement(base);
     expect(r.liveCall).toBe(false);
@@ -48,6 +48,22 @@ describe("getJudgement", () => {
     expect(b.liveCall).toBe(false);
     expect(a.judgement?.similarity).toEqual({ title: 70, industry: 100 });
     expect(a.judgement?.painPoints).toEqual(["hiring"]);
+  });
+
+  it("does not serve one workspace's cached judgement to another", async () => {
+    llmReply({ title_similarity: 70, reasoning: "x" });
+    await getJudgement(base);
+    const other = await getJudgement({ ...base, workspaceId: "ws-b" });
+    expect(other.liveCall).toBe(true);
+    expect(mockChat).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips the cache without a workspace", async () => {
+    llmReply({ title_similarity: 70, reasoning: "x" });
+    await getJudgement({ ...base, workspaceId: undefined });
+    const again = await getJudgement({ ...base, workspaceId: undefined });
+    expect(again.liveCall).toBe(true);
+    expect(mockChat).toHaveBeenCalledTimes(2);
   });
 
   it("empty reply is not cached and not charged", async () => {
@@ -81,7 +97,7 @@ describe("getJudgement", () => {
     llmReply({ title_similarity: 60 });
     const redis = { get: vi.fn().mockResolvedValue(null), set: vi.fn().mockResolvedValue("OK") };
     await getJudgement({ ...base, redis: redis as never });
-    expect(redis.set).toHaveBeenCalledWith(expect.stringMatching(/^score-judge:v1:1:/), expect.any(String), "EX", 2592000);
+    expect(redis.set).toHaveBeenCalledWith(expect.stringMatching(/^score-judge:v2:ws-a:1:/), expect.any(String), "EX", 2592000);
   });
 
   it("expired in-memory entries are not served", async () => {
@@ -100,13 +116,18 @@ describe("getJudgement", () => {
 
 describe("judgementCacheKey", () => {
   it("changes with icp version", () => {
-    expect(judgementCacheKey(1, "CTO", "SaaS", [])).not.toBe(judgementCacheKey(2, "CTO", "SaaS", []));
+    expect(judgementCacheKey("ws-a", 1, "CTO", "SaaS", [])).not.toBe(judgementCacheKey("ws-a", 2, "CTO", "SaaS", []));
   });
   it("changes with seniority", () => {
-    expect(judgementCacheKey(1, "CTO", "SaaS", [], "vp")).not.toBe(judgementCacheKey(1, "CTO", "SaaS", [], "director"));
+    expect(judgementCacheKey("ws-a", 1, "CTO", "SaaS", [], "vp")).not.toBe(judgementCacheKey("ws-a", 1, "CTO", "SaaS", [], "director"));
+  });
+  it("differs between workspaces on the same version and title", () => {
+    expect(judgementCacheKey("ws-a", 3, "CTO", "SaaS", [], "c_level")).not.toBe(
+      judgementCacheKey("ws-b", 3, "CTO", "SaaS", [], "c_level")
+    );
   });
   it("ignores signal order", () => {
-    expect(judgementCacheKey(1, "CTO", "SaaS", ["a", "b"])).toBe(judgementCacheKey(1, "CTO", "SaaS", ["b", "a"]));
+    expect(judgementCacheKey("ws-a", 1, "CTO", "SaaS", ["a", "b"])).toBe(judgementCacheKey("ws-a", 1, "CTO", "SaaS", ["b", "a"]));
   });
 });
 

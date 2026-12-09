@@ -237,13 +237,14 @@ export async function scoreProspect(
   icp: IcpConfig = {},
   timeoutMs = 5000,
   openrouterApiKey?: string,
-  opts: { icpVersion?: number; allowLiveCall?: boolean; redis?: Redis | null } = {}
+  opts: { workspaceId?: string; icpVersion?: number; allowLiveCall?: boolean; redis?: Redis | null } = {}
 ): Promise<ScoreResult & { liveAiCall: boolean }> {
   const rules = scoreFit(input, icp);
   let result = toScoreResult(input, rules);
   let liveAiCall = false;
 
   const { judgement, liveCall } = await getJudgement({
+    workspaceId: opts.workspaceId,
     icp,
     icpVersion: opts.icpVersion ?? 0,
     input,

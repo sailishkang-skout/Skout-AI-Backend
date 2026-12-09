@@ -101,6 +101,11 @@ export interface ListJobsOptions {
 
 export interface EnrichmentStore {
   getCreditBalance(workspaceId: string): Promise<number>;
+  /**
+   * Whether `deductCredits(workspaceId, amount)` would succeed right now: spendable balance (wallet
+   * minus active holds) covers it and the subscription allows use. Never throws.
+   */
+  canSpend(workspaceId: string, amount: number): Promise<boolean>;
   addCredits(workspaceId: string, amount: number, action: string, ref?: string): Promise<number>;
   deductCredits(workspaceId: string, amount: number, action: string, ref?: string): Promise<number>;
 

@@ -230,15 +230,16 @@ export class EnrichmentService {
 
   /**
    * Score a prospect against the workspace ICP. Rules scoring is free; only a live AI call is charged
-   * (`creditCost`), and a live call is only allowed when the balance covers it — with no credits the
-   * score is rules-only (or cached AI) and costs nothing.
+   * (`creditCost`), and a live call is only allowed when the workspace can spend that much — otherwise
+   * the score is rules-only (or cached AI) and costs nothing. `keepPaidScore` leaves a stored
+   * rules+llm row in place when this score came out rules-only (the result is still returned).
    */
   async score(
     workspaceId: string,
     snapshot: ProspectSnapshot,
     icp?: IcpConfig,
     creditCost = SCORE_CREDIT_COST,
-    opts: { allowLiveCall?: boolean } = {}
+    opts: { allowLiveCall?: boolean; keepPaidScore?: boolean } = {}
   ): Promise<ScoreResult & { creditsUsed: number; icpVersion: number }> {
     await this.prepareWorkspace(workspaceId);
     const { prospectId } = this.resolveIds(snapshot);
@@ -247,8 +248,9 @@ export class EnrichmentService {
       throw new HttpError("ICP_NOT_CONFIGURED", 400);
     }
 
-    const balance = await this.store.getCreditBalance(workspaceId);
-    const allowLiveCall = (opts.allowLiveCall ?? true) && balance >= creditCost;
+    // Only call the AI when the charge for it would go through (holds, suspended subscription), so a
+    // paid judgement is never made, cached, and then served free on retry.
+    const allowLiveCall = (opts.allowLiveCall ?? true) && (await this.store.canSpend(workspaceId, creditCost));
     const icpVersion = this.scoring.loadIcpVersion ? await this.scoring.loadIcpVersion(workspaceId) : 0;
 
     // Snapshot fields first, then the known company (given, else the stored activation's).
@@ -278,12 +280,17 @@ export class EnrichmentService {
       resolvedIcp,
       this.aiTimeoutMs ?? 5000,
       this.openrouterApiKey,
-      { icpVersion, allowLiveCall, redis: this.scoring.getRedis ? await this.scoring.getRedis() : null }
+      { workspaceId, icpVersion, allowLiveCall, redis: this.scoring.getRedis ? await this.scoring.getRedis() : null }
     );
     const creditsUsed = liveAiCall ? creditCost : 0;
     if (creditsUsed > 0) {
       await this.store.deductCredits(workspaceId, creditsUsed, "ai_score", prospectId);
     }
+    const keepStored =
+      opts.keepPaidScore &&
+      result.source !== "rules+llm" &&
+      (await this.store.getScore(workspaceId, prospectId))?.source === "rules+llm";
+    if (keepStored) return { ...result, creditsUsed, icpVersion };
     await this.store.setScore({
       workspaceId,
       prospectId,
@@ -393,9 +400,11 @@ export class EnrichmentService {
                   enriched.employeeCount !== scoredSnapshot.employeeCount ||
                   (!scoredSnapshot.country && Boolean(company.hqCountry));
                 if (addsData) {
-                  // The gate re-score never calls the AI and never charges.
+                  // The gate re-score never calls the AI and never charges, and never replaces a
+                  // stored paid (rules+llm) score with a rules-only one.
                   const result = await this.score(workspaceId, { ...enriched, company }, icp, SCORE_CREDIT_COST, {
                     allowLiveCall: false,
+                    keepPaidScore: true,
                   });
                   leadScore = result.icpScore;
                   return result.icpScore;

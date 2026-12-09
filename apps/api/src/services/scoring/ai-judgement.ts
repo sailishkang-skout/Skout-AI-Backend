@@ -32,7 +32,12 @@ export function __primeJudgementCacheForTests(key: string, judgement: Judgement)
   memoryCache.set(key, { judgement, expiresAt: Date.now() + TTL_SECONDS * 1000 });
 }
 
+/**
+ * Cache key for one judgement. Scoped to the workspace: ICP versions are per-workspace counters, so
+ * two workspaces on the same version have different ICPs and must never share judgements.
+ */
 export function judgementCacheKey(
+  workspaceId: string,
   icpVersion: number,
   title: string | undefined,
   industry: string | undefined,
@@ -44,7 +49,7 @@ export function judgementCacheKey(
   const s = [...signals].sort().join(",");
   const sen = isMissing(seniority) ? "" : (toSeniorityId(seniority) ?? seniority!.trim().toLowerCase());
   const hash = createHash("sha256").update(`${t}|${i}|${s}|${sen}`).digest("hex");
-  return `score-judge:v1:${icpVersion}:${hash}`;
+  return `score-judge:v2:${workspaceId}:${icpVersion}:${hash}`;
 }
 
 const clamp = (v: unknown): number | undefined => {
@@ -134,6 +139,8 @@ function buildUserPrompt(input: ScoreInput): string {
 }
 
 export async function getJudgement(opts: {
+  /** Scopes the cache. Without it the cache is skipped entirely (never shared across tenants). */
+  workspaceId?: string;
   icp: IcpConfig;
   icpVersion: number;
   input: ScoreInput;
@@ -142,11 +149,13 @@ export async function getJudgement(opts: {
   timeoutMs: number;
   redis?: Redis | null;
 }): Promise<{ judgement: Judgement | null; liveCall: boolean }> {
-  const { icp, icpVersion, input, openrouterApiKey, allowLiveCall, timeoutMs, redis } = opts;
+  const { workspaceId, icp, icpVersion, input, openrouterApiKey, allowLiveCall, timeoutMs, redis } = opts;
   try {
     const seniority = toSeniorityId(input.seniority) ?? seniorityFromTitle(input.title) ?? "";
-    const key = judgementCacheKey(icpVersion, input.title, input.industry, input.signals ?? [], seniority);
-    const cached = await readCache(key, redis);
+    const key = workspaceId
+      ? judgementCacheKey(workspaceId, icpVersion, input.title, input.industry, input.signals ?? [], seniority)
+      : null;
+    const cached = key ? await readCache(key, redis) : null;
     if (cached) return { judgement: cached, liveCall: false };
     if (!allowLiveCall || !openrouterApiKey) return { judgement: null, liveCall: false };
 
@@ -166,7 +175,7 @@ export async function getJudgement(opts: {
       !judgement.painPointsRationale &&
       !judgement.reasoning;
     if (empty) return { judgement: null, liveCall: false };
-    await writeCache(key, judgement, redis);
+    if (key) await writeCache(key, judgement, redis);
     return { judgement, liveCall: true };
   } catch (err) {
     console.error("[getJudgement] failed, using rules only:", err);

@@ -25,6 +25,7 @@ vi.mock("./ai-client.js", async () => {
 function makeStore(): EnrichmentStore {
   return {
     getCreditBalance: vi.fn().mockResolvedValue(100),
+    canSpend: vi.fn().mockResolvedValue(true),
     addCredits: vi.fn(),
     deductCredits: vi.fn().mockResolvedValue(98),
     upsertActivation: vi.fn(),
@@ -114,6 +115,7 @@ describe("EnrichmentService.score inputs, credits and storage", () => {
     mocked.mockClear();
     const store = makeStore();
     vi.mocked(store.getCreditBalance).mockResolvedValue(0);
+    vi.mocked(store.canSpend).mockResolvedValue(false);
     const svc = new EnrichmentService(store, vi.fn());
 
     const result = await svc.score(ws, { prospectId: "p-zero", companyDomain: "acme.com" }, icp);
@@ -121,6 +123,22 @@ describe("EnrichmentService.score inputs, credits and storage", () => {
     expect(result.creditsUsed).toBe(0);
     expect(store.deductCredits).not.toHaveBeenCalled();
     expect(mocked.mock.calls[0]?.[5]).toMatchObject({ allowLiveCall: false });
+  });
+
+  it("credits that can't be spent (held or suspended) mean no live AI call and no charge", async () => {
+    const mocked = await mockedScoreProspect();
+    mocked.mockClear();
+    const store = makeStore();
+    // Positive wallet balance, but canSpend says the charge would be refused.
+    vi.mocked(store.canSpend).mockResolvedValue(false);
+    const svc = new EnrichmentService(store, vi.fn());
+
+    const result = await svc.score(ws, { prospectId: "p-held", companyDomain: "acme.com" }, icp, 2);
+
+    expect(store.canSpend).toHaveBeenCalledWith(ws, 2);
+    expect(mocked.mock.calls[0]?.[5]).toMatchObject({ allowLiveCall: false, workspaceId: ws });
+    expect(result.creditsUsed).toBe(0);
+    expect(store.deductCredits).not.toHaveBeenCalled();
   });
 
   it("live AI call is charged once", async () => {
@@ -202,6 +220,55 @@ describe("EnrichmentService.score inputs, credits and storage", () => {
       expect(phoneGateCall?.[1]).toMatchObject({ employeeCount: 120, industry: "Software" });
       expect(phoneGateCall?.[5]).toMatchObject({ allowLiveCall: false });
       expect(await store.getCreditBalance(ws)).toBe(before);
+    } finally {
+      mocked.mockReset();
+    }
+  });
+
+  it("phone gate re-score does not replace a stored paid (rules+llm) score", async () => {
+    const mocked = await mockedScoreProspect();
+    const actual = await vi.importActual<typeof import("./ai-client.js")>("./ai-client.js");
+    mocked.mockImplementation(actual.scoreProspect);
+    try {
+      const store = new MemoryStore();
+      await store.upsertActivation(ws, "p-paid", "c-1", {
+        prospectId: "p-paid",
+        companyDomain: "acme.com",
+        company: { companyDomain: "acme.com", employeeCount: 120, industry: "Software" },
+      });
+      const paid = {
+        workspaceId: ws,
+        prospectId: "p-paid",
+        score: 40,
+        priority: "nurture",
+        reasoning: "ai reasoning",
+        painPoints: ["hiring"],
+        painPointsRationale: "paid rationale",
+        scoredAt: new Date().toISOString(),
+        icpVersion: 0,
+        source: "rules+llm",
+        dimensions: {},
+        coverage: 1,
+        lowConfidence: false,
+      };
+      await store.setScore(paid);
+      let gateScore: number | undefined;
+      const engine = {
+        enrich: vi.fn(async (req: { resolveLeadScoreForPhone?: (c?: unknown) => Promise<number> }) => {
+          gateScore = await req.resolveLeadScoreForPhone?.(undefined);
+          return { results: [], creditsUsed: 0, attempts: [] };
+        }),
+      };
+      const svc = new EnrichmentService(store, async () => engine as never);
+
+      await svc.enrichProspect(ws, { prospectId: "p-paid", companyDomain: "acme.com", title: "VP Sales" }, {
+        fields: ["phone"],
+        icp,
+      });
+
+      // The gate decides on the fresh rules score, but the stored paid row is kept.
+      expect(gateScore).toBe(100);
+      expect(await store.getScore(ws, "p-paid")).toEqual(paid);
     } finally {
       mocked.mockReset();
     }

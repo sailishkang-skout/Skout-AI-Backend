@@ -96,6 +96,7 @@ export function createScoresEndpoint(deps: ScoresDeps): PublicEndpoint<typeof sc
     deps.score ??
     (async (input: ScoreInput, icp: IcpConfig, workspaceId: string) =>
       scoreProspectIcp(deps.env.AI_SERVICE_URL, input, icp, deps.env.ENRICHMENT_AI_TIMEOUT_MS ?? 5000, deps.env.OPENROUTER_API_KEY, {
+        workspaceId,
         icpVersion: await getWorkspaceIcpVersion(deps.db, workspaceId),
         // The pipeline has already reserved this call's maximum cost, so a live AI call is affordable.
         allowLiveCall: true,
