@@ -220,6 +220,16 @@ describe("enrichment API (strategy §5–§9, Tier 2 activation)", () => {
     expect(res.statusCode).toBe(202);
     const body = res.json() as { attempts: { operation: string; status: string }[] };
     expect(body.attempts.some((a) => a.operation === "score-gate" && a.status === "bypassed")).toBe(true);
+    const audit = await app.db!
+      .select({ afterState: schema.auditLogs.afterState })
+      .from(schema.auditLogs)
+      .where(and(eq(schema.auditLogs.workspaceId, WORKSPACE), eq(schema.auditLogs.action, "enrichment.enrich")));
+    expect(
+      audit.some((r) => {
+        const a = r.afterState as { prospectId?: string; bypassPhoneGate?: boolean };
+        return a.prospectId === "low-score-phone-bypass" && a.bypassPhoneGate === true;
+      })
+    ).toBe(true);
   });
 
   it("list enrich ignores bypassPhoneGate", async () => {

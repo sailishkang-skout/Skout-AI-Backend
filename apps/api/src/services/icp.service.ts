@@ -43,7 +43,10 @@ export async function getWorkspaceIcp(db: Db | null, workspaceId: string): Promi
  * Persist ICP. Settings saves often omit `onboarding`; always preserve an existing
  * onboarding profile (especially `completedAt`) so the setup gate does not reopen.
  */
-export function mergeIcpConfig(existing: IcpConfig, incoming: IcpConfig): IcpConfig {
+export function mergeIcpConfig(
+  existing: IcpConfig,
+  incoming: Omit<IcpConfig, "phoneScoreGate"> & { phoneScoreGate?: number | null }
+): IcpConfig {
   const onboarding =
     incoming.onboarding === undefined
       ? existing.onboarding
@@ -53,10 +56,18 @@ export function mergeIcpConfig(existing: IcpConfig, incoming: IcpConfig): IcpCon
           completedAt: incoming.onboarding.completedAt ?? existing.onboarding?.completedAt,
         };
 
-  return { ...incoming, onboarding };
+  // Absent keeps the stored phone gate (other settings saves omit it); explicit null clears it.
+  const { phoneScoreGate: incomingGate, ...rest } = incoming;
+  const phoneScoreGate = incomingGate === undefined ? existing.phoneScoreGate : (incomingGate ?? undefined);
+
+  return { ...rest, onboarding, ...(phoneScoreGate === undefined ? {} : { phoneScoreGate }) };
 }
 
-export async function setWorkspaceIcp(db: Db | null, workspaceId: string, config: IcpConfig) {
+export async function setWorkspaceIcp(
+  db: Db | null,
+  workspaceId: string,
+  config: Omit<IcpConfig, "phoneScoreGate"> & { phoneScoreGate?: number | null }
+) {
   const existing = await getWorkspaceIcp(db, workspaceId);
   const merged = mergeIcpConfig(existing, config);
 

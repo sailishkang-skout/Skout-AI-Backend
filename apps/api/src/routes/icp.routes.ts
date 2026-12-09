@@ -6,6 +6,7 @@ import {
   isIcpConfigured,
   setWorkspaceIcp,
 } from "../services/icp.service.js";
+import type { IcpConfig } from "../services/enrichment/ai-client.js";
 import { startWorkspaceRescoreIfEnabled } from "../services/workspace-rescore.service.js";
 import { cancelAsyncJob, getAsyncJob } from "../services/async-job.service.js";
 import { applyOnboardingAutonomyMode } from "../services/policy-gateway.service.js";
@@ -165,14 +166,14 @@ export async function icpRoutes(app: FastifyInstance) {
 
   app.put("/workspace/icp", async (request, reply) => {
     const workspaceId = requireWorkspaceId(request);
-    const parsed = icpSchema.parse(request.body ?? {});
-    // null (or absent) clears the workspace phone gate back to the platform default.
-    const body = { ...parsed, phoneScoreGate: parsed.phoneScoreGate ?? undefined };
+    // phoneScoreGate: absent keeps the stored value, explicit null clears it (see mergeIcpConfig).
+    const body = icpSchema.parse(request.body ?? {});
     assertValidOnboardingCompletion(body.onboarding);
     const previousVersion = await getWorkspaceIcpVersion(app.db, workspaceId);
     const row = await setWorkspaceIcp(app.db, workspaceId, body);
     const version = row?.version ?? 1;
-    const savedConfig = (row?.config as typeof body | undefined) ?? body;
+    const savedConfig =
+      (row?.config as IcpConfig | undefined) ?? { ...body, phoneScoreGate: body.phoneScoreGate ?? undefined };
 
     // SS-09 — the onboarding "autonomy" answer previously never reached the Policy Gateway
     // (automation_policies), so it had no server-side effect. Apply it once, when onboarding
