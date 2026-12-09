@@ -1576,6 +1576,13 @@
       "when": 1800600011000,
       "tag": "0216_prospect_scores_detail",
       "breakpoints": true
+    },
+    {
+      "idx": 231,
+      "version": "7",
+      "when": 1800600012000,
+      "tag": "0217_recent_searches",
+      "breakpoints": true
     }
   ]
 }

@@ -159,6 +159,7 @@ export async function eraseUserAccountInTx(
     await tx.delete(schema.googleSheetsConnections).where(eq(schema.googleSheetsConnections.userId, userId));
     await tx.delete(schema.calendarConnections).where(eq(schema.calendarConnections.userId, userId));
     await tx.delete(schema.notifications).where(eq(schema.notifications.userId, userId));
+    await tx.delete(schema.recentSearches).where(eq(schema.recentSearches.userId, userId));
     await tx.delete(schema.notificationPreferences).where(eq(schema.notificationPreferences.userId, userId));
     await tx
       .delete(schema.copsSavedViews)
