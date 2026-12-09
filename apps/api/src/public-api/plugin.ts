@@ -70,7 +70,7 @@ export async function publicApiPlugin(app: FastifyInstance, opts: PublicApiPlugi
   app.addHook("onRequest", async (request, reply) => {
     (request as FastifyRequest & { publicStartedAt?: number }).publicStartedAt = Date.now();
     const path = request.url.split("?")[0]!;
-    if (!deps.enabled && !path.endsWith("/health")) {
+    if (!deps.enabled && !path.endsWith("/health") && !/\/v1\/?$/.test(path)) {
       request.publicErrorCode = "not_found";
       const { status, body } = publicApiError("not_found", "The public API is not available yet.", publicRequestId(request.id));
       return reply.code(status).send(body);
@@ -164,6 +164,16 @@ export async function publicApiPlugin(app: FastifyInstance, opts: PublicApiPlugi
 
   // Unauthenticated liveness check, used to prove the www edge reaches the API and not the website.
   app.get("/health", async () => ({ status: "ok", service: "skout-public-api", version: "v1" }));
+
+  // The root needs no key: someone who opens www.skoutai.io/api/public/v1 in a browser gets pointers, not a 401.
+  app.get("/", async () => ({
+    service: "skout-public-api",
+    version: "v1",
+    docs: "https://www.skoutai.io/docs/api",
+    reference: "https://www.skoutai.io/docs/api/reference",
+    authentication: "https://www.skoutai.io/docs/api/authentication",
+    health: "https://www.skoutai.io/api/public/v1/health",
+  }));
 
   for (const ep of opts.endpoints) {
     // PAPI-045: an endpoint whose scope isn't in the static map doesn't start.

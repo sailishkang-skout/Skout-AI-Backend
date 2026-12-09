@@ -15,7 +15,7 @@ const url = process.env.COPS_TEST_DATABASE_URL;
 const maybe = url ? describe : describe.skip;
 const PREFIX = "/api/public/v1";
 /** Served but deliberately not in the spec. */
-const UNDOCUMENTED = new Set(["GET /health"]);
+const UNDOCUMENTED = new Set(["GET /health", "GET /"]);
 
 const specPath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
