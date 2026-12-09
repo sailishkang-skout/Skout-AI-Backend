@@ -1,10 +1,13 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import { ZodError } from "zod";
 import { searchRoutes } from "./search.routes.js";
 import type { Env } from "../config/env.js";
 import { clearSearchMemoryCache } from "../services/search-cache.service.js";
 import { getStore } from "../services/enrichment/index.js";
+import { randomUUID } from "node:crypto";
+import { inArray } from "drizzle-orm";
+import { createDb, schema } from "@skout/db";
 
 // ---------------------------------------------------------------------------
 // Mock @skout/opensearch so tests don't hit a real cluster.
@@ -57,12 +60,14 @@ const osEnv = {
 // ---------------------------------------------------------------------------
 async function buildTestApp(
   env: Env = baseEnv,
-  workspaceId = "test-workspace-id"
+  workspaceId = "test-workspace-id",
+  db: unknown = null,
+  userId = "test-user-id"
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
 
   app.decorate("config", env);
-  app.decorate("db", null);
+  app.decorate("db", db as never);
 
   app.setErrorHandler((error, _req, reply) => {
     if (error instanceof ZodError) {
@@ -76,7 +81,7 @@ async function buildTestApp(
   });
 
   app.addHook("preHandler", async (req) => {
-    req.userId = "test-user-id";
+    req.userId = userId;
     req.workspaceId = workspaceId;
   });
 
@@ -846,5 +851,141 @@ describe("GET /search/prospects/:id — prospect drawer detail fields", () => {
       expect(body.painPoints).toEqual(["cost_reduction", "reporting"]);
       expect(body.painPointsRationale).toBe("Derived from LLM scoring.");
     });
+  });
+});
+
+describe.skipIf(!process.env.DATABASE_URL)("recent searches on POST /search/prospects", () => {
+  const { db, sql } = createDb(process.env.DATABASE_URL ?? "");
+  const userIds: string[] = [];
+  const workspaceIds: string[] = [];
+  const apps: FastifyInstance[] = [];
+
+  async function newUser() {
+    const id = randomUUID();
+    userIds.push(id);
+    await db.insert(schema.users).values({
+      id, email: `rs-${id}@example.test`, fullName: "RS", clerkUserId: `user_${id}`, status: "active", isActive: true,
+    });
+    return id;
+  }
+  async function newWorkspace() {
+    const id = randomUUID();
+    workspaceIds.push(id);
+    await db.insert(schema.workspaces).values({ id, name: `RS ${id.slice(0, 6)}`, slug: `rs-${id}` });
+    await getStore(db).addCredits(id, 100, "test_grant");
+    return id;
+  }
+  async function appFor(workspaceId: string, userId: string) {
+    const a = await buildTestApp(baseEnv, workspaceId, db, userId);
+    apps.push(a);
+    return a;
+  }
+  const search = (a: FastifyInstance, payload: Record<string, unknown>) => {
+    clearSearchMemoryCache();
+    return a.inject({ method: "POST", url: "/search/prospects", payload });
+  };
+  const recent = async (a: FastifyInstance) => (await a.inject({ method: "GET", url: "/search/recent" })).json().items as Array<{ id: string; filters: unknown; queryText: string | null }>;
+  const filters = { country: "US" };
+
+  afterAll(async () => {
+    for (const a of apps) await a.close();
+    if (workspaceIds.length) await db.delete(schema.workspaces).where(inArray(schema.workspaces.id, workspaceIds));
+    if (userIds.length) await db.delete(schema.users).where(inArray(schema.users.id, userIds));
+    await sql.end();
+  });
+
+  it("first search is charged and recorded", async () => {
+    const a = await appFor(await newWorkspace(), await newUser());
+    const res = await search(a, { filters });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().creditsUsed).toBe(1);
+    expect(res.json().recentSearchFree).toBe(false);
+    const items = await recent(a);
+    expect(items).toHaveLength(1);
+    expect(items[0]!.filters).toEqual(filters);
+  });
+
+  it("re-run with recentSearchId within 10 days is free", async () => {
+    const ws = await newWorkspace();
+    const a = await appFor(ws, await newUser());
+    await search(a, { filters });
+    const [item] = await recent(a);
+    const res = await search(a, { filters, recentSearchId: item!.id });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().creditsUsed).toBe(0);
+    expect(res.json().recentSearchFree).toBe(true);
+    expect(await getStore(db).getCreditBalance(ws)).toBe(99);
+  });
+
+  it("tampered filters are charged", async () => {
+    const a = await appFor(await newWorkspace(), await newUser());
+    await search(a, { filters });
+    const [item] = await recent(a);
+    const res = await search(a, { filters: { country: "GB" }, recentSearchId: item!.id });
+    expect(res.json().creditsUsed).toBe(1);
+    expect(res.json().recentSearchFree).toBe(false);
+  });
+
+  it("another user's recentSearchId is charged", async () => {
+    const ws = await newWorkspace();
+    const a = await appFor(ws, await newUser());
+    const b = await appFor(ws, await newUser());
+    await search(a, { filters });
+    const [item] = await recent(a);
+    const res = await search(b, { filters, recentSearchId: item!.id });
+    expect(res.json().creditsUsed).toBe(1);
+    expect(res.json().recentSearchFree).toBe(false);
+  });
+
+  it("page 2 does not add a recent row", async () => {
+    const a = await appFor(await newWorkspace(), await newUser());
+    await search(a, { filters });
+    await search(a, { filters: { country: "GB" }, page: 2 });
+    expect(await recent(a)).toHaveLength(1);
+  });
+
+  it("page 2 with recentSearchId is charged", async () => {
+    const a = await appFor(await newWorkspace(), await newUser());
+    await search(a, { filters });
+    const [item] = await recent(a);
+    const res = await search(a, { filters, page: 2, recentSearchId: item!.id });
+    expect(res.json().creditsUsed).toBe(1);
+    expect(res.json().recentSearchFree).toBe(false);
+  });
+
+  it("a cache hit does not extend the free window", async () => {
+    const a = await appFor(await newWorkspace(), await newUser());
+    await search(a, { filters });
+    const [before] = await db.select().from(schema.recentSearches).where(inArray(schema.recentSearches.id, [(await recent(a))[0]!.id]));
+    const hit = await a.inject({ method: "POST", url: "/search/prospects", payload: { filters } });
+    expect(hit.json().cached).toBe(true);
+    const [after] = await db.select().from(schema.recentSearches).where(inArray(schema.recentSearches.id, [before!.id]));
+    expect(after!.lastChargedAt!.getTime()).toBe(before!.lastChargedAt!.getTime());
+  });
+
+  it("an invalid recentSearchId is a 400", async () => {
+    const a = await appFor(await newWorkspace(), await newUser());
+    const res = await search(a, { filters, recentSearchId: "nope" });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it("GET /search/recent lists newest first", async () => {
+    const a = await appFor(await newWorkspace(), await newUser());
+    await search(a, { filters: { country: "US" } });
+    await search(a, { filters: { country: "GB" } });
+    const items = await recent(a);
+    expect(items.map((i) => (i.filters as { country: string }).country)).toEqual(["GB", "US"]);
+  });
+
+  it("DELETE removes only own row", async () => {
+    const ws = await newWorkspace();
+    const a = await appFor(ws, await newUser());
+    const b = await appFor(ws, await newUser());
+    await search(a, { filters });
+    const [item] = await recent(a);
+    expect((await b.inject({ method: "DELETE", url: `/search/recent/${item!.id}` })).statusCode).toBe(404);
+    expect(await recent(a)).toHaveLength(1);
+    expect((await a.inject({ method: "DELETE", url: `/search/recent/${item!.id}` })).statusCode).toBe(204);
+    expect(await recent(a)).toHaveLength(0);
   });
 });

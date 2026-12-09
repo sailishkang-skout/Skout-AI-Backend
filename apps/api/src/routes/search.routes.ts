@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import { searchProspectsRequestSchema } from "@skout/shared";
 import { getStore, InsufficientCreditsError } from "../services/enrichment/index.js";
 import { getWorkspaceIcpVersion } from "../services/icp.service.js";
@@ -9,6 +10,13 @@ import {
   createSearchCacheService,
 } from "../services/search-cache.service.js";
 import { mergeTranslatedFilters, translateNaturalLanguageQuery } from "../services/nl-search.service.js";
+import {
+  deleteRecentSearch,
+  freeRerunAllowed,
+  hashSearchFilters,
+  listRecentSearches,
+  recordRecentSearch,
+} from "../services/recent-searches.service.js";
 import { HttpError, apiError, requireWorkspaceId } from "../utils/http.js";
 
 /** People shown before the first search. */
@@ -18,6 +26,7 @@ export async function searchRoutes(app: FastifyInstance) {
   app.post("/search/prospects", async (request, reply) => {
     const workspaceId = requireWorkspaceId(request);
     let body = searchProspectsRequestSchema.parse(request.body ?? {});
+    const rawQuery = body.query;
 
     // 8.2 — one query model: free text is translated into the same structured SearchFilters
     // shape, merged under any filters the caller already set explicitly, rather than running
@@ -41,6 +50,11 @@ export async function searchRoutes(app: FastifyInstance) {
 
     app.log.info({ parsedFilters: body.filters, query: body.query, nlMethod, workspaceId }, "search parsed");
 
+    // Hash after translation: this is what gets stored and what a re-run sends back.
+    const filtersHash = hashSearchFilters(body.filters);
+    const userId = request.userId;
+    const originalQuery = rawQuery && rawQuery.trim() ? rawQuery : null;
+
     const cache = createSearchCacheService(app.config);
     const cacheKey = buildSearchCacheKey(workspaceId, body);
     const cached = await cache.get(cacheKey);
@@ -49,10 +63,16 @@ export async function searchRoutes(app: FastifyInstance) {
         ...cached,
         cached: true,
         creditsUsed: 0,
+        recentSearchFree: false,
       });
     }
 
     const store = getStore(app.db);
+    // A free re-run covers page 1 only: later pages are charged, or one paid search would unlock free paging.
+    const freeRerun =
+      !!body.recentSearchId && !!userId && !!app.db && body.page === 1
+        ? await freeRerunAllowed(app.db, { workspaceId, userId, recentSearchId: body.recentSearchId, filtersHash })
+        : false;
     // §5.1 Task 35 — deductCredits() itself is completely unchanged; only which number gets
     // passed to it can now vary per workspace. entitlements.service.ts's getValueOr() never
     // throws, so a lookup failure resolves to the existing global config value, never blocking
@@ -63,7 +83,7 @@ export async function searchRoutes(app: FastifyInstance) {
       ? await entitlementsSvc.getValueOr<number>(workspaceId, "search.credit_cost", app.config.SEARCH_CREDIT_COST)
       : app.config.SEARCH_CREDIT_COST;
     try {
-      await store.deductCredits(workspaceId, creditCost, "search", cacheKey);
+      if (!freeRerun) await store.deductCredits(workspaceId, creditCost, "search", cacheKey);
     } catch (err) {
       if (err instanceof InsufficientCreditsError) {
         return reply.status(402).send({
@@ -101,12 +121,46 @@ export async function searchRoutes(app: FastifyInstance) {
 
     await cache.set(cacheKey, payload);
 
+    const creditsUsed = freeRerun ? 0 : creditCost;
+    if (app.db && userId && body.page === 1) {
+      try {
+        await recordRecentSearch(app.db, {
+          workspaceId,
+          userId,
+          filters: body.filters ?? {},
+          queryText: originalQuery,
+          resultTotal: result.total,
+          charged: creditsUsed > 0,
+        });
+      } catch (err) {
+        // A history write must never fail a search that was already charged.
+        request.log.warn({ err }, "recent search not recorded");
+      }
+    }
+
     return reply.send({
       ...payload,
       cached: false,
-      creditsUsed: creditCost,
+      creditsUsed,
+      recentSearchFree: freeRerun,
       ...(nlMethod ? { nlMethod, nlUnverified } : {}),
     });
+  });
+
+  app.get("/search/recent", async (request, reply) => {
+    const workspaceId = requireWorkspaceId(request);
+    if (!request.userId) return reply.code(401).send(apiError("Unauthorized", "Unauthorized", 401));
+    if (!app.db) return reply.send({ items: [] });
+    return reply.send({ items: await listRecentSearches(app.db, workspaceId, request.userId) });
+  });
+
+  app.delete("/search/recent/:id", async (request, reply) => {
+    const workspaceId = requireWorkspaceId(request);
+    if (!request.userId) return reply.code(401).send(apiError("Unauthorized", "Unauthorized", 401));
+    const { id } = request.params as { id: string };
+    if (!z.string().uuid().safeParse(id).success) return reply.code(404).send();
+    const deleted = app.db ? await deleteRecentSearch(app.db, workspaceId, request.userId, id) : false;
+    return reply.code(deleted ? 204 : 404).send();
   });
 
   // What Search & Discover shows on arrival. Free, and says nothing about how many people exist.

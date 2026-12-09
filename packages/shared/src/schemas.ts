@@ -321,6 +321,8 @@ export const searchProspectsRequestSchema = z.object({
   filters: searchFiltersSchema.optional(),
   page: z.number().int().min(1).default(1),
   pageSize: z.number().int().min(1).max(100).default(25),
+  /** A recent search being re-run; page 1 of an unchanged search is free inside the free window. */
+  recentSearchId: z.string().uuid().optional(),
 });
 
 /**

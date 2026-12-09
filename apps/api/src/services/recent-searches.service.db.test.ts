@@ -47,6 +47,14 @@ describe.skipIf(!url)("recent searches service", () => {
     await sql.end();
   });
 
+  it("re-run with null queryText keeps the stored query text", async () => {
+    const f = await fixture();
+    await recordRecentSearch(db, base(f, { t: "cto" }, true));
+    await recordRecentSearch(db, { ...base(f, { t: "cto" }, false), queryText: null });
+    const [row] = await db.select().from(schema.recentSearches).where(inArray(schema.recentSearches.userId, [f.userId]));
+    expect(row!.queryText).toBe("q");
+  });
+
   it("upsert increments run_count", async () => {
     const f = await fixture();
     await recordRecentSearch(db, base(f, { t: "cto" }, true));

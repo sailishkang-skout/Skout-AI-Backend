@@ -56,7 +56,7 @@ export async function recordRecentSearch(
       set: {
         runCount: sql`${t.runCount} + 1`,
         lastRunAt: now,
-        queryText: input.queryText,
+        queryText: sql`coalesce(${input.queryText}, ${t.queryText})`,
         resultTotal: input.resultTotal,
         ...(input.charged ? { lastChargedAt: now } : {}),
       },
