@@ -13,7 +13,7 @@ import { mergeTranslatedFilters, translateNaturalLanguageQuery } from "../servic
 import {
   deleteRecentSearch,
   freeRerunAllowed,
-  hashSearchFilters,
+  searchKeyHash,
   listRecentSearches,
   recordRecentSearch,
 } from "../services/recent-searches.service.js";
@@ -51,7 +51,9 @@ export async function searchRoutes(app: FastifyInstance) {
     app.log.info({ parsedFilters: body.filters, query: body.query, nlMethod, workspaceId }, "search parsed");
 
     // Hash after translation: this is what gets stored and what a re-run sends back.
-    const filtersHash = hashSearchFilters(body.filters);
+    // Free text still searched after translation (empty when the filters say it all).
+    const leftover = body.query?.trim() ?? "";
+    const filtersHash = searchKeyHash(body.filters ?? {}, leftover);
     const userId = request.userId;
     const originalQuery = rawQuery && rawQuery.trim() ? rawQuery : null;
 
@@ -70,7 +72,7 @@ export async function searchRoutes(app: FastifyInstance) {
     const store = getStore(app.db);
     // A free re-run covers page 1 only: later pages are charged, or one paid search would unlock free paging.
     const freeRerun =
-      !!body.recentSearchId && !!userId && !!app.db && body.page === 1
+      !!body.recentSearchId && !leftover && !!userId && !!app.db && body.page === 1
         ? await freeRerunAllowed(app.db, { workspaceId, userId, recentSearchId: body.recentSearchId, filtersHash })
         : false;
     // §5.1 Task 35 — deductCredits() itself is completely unchanged; only which number gets
@@ -131,6 +133,7 @@ export async function searchRoutes(app: FastifyInstance) {
           queryText: originalQuery,
           resultTotal: result.total,
           charged: creditsUsed > 0,
+          leftover,
         });
       } catch (err) {
         // A history write must never fail a search that was already charged.

@@ -7,6 +7,7 @@ import {
   deleteRecentSearch,
   freeRerunAllowed,
   hashSearchFilters,
+  searchKeyHash,
   listRecentSearches,
   recordRecentSearch,
 } from "./recent-searches.service.js";
@@ -18,6 +19,15 @@ describe("hashSearchFilters", () => {
   it("hash ignores key order", () => {
     expect(hashSearchFilters({ a: 1, b: { c: [1, 2], d: "x" } })).toBe(hashSearchFilters({ b: { d: "x", c: [1, 2] }, a: 1 }));
     expect(hashSearchFilters({ a: [1, 2] })).not.toBe(hashSearchFilters({ a: [2, 1] }));
+  });
+});
+
+describe("searchKeyHash", () => {
+  it("searchKeyHash equals hashSearchFilters when no leftover", () => {
+    expect(searchKeyHash({ a: 1 }, "")).toBe(hashSearchFilters({ a: 1 }));
+    expect(searchKeyHash({ a: 1 }, "  ")).toBe(hashSearchFilters({ a: 1 }));
+    expect(searchKeyHash({ a: 1 }, "Foo  Bar")).toBe(searchKeyHash({ a: 1 }, "foo bar"));
+    expect(searchKeyHash({ a: 1 }, "foo")).not.toBe(hashSearchFilters({ a: 1 }));
   });
 });
 
@@ -53,6 +63,18 @@ describe.skipIf(!url)("recent searches service", () => {
     await recordRecentSearch(db, { ...base(f, { t: "cto" }, false), queryText: null });
     const [row] = await db.select().from(schema.recentSearches).where(inArray(schema.recentSearches.userId, [f.userId]));
     expect(row!.queryText).toBe("q");
+  });
+
+  it("list exposes rerunQuery only for leftover rows", async () => {
+    const f = await fixture();
+    await recordRecentSearch(db, base(f, { t: "plain" }, true));
+    await recordRecentSearch(db, { ...base(f, { t: "left" }, true), queryText: "Foo bar", leftover: "Foo bar" });
+    const list = await listRecentSearches(db, f.workspaceId, f.userId);
+    const plain = list.find((i) => (i.filters as { t: string }).t === "plain")!;
+    const left = list.find((i) => (i.filters as { t: string }).t === "left")!;
+    expect(plain.rerunQuery).toBeNull();
+    expect(left.rerunQuery).toBe("Foo bar");
+    expect(left.freeRerunUntil).toBeNull();
   });
 
   it("upsert increments run_count", async () => {

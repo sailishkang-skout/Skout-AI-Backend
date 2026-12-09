@@ -14,6 +14,8 @@ export interface RecentSearchView {
   resultTotal: number;
   lastRunAt: string;
   freeRerunUntil: string | null;
+  /** Free text to send with the filters when re-running; null when the filters alone are the search. */
+  rerunQuery: string | null;
 }
 
 function canonical(value: unknown): unknown {
@@ -33,23 +35,33 @@ export function hashSearchFilters(filters: unknown): string {
   return createHash("sha256").update(JSON.stringify(canonical(filters)) ?? "null").digest("hex");
 }
 
+/** Identity of a search: its filters, plus any free text that is still searched after translation. */
+export function searchKeyHash(filters: unknown, leftover?: string | null): string {
+  const q = (leftover ?? "").trim();
+  if (!q) return hashSearchFilters(filters);
+  return hashSearchFilters({ filters, q: q.toLowerCase().replace(/\s+/g, " ") });
+}
+
 export async function recordRecentSearch(
   db: Db,
-  input: { workspaceId: string; userId: string; filters: unknown; queryText: string | null; resultTotal: number; charged: boolean }
+  input: { workspaceId: string; userId: string; filters: unknown; queryText: string | null; resultTotal: number; charged: boolean; leftover?: string | null }
 ): Promise<void> {
   const t = schema.recentSearches;
   const now = new Date();
+  const hasLeftover = !!input.leftover?.trim();
+  const charged = input.charged && !hasLeftover; // searches with leftover text are never free to re-run
+  const filtersHash = searchKeyHash(input.filters, input.leftover);
   await db
     .insert(t)
     .values({
       workspaceId: input.workspaceId,
       userId: input.userId,
-      filtersHash: hashSearchFilters(input.filters),
+      filtersHash,
       filters: input.filters,
       queryText: input.queryText,
       resultTotal: input.resultTotal,
       lastRunAt: now,
-      lastChargedAt: input.charged ? now : null,
+      lastChargedAt: charged ? now : null,
     })
     .onConflictDoUpdate({
       target: [t.workspaceId, t.userId, t.filtersHash],
@@ -58,7 +70,7 @@ export async function recordRecentSearch(
         lastRunAt: now,
         queryText: sql`coalesce(${input.queryText}, ${t.queryText})`,
         resultTotal: input.resultTotal,
-        ...(input.charged ? { lastChargedAt: now } : {}),
+        ...(charged ? { lastChargedAt: now } : {}),
       },
     });
 
@@ -89,6 +101,7 @@ export async function listRecentSearches(db: Db, workspaceId: string, userId: st
     queryText: r.queryText,
     resultTotal: r.resultTotal,
     lastRunAt: r.lastRunAt.toISOString(),
+    rerunQuery: r.filtersHash !== hashSearchFilters(r.filters) ? r.queryText : null,
     freeRerunUntil: r.lastChargedAt ? new Date(r.lastChargedAt.getTime() + RECENT_SEARCH_FREE_DAYS * DAY_MS).toISOString() : null,
   }));
 }

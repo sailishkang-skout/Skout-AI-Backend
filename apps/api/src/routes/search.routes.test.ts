@@ -884,7 +884,7 @@ describe.skipIf(!process.env.DATABASE_URL)("recent searches on POST /search/pros
     clearSearchMemoryCache();
     return a.inject({ method: "POST", url: "/search/prospects", payload });
   };
-  const recent = async (a: FastifyInstance) => (await a.inject({ method: "GET", url: "/search/recent" })).json().items as Array<{ id: string; filters: unknown; queryText: string | null }>;
+  const recent = async (a: FastifyInstance) => (await a.inject({ method: "GET", url: "/search/recent" })).json().items as Array<{ id: string; filters: unknown; queryText: string | null; rerunQuery: string | null }>;
   const filters = { country: "US" };
 
   afterAll(async () => {
@@ -961,6 +961,37 @@ describe.skipIf(!process.env.DATABASE_URL)("recent searches on POST /search/pros
     expect(hit.json().cached).toBe(true);
     const [after] = await db.select().from(schema.recentSearches).where(inArray(schema.recentSearches.id, [before!.id]));
     expect(after!.lastChargedAt!.getTime()).toBe(before!.lastChargedAt!.getTime());
+  });
+
+  it("recentSearchId + same filters + query is charged", async () => {
+    const a = await appFor(await newWorkspace(), await newUser());
+    await search(a, { filters });
+    const [item] = await recent(a);
+    const res = await search(a, { filters, query: "zzqx plumbing wizard", recentSearchId: item!.id });
+    expect(res.json().creditsUsed).toBe(1);
+    expect(res.json().recentSearchFree).toBe(false);
+  });
+
+  it("a search with leftover text is recorded with rerunQuery and never free", async () => {
+    const a = await appFor(await newWorkspace(), await newUser());
+    const query = "zzqx plumbing wizard";
+    const first = await search(a, { filters, query });
+    expect(first.json().creditsUsed).toBe(1);
+    const items = (await recent(a)) as Array<{ id: string; rerunQuery: string | null }>;
+    expect(items).toHaveLength(1);
+    expect(items[0]!.rerunQuery).toBe(query);
+    const again = await search(a, { filters, query, recentSearchId: items[0]!.id });
+    expect(again.json().creditsUsed).toBe(1);
+    expect(again.json().recentSearchFree).toBe(false);
+  });
+
+  it("a plain filters search still re-runs free", async () => {
+    const a = await appFor(await newWorkspace(), await newUser());
+    await search(a, { filters });
+    const [item] = (await recent(a)) as Array<{ id: string; rerunQuery: string | null }>;
+    expect(item!.rerunQuery).toBeNull();
+    const res = await search(a, { filters, recentSearchId: item!.id });
+    expect(res.json().recentSearchFree).toBe(true);
   });
 
   it("an invalid recentSearchId is a 400", async () => {
