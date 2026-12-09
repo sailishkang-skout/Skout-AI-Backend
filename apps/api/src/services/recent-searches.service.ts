@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, desc, eq, notInArray, sql } from "drizzle-orm";
 import { schema, scopedById, scopedTo } from "@skout/db";
 import type { Db } from "@skout/db";
+import { z } from "zod";
 
 export const RECENT_SEARCH_FREE_DAYS = 10;
 export const RECENT_SEARCH_LIMIT = 10;
@@ -17,6 +18,13 @@ export interface RecentSearchView {
   /** Free text to send with the filters when re-running; null when the filters alone are the search. */
   rerunQuery: string | null;
 }
+
+const uuid = z.string().uuid();
+/**
+ * Recent searches belong to real users. Auth can set synthetic ids (e.g. "admin-import") that are
+ * not UUIDs; those callers have no history, so every call below is a no-op rather than a 500.
+ */
+const isUuid = (v: string): boolean => uuid.safeParse(v).success;
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -46,6 +54,7 @@ export async function recordRecentSearch(
   db: Db,
   input: { workspaceId: string; userId: string; filters: unknown; queryText: string | null; resultTotal: number; charged: boolean; leftover?: string | null }
 ): Promise<void> {
+  if (!isUuid(input.userId)) return;
   const t = schema.recentSearches;
   const now = new Date();
   const hasLeftover = !!input.leftover?.trim();
@@ -88,6 +97,7 @@ export async function recordRecentSearch(
 }
 
 export async function listRecentSearches(db: Db, workspaceId: string, userId: string): Promise<RecentSearchView[]> {
+  if (!isUuid(userId)) return [];
   const t = schema.recentSearches;
   const rows = await db
     .select()
@@ -110,6 +120,7 @@ export async function freeRerunAllowed(
   db: Db,
   input: { workspaceId: string; userId: string; recentSearchId: string; filtersHash: string; now?: Date }
 ): Promise<boolean> {
+  if (!isUuid(input.userId) || !isUuid(input.recentSearchId)) return false;
   const t = schema.recentSearches;
   const [row] = await db
     .select({ filtersHash: t.filtersHash, lastChargedAt: t.lastChargedAt })
@@ -122,6 +133,7 @@ export async function freeRerunAllowed(
 }
 
 export async function deleteRecentSearch(db: Db, workspaceId: string, userId: string, id: string): Promise<boolean> {
+  if (!isUuid(userId) || !isUuid(id)) return false;
   const t = schema.recentSearches;
   const rows = await db
     .delete(t)

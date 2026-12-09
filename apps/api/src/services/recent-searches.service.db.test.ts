@@ -137,4 +137,15 @@ describe.skipIf(!url)("recent searches service", () => {
     const [row] = await db.select().from(schema.recentSearches).where(inArray(schema.recentSearches.userId, [f.userId]));
     expect(await freeRerunAllowed(db, { ...f, recentSearchId: row!.id, filtersHash: hashSearchFilters({ t: "y" }) })).toBe(false);
   });
+  it("non-user callers (synthetic userId like admin-import) are ignored, never a 500", async () => {
+    const f = await fixture();
+    const admin = { workspaceId: f.workspaceId, userId: "admin-import" };
+    await expect(recordRecentSearch(db, base(admin, { t: "x" }))).resolves.toBeUndefined();
+    expect(await listRecentSearches(db, admin.workspaceId, admin.userId)).toEqual([]);
+    expect(await freeRerunAllowed(db, { ...admin, recentSearchId: randomUUID(), filtersHash: hashSearchFilters({ t: "x" }) })).toBe(false);
+    expect(await deleteRecentSearch(db, admin.workspaceId, admin.userId, randomUUID())).toBe(false);
+    // A non-UUID recent search id is simply not found.
+    expect(await freeRerunAllowed(db, { ...f, recentSearchId: "not-a-uuid", filtersHash: hashSearchFilters({ t: "x" }) })).toBe(false);
+    expect(await deleteRecentSearch(db, f.workspaceId, f.userId, "not-a-uuid")).toBe(false);
+  });
 });
