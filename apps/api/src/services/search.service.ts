@@ -16,6 +16,7 @@ import type { Env } from "../config/env.js";
 import { HttpError } from "../utils/http.js";
 import { createHash } from "node:crypto";
 import { getRedis } from "../lib/redis.js";
+import { hashSearchFilters } from "./recent-searches.service.js";
 import {
   enabledVendors,
   fetchWizaDeepList,
@@ -273,6 +274,48 @@ async function releaseDeepFetch(env: Env, key: string): Promise<void> {
   if (redis) await redis.del(key).catch(() => undefined);
 }
 
+/** Vendor pages already paid for. A re-run of the same search page within 10 days is served from our index. */
+const VENDOR_PAGE_TTL_SECONDS = 10 * 24 * 3600;
+const vendorPages = new Map<string, number>();
+
+export function vendorPageKey(filters: unknown, page: number, pageSize: number): string {
+  return `vendor-page:${hashSearchFilters(filters)}:${page}:${pageSize}`;
+}
+
+export async function wasVendorPageFetched(env: Env, key: string): Promise<boolean> {
+  const redis = getRedis(env);
+  if (redis) {
+    try {
+      if (redis.status === "wait") await redis.connect();
+      return (await redis.exists(key)) === 1;
+    } catch {
+      // fall through to the in-process memo
+    }
+  }
+  const expires = vendorPages.get(key);
+  if (expires && expires > Date.now()) return true;
+  vendorPages.delete(key);
+  return false;
+}
+
+export async function markVendorPageFetched(env: Env, key: string): Promise<void> {
+  vendorPages.set(key, Date.now() + VENDOR_PAGE_TTL_SECONDS * 1000);
+  const redis = getRedis(env);
+  if (redis) {
+    try {
+      if (redis.status === "wait") await redis.connect();
+      await redis.set(key, "1", "EX", VENDOR_PAGE_TTL_SECONDS);
+    } catch {
+      // the in-process memo above still covers this instance
+    }
+  }
+}
+
+/** Test-only: forget the in-process vendor-page memo. */
+export function resetVendorPageMemoForTests(): void {
+  vendorPages.clear();
+}
+
 export class SearchService {
   constructor(private readonly env: Env, private readonly db: Db) {}
 
@@ -469,7 +512,22 @@ export class SearchService {
       };
     }
 
+    const memoKey = vendorPageKey(filters, page, pageSize);
+    if (await wasVendorPageFetched(this.env, memoKey)) {
+      // Vendors were already asked for this exact page; don't pay for it again.
+      return {
+        results: stored.hits.map((h) => ({ ...mapDocToSummary(h), resultSource: "index" as const })),
+        sourceCounts: { index: stored.hits.length, vendor: 0 },
+        total: stored.total,
+        page,
+        pageSize,
+        cached: false,
+        source: "opensearch",
+      };
+    }
+
     const outcome = await searchVendors(this.env, filters, pageSize, page, onCall);
+    if (outcome.attempted.length > outcome.failed.length) await markVendorPageFetched(this.env, memoKey);
     if (outcome.attempted.length > 0 && outcome.failed.length === outcome.attempted.length && stored.hits.length === 0) {
       // Provider names and errors are logged by searchVendors; the user only needs to know to retry.
       throw new HttpError("vendor_search_unavailable", 502, "Prospect data is temporarily unavailable. Please try again.");
