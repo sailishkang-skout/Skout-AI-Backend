@@ -63,6 +63,35 @@ export function mergeIcpConfig(
   return { ...rest, onboarding, ...(phoneScoreGate === undefined ? {} : { phoneScoreGate }) };
 }
 
+/** ICP fields that never change a score: editing only these keeps the ICP version (no rescore, no stale scores). */
+const NON_SCORING_ICP_KEYS = new Set<string>(["phoneScoreGate", "autoRescoreOnChange", "autoRescoreOnEnrichment"]);
+
+/** Stable form for comparison: sorted keys and list items; absent, null, "" and empty lists/objects dropped. */
+function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) {
+    const items = v.map(canonical).filter((x) => x !== undefined);
+    if (items.length === 0) return undefined;
+    return items.map((x) => JSON.stringify(x)).sort();
+  }
+  if (v && typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(v).sort()) {
+      const c = canonical((v as Record<string, unknown>)[k]);
+      if (c !== undefined) out[k] = c;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+  if (v === null || v === undefined || v === "") return undefined;
+  return v;
+}
+
+/** True when the part of the ICP that scoring reads differs between the two configs. */
+export function scoringConfigChanged(a: IcpConfig, b: IcpConfig): boolean {
+  const scoringPart = (c: IcpConfig) =>
+    JSON.stringify(canonical(Object.fromEntries(Object.entries(c).filter(([k]) => !NON_SCORING_ICP_KEYS.has(k)))) ?? null);
+  return scoringPart(a) !== scoringPart(b);
+}
+
 export async function setWorkspaceIcp(
   db: Db | null,
   workspaceId: string,
@@ -71,9 +100,13 @@ export async function setWorkspaceIcp(
   const existing = await getWorkspaceIcp(db, workspaceId);
   const merged = mergeIcpConfig(existing, config);
 
+  // Only a scoring-relevant change bumps the version (which marks scores stale and starts a rescore);
+  // e.g. a phone-threshold-only edit keeps it.
+  const bump = scoringConfigChanged(existing, merged);
+
   if (!db) {
     const prev = memoryIcpByWorkspace.get(workspaceId);
-    const version = (prev?.version ?? 0) + 1;
+    const version = prev ? prev.version + (bump ? 1 : 0) : 1;
     memoryIcpByWorkspace.set(workspaceId, { config: merged, version });
     return { workspaceId, config: merged, version };
   }
@@ -84,7 +117,7 @@ export async function setWorkspaceIcp(
       target: workspaceIcp.workspaceId,
       set: {
         config: merged,
-        version: sql`${workspaceIcp.version} + 1`,
+        version: bump ? sql`${workspaceIcp.version} + 1` : workspaceIcp.version,
         updatedAt: new Date(),
       },
     })

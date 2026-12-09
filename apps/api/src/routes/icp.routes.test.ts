@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import Fastify from "fastify";
 import { onboardingSchema } from "./icp.routes.js";
+
+vi.mock("../services/workspace-rescore.service.js", () => ({
+  startWorkspaceRescoreIfEnabled: vi.fn().mockResolvedValue(null),
+}));
 
 describe("onboardingSchema — 8.1 fields", () => {
   it("keeps company.hqCountry and company.locale instead of silently stripping them", () => {
@@ -46,5 +51,45 @@ describe("onboarding completion follows the persona's questions", () => {
     expect(() => assertValidOnboardingCompletion(onboardingSchema.parse({ ...base, persona: "ae" }))).not.toThrow();
     // An admin goes through the full flow, so market is still required.
     expect(() => assertValidOnboardingCompletion(onboardingSchema.parse({ ...base, persona: "admin" }))).toThrow(/requires/);
+  });
+});
+
+describe("PUT /workspace/icp keeps the version when nothing scoring-relevant changed", () => {
+  async function buildApp(workspaceId: string) {
+    const { icpRoutes } = await import("./icp.routes.js");
+    const app = Fastify({ logger: false });
+    app.decorate("config", {} as never);
+    app.decorate("db", null as never);
+    app.addHook("preHandler", async (req) => {
+      req.userId = "user-1";
+      req.workspaceId = workspaceId;
+    });
+    await app.register(icpRoutes);
+    await app.ready();
+    return app;
+  }
+
+  it("a phoneScoreGate-only edit keeps the version and enqueues no rescore; an industries edit bumps it", async () => {
+    const { startWorkspaceRescoreIfEnabled } = await import("../services/workspace-rescore.service.js");
+    const rescore = vi.mocked(startWorkspaceRescoreIfEnabled);
+    const app = await buildApp(`ws-icp-version-${Date.now()}`);
+    const put = (payload: Record<string, unknown>) =>
+      app.inject({ method: "PUT", url: "/workspace/icp", payload }).then((r) => r.json() as { version: number });
+
+    const first = await put({ industries: ["Software"], titles: ["VP Sales"], phoneScoreGate: 40 });
+    rescore.mockClear();
+
+    const gateOnly = await put({ industries: ["Software"], titles: ["VP Sales"], phoneScoreGate: 60 });
+    expect(gateOnly.version).toBe(first.version);
+    expect(rescore).not.toHaveBeenCalled();
+
+    const toggleOnly = await put({ industries: ["Software"], titles: ["VP Sales"], autoRescoreOnEnrichment: true });
+    expect(toggleOnly.version).toBe(first.version);
+    expect(rescore).not.toHaveBeenCalled();
+
+    const industries = await put({ industries: ["Software", "Fintech"], titles: ["VP Sales"] });
+    expect(industries.version).toBe(first.version + 1);
+    expect(rescore).toHaveBeenCalledTimes(1);
+    await app.close();
   });
 });
