@@ -277,6 +277,7 @@ async function releaseDeepFetch(env: Env, key: string): Promise<void> {
 /** Vendor pages already paid for. A re-run of the same search page within 10 days is served from our index. */
 const VENDOR_PAGE_TTL_SECONDS = 10 * 24 * 3600;
 const vendorPages = new Map<string, number>();
+const VENDOR_PAGE_MAX_ENTRIES = 5000;
 
 export function vendorPageKey(filters: unknown, page: number, pageSize: number): string {
   return `vendor-page:${hashSearchFilters(filters)}:${page}:${pageSize}`;
@@ -299,7 +300,11 @@ export async function wasVendorPageFetched(env: Env, key: string): Promise<boole
 }
 
 export async function markVendorPageFetched(env: Env, key: string): Promise<void> {
-  vendorPages.set(key, Date.now() + VENDOR_PAGE_TTL_SECONDS * 1000);
+  const now = Date.now();
+  if (vendorPages.size >= VENDOR_PAGE_MAX_ENTRIES) {
+    for (const [k, expires] of vendorPages) if (expires <= now) vendorPages.delete(k);
+  }
+  vendorPages.set(key, now + VENDOR_PAGE_TTL_SECONDS * 1000);
   const redis = getRedis(env);
   if (redis) {
     try {
@@ -489,12 +494,12 @@ export class SearchService {
     // Real people only: vendor results and LinkedIn captures from every workspace.
     const storedFilters = { ...filters, dataSource: ["vendor", LINKEDIN_CAPTURE_SOURCE], stableOrder: true };
     const lookup = async () => {
-      if (!cfg) return { hits: [] as ProspectDocument[], total: 0 };
+      if (!cfg) return { hits: [] as ProspectDocument[], total: 0, ok: false };
       try {
-        return await osSearch(cfg, storedFilters, page, pageSize);
+        return { ...(await osSearch(cfg, storedFilters, page, pageSize)), ok: true };
       } catch (err) {
         log.error("stored vendor-prospect lookup failed", err, { page, pageSize });
-        return { hits: [] as ProspectDocument[], total: 0 };
+        return { hits: [] as ProspectDocument[], total: 0, ok: false };
       }
     };
 
@@ -513,7 +518,8 @@ export class SearchService {
     }
 
     const memoKey = vendorPageKey(filters, page, pageSize);
-    if (await wasVendorPageFetched(this.env, memoKey)) {
+    // Only trust the memo when the index answered; otherwise an empty page would be served for 10 days.
+    if (stored.ok && (await wasVendorPageFetched(this.env, memoKey))) {
       // Vendors were already asked for this exact page; don't pay for it again.
       return {
         results: stored.hits.map((h) => ({ ...mapDocToSummary(h), resultSource: "index" as const })),
@@ -527,7 +533,7 @@ export class SearchService {
     }
 
     const outcome = await searchVendors(this.env, filters, pageSize, page, onCall);
-    if (outcome.attempted.length > outcome.failed.length) await markVendorPageFetched(this.env, memoKey);
+    const vendorSucceeded = outcome.attempted.length > outcome.failed.length;
     if (outcome.attempted.length > 0 && outcome.failed.length === outcome.attempted.length && stored.hits.length === 0) {
       // Provider names and errors are logged by searchVendors; the user only needs to know to retry.
       throw new HttpError("vendor_search_unavailable", 502, "Prospect data is temporarily unavailable. Please try again.");
@@ -536,6 +542,7 @@ export class SearchService {
     // The first page beyond what we already hold pulls the rest of this search (up to the cap) in
     // one go, once per search; every later page is then served from our own index.
     let people = outcome.people;
+    let deepFailed = false;
     const deepMax = wizaDeepMax(this.env);
     if (page > 1 && deepMax > 0 && (page - 1) * pageSize < deepMax) {
       const claim = deepClaimKey(filters);
@@ -544,6 +551,7 @@ export class SearchService {
           people = mergePeople([...people, ...(await fetchWizaDeepList(this.env, filters, deepMax, { onCall }))]);
         } catch (err) {
           log.error("deeper results fetch failed", err, { page });
+          deepFailed = true;
           await releaseDeepFetch(this.env, claim);
         }
       }
@@ -553,11 +561,13 @@ export class SearchService {
     this.rememberEmails(fresh);
     let hits = stored.hits;
     let total = Math.max(stored.total, outcome.total ?? 0);
+    let persisted = fresh.length === 0;
     if (fresh.length > 0) {
       if (cfg) {
         try {
           const r = await bulkCreateProspects(cfg, fresh);
           log.info("vendor prospects saved", { ...r, vendors: outcome.attempted, page });
+          persisted = true;
           stored = await lookup(); // now includes the new docs, in stable order
           this.rememberEmails(stored.hits);
           hits = stored.hits;
@@ -568,6 +578,9 @@ export class SearchService {
       if (hits.length === 0) hits = fresh.slice(0, pageSize); // no index / save failed: serve directly
       total = Math.max(total, stored.total, hits.length);
     }
+
+    // Memoize only once the people this page paid for are in our index, so a re-run can be served from it.
+    if (cfg && vendorSucceeded && persisted && !deepFailed) await markVendorPageFetched(this.env, memoKey);
 
     // PAPI-050: a result is "vendor" when a vendor call in this request returned it, else "index".
     const fromVendors = new Set(fresh.map((d) => d.prospectId));

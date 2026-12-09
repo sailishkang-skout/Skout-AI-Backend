@@ -137,6 +137,60 @@ describe("SearchService vendor-backed search", () => {
       expect(fetchMock.mock.calls.length).toBeGreaterThan(calls);
     });
 
+    it("a failed save is not memoized", async () => {
+      const fetchMock = vi.fn(async () => wizaResponse());
+      vi.stubGlobal("fetch", fetchMock);
+      osSearch.mockResolvedValue({ hits: [], total: 0 });
+      bulkCreate.mockRejectedValue(new Error("save down"));
+      const svc = new SearchService(env, {} as never);
+      await svc.searchProspects(body());
+      const calls = fetchMock.mock.calls.length;
+      await svc.searchProspects(body());
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(calls);
+    });
+
+    it("does not use the memo without an index", async () => {
+      const fetchMock = vi.fn(async () => wizaResponse());
+      vi.stubGlobal("fetch", fetchMock);
+      const noIndex = { ...(env as object), OPENSEARCH_URL: undefined } as never;
+      const svc = new SearchService(noIndex, {} as never);
+      await svc.searchProspects(body());
+      const calls = fetchMock.mock.calls.length;
+      expect(calls).toBeGreaterThan(0);
+      await svc.searchProspects(body());
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(calls);
+    });
+
+    it("an index error on a memo hit still calls vendors", async () => {
+      const fetchMock = vi.fn(async () => wizaResponse());
+      vi.stubGlobal("fetch", fetchMock);
+      osSearch.mockResolvedValue({ hits: [doc(1)], total: 1 });
+      bulkCreate.mockResolvedValue({ created: 1, existing: 0, failed: 0 });
+      const svc = new SearchService(env, {} as never);
+      await svc.searchProspects(body());
+      const calls = fetchMock.mock.calls.length;
+      osSearch.mockRejectedValue(new Error("index down"));
+      await svc.searchProspects(body());
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(calls);
+    });
+
+    it("a failed deep fetch on page 2 is not memoized", async () => {
+      const deepEnv = { ...(env as object), WIZA_DEEP_SEARCH_MAX: 100 } as never;
+      const urls: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+        urls.push(url);
+        if (url.endsWith("/create_prospect_list")) return new Response("boom", { status: 500 });
+        return wizaResponse();
+      }));
+      osSearch.mockResolvedValue({ hits: [], total: 30 });
+      const svc = new SearchService(deepEnv, {} as never);
+      const b = { page: 2, pageSize: 25, filters: { jobTitle: "Deep-fail-memo" } };
+      await svc.searchProspects(b);
+      urls.length = 0;
+      await svc.searchProspects(b);
+      expect(urls.some((u) => u.endsWith("/create_prospect_list"))).toBe(true);
+    });
+
     it("failed vendor call is not memoized", async () => {
       const fetchMock = vi.fn(async () => new Response("forbidden", { status: 403 }));
       vi.stubGlobal("fetch", fetchMock);
