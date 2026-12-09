@@ -11,6 +11,8 @@ import {
   judgementCacheKey,
   __resetJudgementCacheForTests,
   __primeJudgementCacheForTests,
+  __judgementMemoryCacheKeysForTests,
+  JUDGEMENT_MEMORY_MAX_ENTRIES,
 } from "./ai-judgement.js";
 import { seniorityFromTitle, toSeniorityId } from "./normalize.js";
 import { scoreProspect, type ScoreInput, type IcpConfig } from "../enrichment/ai-client.js";
@@ -97,7 +99,7 @@ describe("getJudgement", () => {
     llmReply({ title_similarity: 60 });
     const redis = { get: vi.fn().mockResolvedValue(null), set: vi.fn().mockResolvedValue("OK") };
     await getJudgement({ ...base, redis: redis as never });
-    expect(redis.set).toHaveBeenCalledWith(expect.stringMatching(/^score-judge:v2:ws-a:1:/), expect.any(String), "EX", 2592000);
+    expect(redis.set).toHaveBeenCalledWith(expect.stringMatching(/^score-judge:v3:ws-a:1:/), expect.any(String), "EX", 2592000);
   });
 
   it("expired in-memory entries are not served", async () => {
@@ -125,6 +127,18 @@ describe("judgementCacheKey", () => {
     expect(judgementCacheKey("ws-a", 3, "CTO", "SaaS", [], "c_level")).not.toBe(
       judgementCacheKey("ws-b", 3, "CTO", "SaaS", [], "c_level")
     );
+  });
+  it("shares one entry across trivially different spellings (R13)", () => {
+    const k = (title: string, industry: string, signals: string[] = []) => judgementCacheKey("ws-a", 1, title, industry, signals, "vp");
+    expect(k("VP  Sales", "Software")).toBe(k("vp sales", "Software"));
+    expect(k("Sales, VP", "Software")).toBe(k("VP Sales", "Software"));
+    expect(k("Vice President Sales", "Software")).toBe(k("VP of Sales", "Software"));
+    expect(k("VP Sales", "Software & IT")).toBe(k("VP Sales", "software and it"));
+    expect(k("VP Sales", "SaaS", [" Recent_Funding ", "hiring"])).toBe(k("VP Sales", "saas", ["hiring", "recent_funding", "hiring"]));
+    expect(k("VP Sales", "Software")).not.toBe(k("VP Marketing", "Software"));
+  });
+  it("uses the v3 key prefix", () => {
+    expect(judgementCacheKey("ws-a", 1, "CTO", "SaaS", [])).toMatch(/^score-judge:v3:ws-a:1:/);
   });
   it("ignores signal order", () => {
     expect(judgementCacheKey("ws-a", 1, "CTO", "SaaS", ["a", "b"])).toBe(judgementCacheKey("ws-a", 1, "CTO", "SaaS", ["b", "a"]));
@@ -222,5 +236,43 @@ describe("scoreProspect intent classification (R11: no unbilled AI call)", () =>
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("judgement memory cache cap (Redis down)", () => {
+  const j = { similarity: { title: 50 }, painPoints: [], painPointsRationale: null, reasoning: null };
+
+  it("never holds more than the cap and drops the oldest entries first", () => {
+    for (let n = 0; n < JUDGEMENT_MEMORY_MAX_ENTRIES + 10; n++) __primeJudgementCacheForTests(`k${n}`, j);
+    const keys = __judgementMemoryCacheKeysForTests();
+    expect(keys.length).toBe(JUDGEMENT_MEMORY_MAX_ENTRIES);
+    expect(keys).not.toContain("k0");
+    expect(keys).not.toContain("k9");
+    expect(keys).toContain("k10");
+    expect(keys).toContain(`k${JUDGEMENT_MEMORY_MAX_ENTRIES + 9}`);
+  });
+
+  it("prunes expired entries before dropping live ones", () => {
+    vi.useFakeTimers();
+    try {
+      __primeJudgementCacheForTests("old-expired", j);
+      vi.advanceTimersByTime(31 * 24 * 60 * 60 * 1000);
+      for (let n = 0; n < JUDGEMENT_MEMORY_MAX_ENTRIES; n++) __primeJudgementCacheForTests(`live${n}`, j);
+      const keys = __judgementMemoryCacheKeysForTests();
+      expect(keys).not.toContain("old-expired");
+      expect(keys).toContain("live0");
+      expect(keys.length).toBe(JUDGEMENT_MEMORY_MAX_ENTRIES);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("live writes (getJudgement) are capped too", async () => {
+    for (let n = 0; n < JUDGEMENT_MEMORY_MAX_ENTRIES; n++) __primeJudgementCacheForTests(`fill${n}`, j);
+    llmReply({ title_similarity: 70 });
+    await getJudgement({ ...base, input: { ...input, title: "Brand New Title" } });
+    const keys = __judgementMemoryCacheKeysForTests();
+    expect(keys.length).toBe(JUDGEMENT_MEMORY_MAX_ENTRIES);
+    expect(keys).not.toContain("fill0");
   });
 });

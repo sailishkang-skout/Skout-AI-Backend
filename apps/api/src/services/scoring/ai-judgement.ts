@@ -20,7 +20,25 @@ export interface Judgement {
 
 const TTL_SECONDS = 30 * 24 * 60 * 60;
 
+/** Cap for the in-process fallback cache (used when Redis is down), so it cannot grow without bound. */
+export const JUDGEMENT_MEMORY_MAX_ENTRIES = 5000;
+
 const memoryCache = new Map<string, { judgement: Judgement; expiresAt: number }>();
+
+/** Writes to the in-process cache: at the cap, prune expired entries, then drop the oldest. */
+function memorySet(key: string, judgement: Judgement): void {
+  const now = Date.now();
+  memoryCache.delete(key);
+  if (memoryCache.size >= JUDGEMENT_MEMORY_MAX_ENTRIES) {
+    for (const [k, v] of memoryCache) if (v.expiresAt <= now) memoryCache.delete(k);
+  }
+  // Map iteration is insertion order, so the first keys are the oldest.
+  for (const k of memoryCache.keys()) {
+    if (memoryCache.size < JUDGEMENT_MEMORY_MAX_ENTRIES) break;
+    memoryCache.delete(k);
+  }
+  memoryCache.set(key, { judgement, expiresAt: now + TTL_SECONDS * 1000 });
+}
 
 /** Test-only: clears the in-memory judgement cache. */
 export function __resetJudgementCacheForTests(): void {
@@ -29,12 +47,20 @@ export function __resetJudgementCacheForTests(): void {
 
 /** Test-only: primes the in-memory cache. */
 export function __primeJudgementCacheForTests(key: string, judgement: Judgement): void {
-  memoryCache.set(key, { judgement, expiresAt: Date.now() + TTL_SECONDS * 1000 });
+  memorySet(key, judgement);
+}
+
+/** Test-only: the in-memory cache keys, oldest first. */
+export function __judgementMemoryCacheKeysForTests(): string[] {
+  return [...memoryCache.keys()];
 }
 
 /**
  * Cache key for one judgement. Scoped to the workspace: ICP versions are per-workspace counters, so
  * two workspaces on the same version have different ICPs and must never share judgements.
+ * Title, industry and signals are normalized first (title tokens sorted and de-duplicated, industry
+ * via normalizeIndustry, signals trimmed/lowercased/de-duplicated) so trivially different spellings
+ * ("VP  Sales", "vp sales", "Sales, VP") share one paid answer.
  */
 export function judgementCacheKey(
   workspaceId: string,
@@ -44,12 +70,12 @@ export function judgementCacheKey(
   signals: string[],
   seniority?: string,
 ): string {
-  const t = isMissing(title) ? "" : titleTokens(title!).join(" ");
+  const t = isMissing(title) ? "" : [...new Set(titleTokens(title!))].sort().join(" ");
   const i = isMissing(industry) ? "" : normalizeIndustry(industry!);
-  const s = [...signals].sort().join(",");
+  const s = [...new Set(signals.map((x) => x.trim().toLowerCase()).filter(Boolean))].sort().join(",");
   const sen = isMissing(seniority) ? "" : (toSeniorityId(seniority) ?? seniority!.trim().toLowerCase());
   const hash = createHash("sha256").update(`${t}|${i}|${s}|${sen}`).digest("hex");
-  return `score-judge:v2:${workspaceId}:${icpVersion}:${hash}`;
+  return `score-judge:v3:${workspaceId}:${icpVersion}:${hash}`;
 }
 
 const clamp = (v: unknown): number | undefined => {
@@ -107,7 +133,7 @@ async function writeCache(key: string, judgement: Judgement, redis?: Redis | nul
       /* fall back to memory */
     }
   }
-  memoryCache.set(key, { judgement, expiresAt: Date.now() + TTL_SECONDS * 1000 });
+  memorySet(key, judgement);
 }
 
 function buildSystemPrompt(icp: IcpConfig): string {
