@@ -917,6 +917,15 @@ describe.skipIf(!process.env.DATABASE_URL)("recent searches on POST /search/pros
     expect(await getStore(db).getCreditBalance(ws)).toBe(99);
   });
 
+  it("re-run with a page size above the default is charged", async () => {
+    const a = await appFor(await newWorkspace(), await newUser());
+    await search(a, { filters });
+    const [item] = await recent(a);
+    const res = await search(a, { filters, recentSearchId: item!.id, pageSize: 100 });
+    expect(res.json().creditsUsed).toBe(1);
+    expect(res.json().recentSearchFree).toBe(false);
+  });
+
   it("tampered filters are charged", async () => {
     const a = await appFor(await newWorkspace(), await newUser());
     await search(a, { filters });

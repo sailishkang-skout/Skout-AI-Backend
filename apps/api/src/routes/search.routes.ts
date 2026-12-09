@@ -21,6 +21,8 @@ import { HttpError, apiError, requireWorkspaceId } from "../utils/http.js";
 
 /** People shown before the first search. */
 const PREVIEW_SIZE = 20;
+/** The default page size; a free re-run never returns (or buys from vendors) more than this. */
+const FREE_RERUN_MAX_PAGE_SIZE = 25;
 
 export async function searchRoutes(app: FastifyInstance) {
   app.post("/search/prospects", async (request, reply) => {
@@ -70,9 +72,15 @@ export async function searchRoutes(app: FastifyInstance) {
     }
 
     const store = getStore(app.db);
-    // A free re-run covers page 1 only: later pages are charged, or one paid search would unlock free paging.
+    // A free re-run covers page 1 at the default page size only: later pages and larger pages are
+    // charged, or one paid search would unlock free paging and free vendor fetches.
     const freeRerun =
-      !!body.recentSearchId && !leftover && !!userId && !!app.db && body.page === 1
+      !!body.recentSearchId &&
+      !leftover &&
+      !!userId &&
+      !!app.db &&
+      body.page === 1 &&
+      body.pageSize <= FREE_RERUN_MAX_PAGE_SIZE
         ? await freeRerunAllowed(app.db, { workspaceId, userId, recentSearchId: body.recentSearchId, filtersHash })
         : false;
     // §5.1 Task 35 — deductCredits() itself is completely unchanged; only which number gets
