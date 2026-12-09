@@ -15,6 +15,7 @@ import { and, desc, eq, isNull, like } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
+import { createSearchCacheService } from "../services/search-cache.service.js";
 import { ensureDemoIcp } from "../test/ensure-demo-icp.js";
 import { ensureDemoWorkspace } from "../services/demo-workspace.js";
 import { buildTestAuth, buildTestAuthEnv } from "@skout/auth";
@@ -464,6 +465,23 @@ describe("enrichment API (strategy §5–§9, Tier 2 activation)", () => {
     } finally {
       await noAiApp.close();
     }
+  });
+
+  it("clears the cached prospect detail after a single score", async () => {
+    const prospectId = `score-cache-${randomUUID()}`;
+    const cache = createSearchCacheService(app.config);
+    await cache.setById(WORKSPACE, prospectId, { id: prospectId, icpScore: 10, icpVersion: 0 });
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/v1/enrichment/score",
+      headers: { "x-workspace-id": WORKSPACE, "content-type": "application/json", Authorization: testAuth.bearer },
+      payload: {
+        prospect: { prospectId, companyDomain: "acme.com", title: "VP Sales", industry: "Software", employeeCount: 250 },
+        icp: { industries: ["Software"], minEmployees: 50, maxEmployees: 500 },
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(await cache.getById(WORKSPACE, prospectId)).toBeNull();
   });
 
   it("creates a list and bulk-enriches members (§8 user intent trigger)", async () => {

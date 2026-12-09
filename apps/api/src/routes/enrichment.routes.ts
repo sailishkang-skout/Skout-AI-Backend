@@ -17,6 +17,7 @@ import { assertPermission, recordPrivilegedAction } from "@skout/auth";
 import { getCaptureStatus } from "../services/enrichment/capture-ingest.service.js";
 import { exportPeopleRows, PEOPLE_CSV_COLUMNS, toCsv } from "../services/enrichment/research.service.js";
 import { auditEntityId } from "../utils/audit-entity-id.js";
+import { createSearchCacheService } from "../services/search-cache.service.js";
 import { assertReleased, workspaceReleaseAccess } from "../services/enrichment/release-gate.js";
 const {
   companies,
@@ -174,6 +175,12 @@ export async function enrichmentRoutes(app: FastifyInstance) {
       : SCORE_CREDIT_COST;
     try {
       const result = await svc.score(workspaceId, { ...body.prospect }, icp, creditCost);
+      // The prospect drawer caches the detail (score included); drop it so the new score shows.
+      if (body.prospect.prospectId) {
+        await createSearchCacheService(app.config)
+          .invalidateById(workspaceId, body.prospect.prospectId)
+          .catch(() => undefined);
+      }
       
       // Log enrichment capture audit event
       await recordPrivilegedAction(app.db, {
