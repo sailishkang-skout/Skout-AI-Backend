@@ -1,12 +1,44 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./icp.service.js", () => ({
-  getWorkspaceIcp: vi.fn().mockResolvedValue({ industries: ["SaaS"], countries: ["US"], minEmployees: 10 }),
+const icpMock = vi.hoisted(() => ({
+  getWorkspaceIcp: vi.fn(),
+}));
+vi.mock("./icp.service.js", () => icpMock);
+
+const osMock = vi.hoisted(() => ({ aggregateProspects: vi.fn() }));
+vi.mock("@skout/opensearch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@skout/opensearch")>()),
+  aggregateProspects: osMock.aggregateProspects,
 }));
 
-const { buildDataCoverageDisclosure, computeCountryConfidence, createTam } = await import("./tam.service.js");
+const smartListMock = vi.hoisted(() => ({ getProspectFacets: vi.fn(), createSmartList: vi.fn() }));
+vi.mock("./smart-list.service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./smart-list.service.js")>()),
+  getProspectFacets: smartListMock.getProspectFacets,
+  createSmartList: smartListMock.createSmartList,
+}));
+
+const { buildDataCoverageDisclosure, computeCountryConfidence, createTam, mergeGeoSegments } = await import("./tam.service.js");
 
 const ENV = { DEMO_CORPUS_SIZE: 0, OPENSEARCH_URL: undefined } as never;
+const OS_ENV = { DEMO_CORPUS_SIZE: 0, OPENSEARCH_URL: "http://os.test" } as never;
+
+/** Values as stored on staging: seeded codes and captured names side by side. */
+const STAGING_FACETS = {
+  total: 1000,
+  industry: [
+    { value: "Software & SaaS", count: 540 },
+    { value: "Computer Software", count: 127 },
+    { value: "Retail", count: 50 },
+  ],
+  country: [
+    { value: "US", count: 539 },
+    { value: "GB", count: 40 },
+    { value: "United Kingdom", count: 12 },
+    { value: "DE", count: 30 },
+  ],
+  seniority: [{ value: "vp", count: 100 }],
+};
 
 /** Minimal chainable mock covering the select/insert calls createTam+computeCoverage make. */
 function makeDb(activations: { id: string; prospectId: string; companyId: string; snapshot: unknown }[]) {
@@ -45,7 +77,84 @@ function makeDb(activations: { id: string; prospectId: string; companyId: string
   } as any;
 }
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  icpMock.getWorkspaceIcp.mockResolvedValue({ industries: ["SaaS"], countries: ["US"], minEmployees: 10 });
+  smartListMock.getProspectFacets.mockResolvedValue(STAGING_FACETS);
+  osMock.aggregateProspects.mockResolvedValue({ total: 0, segments: [] });
+});
+
+describe("createTam against the live index", () => {
+  it("sends the values the index stores, not the ICP's own words (UK, Software, Founder)", async () => {
+    icpMock.getWorkspaceIcp.mockResolvedValue({
+      industries: ["Software", "SaaS"],
+      countries: ["US", "UK", "DE"],
+      seniorities: ["Founder", "vp"],
+      minEmployees: 11,
+      maxEmployees: 200,
+    });
+    await createTam(makeDb([]), OS_ENV, "ws-1", { name: "EU + NA" });
+
+    const sent = osMock.aggregateProspects.mock.calls[0]![1];
+    expect(sent.countries).toEqual(["US", "GB", "United Kingdom", "DE"]);
+    expect(sent.industries).toEqual(["Software & SaaS", "Computer Software"]);
+    expect(sent.seniorities).toEqual(["founder", "vp"]);
+    expect(sent.minEmployees).toBe(11);
+    expect(sent.maxEmployees).toBe(200);
+  });
+
+  it("resolves a custom filter the same way", async () => {
+    await createTam(makeDb([]), OS_ENV, "ws-1", { name: "UK", filterConfig: { countries: ["UK"] } });
+    expect(osMock.aggregateProspects.mock.calls[0]![1].countries).toEqual(["GB", "United Kingdom"]);
+  });
+
+  it("shows one geography row per country, adding up its stored spellings", async () => {
+    osMock.aggregateProspects.mockResolvedValue({
+      total: 52,
+      segments: [
+        { dimension: "geo", value: "GB", count: 40 },
+        { dimension: "geo", value: "United Kingdom", count: 12 },
+        { dimension: "industry", value: "Software & SaaS", count: 52 },
+      ],
+    });
+    const tam = await createTam(makeDb([]), OS_ENV, "ws-1", { name: "UK", filterConfig: { countries: ["UK"] } });
+    expect(tam.segmentBreakdown.filter((s) => s.dimension === "geo")).toEqual([
+      { dimension: "geo", value: "United Kingdom", count: 52 },
+    ]);
+    expect(tam.countryConfidence).toEqual([
+      { country: "United Kingdom", count: 52, confidence: 0.52, confidenceLabel: "medium" },
+    ]);
+  });
+
+  it("counts captured prospects in the coverage funnel whatever spelling they were saved with", async () => {
+    icpMock.getWorkspaceIcp.mockResolvedValue({ industries: ["Software"], countries: ["UK"] });
+    const db = makeDb([
+      { id: "a1", prospectId: "p1", companyId: "c1", snapshot: { industry: "Computer Software", country: "United Kingdom" } },
+      { id: "a2", prospectId: "p2", companyId: "c2", snapshot: { industry: "software & saas", country: "GB" } },
+      { id: "a3", prospectId: "p3", companyId: "c3", snapshot: { industry: "Computer Software", country: "Germany" } },
+      { id: "a4", prospectId: "p4", companyId: "c4", snapshot: { industry: "Retail", country: "GB" } },
+    ]);
+    const tam = await createTam(db, OS_ENV, "ws-1", { name: "UK software" });
+    expect(tam.coverage.activated).toBe(2);
+  });
+});
+
+describe("mergeGeoSegments", () => {
+  it("leaves values it can't place as they are and keeps other dimensions", () => {
+    expect(
+      mergeGeoSegments([
+        { dimension: "geo", value: "IN", count: 5 },
+        { dimension: "geo", value: "India", count: 3 },
+        { dimension: "geo", value: "unknown", count: 2 },
+        { dimension: "size", value: "11-50", count: 10 },
+      ])
+    ).toEqual([
+      { dimension: "size", value: "11-50", count: 10 },
+      { dimension: "geo", value: "India", count: 8 },
+      { dimension: "geo", value: "unknown", count: 2 },
+    ]);
+  });
+});
 
 describe("createTam", () => {
   it("computes total/segments from the demo corpus and coverage from matching activations", async () => {

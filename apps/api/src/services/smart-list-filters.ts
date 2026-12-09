@@ -59,8 +59,66 @@ function resolveCountries(values: string[], facets: ProspectFacets | null): stri
   return unique(out);
 }
 
+/**
+ * Other words the index uses for the short industry names onboarding and the ICP form offer
+ * ("Software", "SaaS", "Finance", "IT"...). The index stores "Software & SaaS", "Computer Software",
+ * "FinTech", "IT Services and IT Consulting", so the short name on its own matched nothing.
+ */
+const INDUSTRY_SYNONYMS: Record<string, string[]> = {
+  saas: ["software"],
+  software: ["saas"],
+  it: ["information technology"],
+  finance: ["financial", "fintech", "banking"],
+  healthcare: ["health care", "hospital", "hospitals", "medical"],
+  telecom: ["telecommunications"],
+  marketing: ["advertising"],
+  legal: ["law practice", "legal services"],
+  energy: ["utilities", "renewables", "oil and gas"],
+  ecommerce: ["e-commerce", "e commerce"],
+  logistics: ["supply chain", "transportation", "freight"],
+  media: ["entertainment", "broadcast media", "publishing"],
+  hospitality: ["hotels", "travel"],
+};
+
+/** Lowercase, "&" → "and", other punctuation (but not "-") → space, single spaces. */
+function industryWords(v: string): string {
+  return ` ${v.toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9-]+/g, " ").trim().replace(/\s+/g, " ")} `;
+}
+
+/**
+ * A stored industry that means the entered one: the exact stored value when there is one;
+ * otherwise every stored value containing the word (or one of its synonyms) as a whole word.
+ */
+function industryMatches(value: string, stored: FacetValue[]): string[] {
+  const exact = storedMatch(value, stored);
+  if (exact) return [exact];
+  const key = industryWords(value).trim();
+  if (!key) return [];
+  const phrases = [key, ...(INDUSTRY_SYNONYMS[key] ?? [])].map((p) => ` ${p} `);
+  return stored.filter((s) => phrases.some((p) => industryWords(s.value).includes(p))).map((s) => s.value);
+}
+
+/** Does one stored industry (e.g. a captured prospect's) mean one of the entered industries? */
+export function industryInFilter(industry: string, filterValues: string[]): boolean {
+  const candidate = [{ value: industry, count: 0 }];
+  return filterValues.some((v) => industryMatches(v, candidate).length > 0);
+}
+
+/** Does a stored country ("GB", "United Kingdom") mean one of the entered ones ("UK")? */
+export function countryInFilter(country: string, filterValues: string[]): boolean {
+  const key = (v: string) => countryByKey.get(v.trim().toLowerCase())?.[0] ?? v.trim().toLowerCase();
+  const wanted = new Set(filterValues.map(key));
+  return wanted.has(key(country));
+}
+
 function resolveIndustries(values: string[], facets: ProspectFacets | null): string[] {
-  return unique(values.map((v) => (facets ? storedMatch(v, facets.industry) ?? v : v)));
+  if (!facets) return unique(values);
+  return unique(
+    values.flatMap((v) => {
+      const matches = industryMatches(v, facets.industry);
+      return matches.length ? matches : [v];
+    })
+  );
 }
 
 function resolveSeniorities(values: string[]): string[] {
