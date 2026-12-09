@@ -130,6 +130,17 @@ export interface ScoreResult {
 const READINESS = (icp: number, intent: number) =>
   icp >= 75 && intent >= 60 ? "ready" : icp >= 60 ? "warm" : icp >= 40 ? "nurture" : "not_qualified";
 
+/** Plain-language intent explanation; never includes title or industry. */
+function explainIntent(signals: string[], jobPostCount: number): string {
+  if (signals.length === 0 && jobPostCount === 0) return "No buying signals found";
+  const parts: string[] = [];
+  if (signals.length > 0) {
+    parts.push(`${signals.length} signal(s): ${signals.map((s) => s.replace(/_/g, " ")).join(", ")}`);
+  }
+  if (jobPostCount > 0) parts.push(`${jobPostCount} job post(s)`);
+  return parts.join("; ");
+}
+
 /** Shared FitResult -> ScoreResult mapping (rules source; callers overlay AI fields). */
 function toScoreResult(input: ScoreInput, fit: FitResult): ScoreResult {
   const dimensions: Record<string, DimensionScore> = {};
@@ -145,10 +156,11 @@ function toScoreResult(input: ScoreInput, fit: FitResult): ScoreResult {
   if (strongCount > 0) {
     intentScore = Math.min(100, Math.max(intentScore, 50 + 15 * strongCount));
   }
-  dimensions.signals =
-    signals.length > 0
-      ? { score: intentScore, matched: true, explanation: `${signals.length} signal(s): ${signals.join(", ")}` }
-      : { score: 0, matched: false, explanation: "No intent signals detected" };
+  dimensions.signals = {
+    score: signals.length > 0 ? intentScore : 0,
+    matched: signals.length > 0,
+    explanation: explainIntent(signals, input.jobPosts?.length ?? 0),
+  };
 
   const reasons = Object.values(fit.factors)
     .filter((f) => f.counted && f.matched)

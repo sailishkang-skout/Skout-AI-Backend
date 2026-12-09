@@ -560,3 +560,21 @@ describe("scoreProspect — aiServiceUrl plus LLM key", () => {
     expect(mockCreate).toHaveBeenCalledOnce();
   });
 });
+
+describe("scoreLocally intent explanation", () => {
+  it("says no buying signals when there are none", () => {
+    const r = scoreLocally({ ...baseInput, signals: [] }, baseIcp);
+    expect(r.dimensions.signals.explanation).toBe("No buying signals found");
+  });
+  it("lists signals in plain language", () => {
+    const r = scoreLocally({ ...baseInput, signals: ["recent_funding"] }, baseIcp);
+    expect(r.dimensions.signals.explanation).toBe("1 signal(s): recent funding");
+  });
+  it("appends the job post count", () => {
+    const r = scoreLocally(
+      { ...baseInput, signals: ["recent_funding"], jobPosts: [{ title: "SDR" }, { title: "AE" }] },
+      baseIcp,
+    );
+    expect(r.dimensions.signals.explanation).toBe("1 signal(s): recent funding; 2 job post(s)");
+  });
+});
