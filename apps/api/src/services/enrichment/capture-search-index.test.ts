@@ -67,6 +67,48 @@ describe("search", () => {
   });
 });
 
+describe("company size and industry on captured people", () => {
+  it("uses the person's own industry, and the company's size and industry when given", () => {
+    const own = capturedPersonDocument("p-1", "c-1", { fullName: "A", industry: "Computer Software" });
+    expect(own.industry).toBe("Computer Software");
+    expect(own).not.toHaveProperty("employeeCount");
+
+    const withCompany = capturedPersonDocument("p-2", "c-2", { fullName: "B" }, new Date(), { industry: "Retail", employeeCount: 120 });
+    expect(withCompany).toMatchObject({ industry: "Retail", employeeCount: 120 });
+
+    const personWins = capturedPersonDocument("p-3", "c-3", { fullName: "C", industry: "FinTech" }, new Date(), { industry: "Banking", employeeCount: null });
+    expect(personWins.industry).toBe("FinTech");
+    expect(personWins).not.toHaveProperty("employeeCount");
+  });
+
+  it("looks up each person's company in their workspace by domain and indexes its size", async () => {
+    bulkUpsert.mockClear();
+    const people = [
+      { prospectId: "p1", companyId: "c1", workspaceId: "w1", snapshot: { fullName: "Ann", captureSource: "linkedin-public-profile", companyDomain: "acme.io" }, updatedAt: new Date() },
+      { prospectId: "p2", companyId: "c2", workspaceId: "w2", snapshot: { fullName: "Ben", captureSource: "linkedin-public-profile", companyDomain: "acme.io" }, updatedAt: new Date() },
+    ];
+    const companyRows = [
+      { workspaceId: "w1", domain: "acme.io", employeeCount: 45, industry: "Software & SaaS" },
+      { workspaceId: "w2", domain: "acme.io", employeeCount: null, industry: null },
+    ];
+    let peopleServed = false;
+    const peopleChain: Record<string, unknown> = {
+      from: () => peopleChain,
+      where: () => peopleChain,
+      orderBy: () => peopleChain,
+      limit: () => peopleChain,
+      offset: async () => (peopleServed ? [] : ((peopleServed = true), people)),
+    };
+    const companyChain = { from: () => companyChain, where: async () => companyRows };
+    const db = { select: (cols: Record<string, unknown>) => ("employeeCount" in cols ? companyChain : peopleChain) } as never;
+
+    await indexCapturedPeople(db, { url: "https://os.test" } as never, null);
+    const docs = bulkUpsert.mock.calls[0]![1] as Record<string, unknown>[];
+    expect(docs.find((d) => d.prospectId === "p1")).toMatchObject({ employeeCount: 45, industry: "Software & SaaS" });
+    expect(docs.find((d) => d.prospectId === "p2")).not.toHaveProperty("employeeCount");
+  });
+});
+
 describe("indexCapturedPeople (global backfill)", () => {
   const row = (n: number, workspace: string) => ({
     prospectId: `p${n}`,

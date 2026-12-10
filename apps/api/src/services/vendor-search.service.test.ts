@@ -7,6 +7,7 @@ import {
   mergePeople,
   searchVendors, fetchWizaDeepList, wizaDeepMax,
   toProspectDocument,
+  vendorCompanySize,
   vendorProspectId,
 } from "./vendor-search.service.js";
 
@@ -202,5 +203,49 @@ describe("fetchWizaDeepList", () => {
   it("gives up when the list never finishes", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.endsWith("/create_prospect_list") ? json({ data: { id: 1 } }) : json({ data: { status: "queued" } }))));
     await expect(fetchWizaDeepList(env(), { jobTitle: "CTO" }, 100, { pollMs: 1, timeoutMs: 20 })).rejects.toThrow(/timed out/);
+  });
+});
+
+describe("vendor company size", () => {
+  it("keeps a count as a count and a band as a band", () => {
+    expect(vendorCompanySize(50)).toEqual({ employeeCount: 50 });
+    expect(vendorCompanySize("1,200")).toEqual({ employeeCount: 1200 });
+    expect(vendorCompanySize("51-200")).toEqual({ employeeBucket: "51-200" });
+    expect(vendorCompanySize("51 - 200 employees")).toEqual({ employeeBucket: "51-200" });
+    expect(vendorCompanySize("10001+")).toEqual({ employeeBucket: "10001+" });
+    expect(vendorCompanySize(undefined, "11-50")).toEqual({ employeeBucket: "11-50" });
+    expect(vendorCompanySize("", null)).toEqual({});
+    expect(vendorCompanySize("lots")).toEqual({});
+  });
+
+  it("maps ContactOut's company.size and carries size onto the search document", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ profiles: { "https://linkedin.com/in/bob": { full_name: "Bob B", title: "VP", company: { name: "Acme", domain: "acme.com", size: 50 } } } }),
+          { status: 200 }
+        )
+      )
+    );
+    const out = await searchVendors({ ...(env() as object), WIZA_API_KEY: undefined } as never, { jobTitle: "VP" }, 25);
+    expect(out.people[0]).toMatchObject({ fullName: "Bob B", employeeCount: 50 });
+    expect(toProspectDocument(out.people[0]!)).toMatchObject({ employeeCount: 50 });
+  });
+
+  it("maps a Wiza list contact's size band when it has no count", async () => {
+    let polls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/create_prospect_list")) return new Response(JSON.stringify({ data: { id: 9 } }), { status: 200 });
+        if (url.endsWith("/api/lists/9")) return new Response(JSON.stringify({ data: { status: ++polls ? "finished" : "queued" } }), { status: 200 });
+        return new Response(JSON.stringify({ data: [{ full_name: "Ada L", company: "Acme", company_size: null, company_size_range: "51-200" }] }), { status: 200 });
+      })
+    );
+    const people = await fetchWizaDeepList(env(), { jobTitle: "CTO" }, 10, { pollMs: 1 });
+    expect(people[0]).toMatchObject({ employeeBucket: "51-200" });
+    expect(people[0]!.employeeCount).toBeUndefined();
+    expect(toProspectDocument(people[0]!)).toMatchObject({ employeeBucket: "51-200" });
   });
 });

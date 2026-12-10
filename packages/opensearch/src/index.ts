@@ -111,6 +111,8 @@ export interface SearchFilters {
   countries?: string[];
   seniorities?: string[];
   employeeBuckets?: string[];
+  /** Only records with no stored company size (no count and no band). Used for TAM's "Size unknown". */
+  sizeUnknown?: boolean;
   // Company — stage & funding
   companyStage?: string;
   lastFundingRound?: string;
@@ -400,6 +402,59 @@ export function seniorityClause(values: string[]): object {
   return { bool: { should, minimum_should_match: 1 } };
 }
 
+/**
+ * Company-size bands the index stores in `employeeBucket`: the scraper's ("1000+") and Wiza's
+ * ("1001-5000"...). Vendors often give a band and no count, so the size filter matches on both.
+ */
+const EMPLOYEE_BUCKETS = ["1-10", "11-50", "51-200", "201-500", "501-1000", "1000+", "1001-5000", "5001-10000", "10001+"];
+
+/** "51-200" → [51, 200], "1000+" → [1000, ∞]; anything else → undefined. */
+function bucketRange(label: string): [number, number] | undefined {
+  const band = label.match(/^(\d+)\s*-\s*(\d+)$/);
+  if (band) return [Number(band[1]), Number(band[2])];
+  const open = label.match(/^(\d+)\+$/);
+  return open ? [Number(open[1]), Infinity] : undefined;
+}
+
+/** The stored size bands that overlap [min, max] at all. */
+export function employeeBucketsOverlapping(min: number | undefined, max: number | undefined): string[] {
+  return EMPLOYEE_BUCKETS.filter((label) => {
+    const [lo, hi] = bucketRange(label)!;
+    return (max == null || lo <= max) && (min == null || hi >= min);
+  });
+}
+
+/**
+ * Size filter: the stored employee count is in range, or there is no count and the stored size
+ * band overlaps the range. Records with neither are left out (see `sizeUnknown`).
+ */
+export function employeeSizeClause(min: number | undefined, max: number | undefined): object {
+  const range = {
+    range: {
+      employeeCount: {
+        ...(min != null ? { gte: min } : {}),
+        ...(max != null ? { lte: max } : {}),
+      },
+    },
+  };
+  const buckets = employeeBucketsOverlapping(min, max);
+  if (!buckets.length) return range;
+  return {
+    bool: {
+      should: [
+        range,
+        {
+          bool: {
+            must_not: [{ exists: { field: "employeeCount" } }],
+            filter: [{ terms: { "employeeBucket.keyword": buckets } }],
+          },
+        },
+      ],
+      minimum_should_match: 1,
+    },
+  };
+}
+
 /** Build OpenSearch query from product filters + free-text query. */
 export function buildSearchQuery(filters: SearchFilters, page = 1, pageSize = 25, idField = "prospectId") {
   const must: object[] = [];
@@ -483,14 +538,10 @@ export function buildSearchQuery(filters: SearchFilters, page = 1, pageSize = 25
   if (filters.state?.trim()) filter.push({ term: { state: filters.state.trim() } });
   if (filters.city?.trim())  filter.push({ match: { city: filters.city.trim() } });
   if (filters.minEmployees != null || filters.maxEmployees != null) {
-    filter.push({
-      range: {
-        employeeCount: {
-          ...(filters.minEmployees != null ? { gte: filters.minEmployees } : {}),
-          ...(filters.maxEmployees != null ? { lte: filters.maxEmployees } : {}),
-        },
-      },
-    });
+    filter.push(employeeSizeClause(filters.minEmployees, filters.maxEmployees));
+  }
+  if (filters.sizeUnknown) {
+    filter.push({ bool: { must_not: [{ exists: { field: "employeeCount" } }, { exists: { field: "employeeBucket" } }] } });
   }
 
   // Company — stage & funding
@@ -605,24 +656,46 @@ export async function aggregateProspects(cfg: OpenSearchConfig, filters: SearchF
     query,
     aggs: {
       industry: { terms: { field: "industry", size: MAX_BUCKETS, missing: "unknown" } },
+      // Size: the band a stored employee count falls in, and the stored band only for records
+      // with no count (vendors often give a band and no count). Bands match toEmployeeBucket.
+      size_count: {
+        range: {
+          field: "employeeCount",
+          ranges: [
+            { key: "1-10", from: 1, to: 11 },
+            { key: "11-50", from: 11, to: 51 },
+            { key: "51-200", from: 51, to: 201 },
+            { key: "201-500", from: 201, to: 501 },
+            { key: "501-1000", from: 501, to: 1001 },
+            { key: "1000+", from: 1001 },
+          ],
+        },
+      },
       // Bonsai dynamic mapping stored employeeBucket as text + `.keyword`; aggregating
       // on the text field 400s. `.keyword` works there and on indexes we create.
-      size: { terms: { field: "employeeBucket.keyword", size: MAX_BUCKETS, missing: "unknown" } },
+      size_band: {
+        filter: { bool: { must_not: [{ exists: { field: "employeeCount" } }] } },
+        aggs: { bands: { terms: { field: "employeeBucket.keyword", size: MAX_BUCKETS, missing: "unknown" } } },
+      },
       geo: { terms: { field: "country", size: MAX_BUCKETS, missing: "unknown" } },
     },
   };
 
+  type Buckets = { buckets: { key: string; doc_count: number }[] };
   const res = await osFetch<{
     hits: { total: { value: number } };
-    aggregations: Record<"industry" | "size" | "geo", { buckets: { key: string; doc_count: number }[] }>;
+    aggregations: Record<"industry" | "geo" | "size_count", Buckets> & { size_band?: { bands?: Buckets } };
   }>(cfg, `/${index}/_search`, { method: "POST", body: JSON.stringify(body) });
 
-  const segments: SegmentBucket[] = [];
-  for (const dimension of ["industry", "size", "geo"] as const) {
-    for (const bucket of res.aggregations[dimension]?.buckets ?? []) {
-      segments.push({ dimension, value: bucket.key, count: bucket.doc_count });
-    }
+  const sizes = new Map<string, number>();
+  for (const bucket of [...(res.aggregations.size_count?.buckets ?? []), ...(res.aggregations.size_band?.bands?.buckets ?? [])]) {
+    if (bucket.doc_count > 0) sizes.set(bucket.key, (sizes.get(bucket.key) ?? 0) + bucket.doc_count);
   }
+
+  const segments: SegmentBucket[] = [];
+  for (const bucket of res.aggregations.industry?.buckets ?? []) segments.push({ dimension: "industry", value: bucket.key, count: bucket.doc_count });
+  for (const [value, count] of sizes) segments.push({ dimension: "size", value, count });
+  for (const bucket of res.aggregations.geo?.buckets ?? []) segments.push({ dimension: "geo", value: bucket.key, count: bucket.doc_count });
 
   return { total: res.hits.total.value, segments };
 }

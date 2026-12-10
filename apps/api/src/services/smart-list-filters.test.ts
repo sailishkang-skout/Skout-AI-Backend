@@ -94,9 +94,32 @@ describe("resolveSmartListFilters", () => {
     expect(resolveSmartListFilters({ industries: ["Marketing"] }, wide).industries).toEqual(["Digital Marketing"]);
   });
 
-  it("uses only the exact stored industry when there is one", () => {
-    const withSoftware: ProspectFacets = { ...facets, industry: [...facets.industry, { value: "Software", count: 3 }] };
-    expect(resolveSmartListFilters({ industries: ["software"] }, withSoftware).industries).toEqual(["Software"]);
+  it("keeps the wider industries when a few records also store the short word exactly", () => {
+    // Staging: one stray "SaaS" record and 16 "Retail" ones must not hide the 1,235 that mean the same.
+    const staging: ProspectFacets = {
+      ...facets,
+      industry: [
+        ...facets.industry,
+        { value: "Retail & E-Commerce", count: 531 },
+        { value: "Retail", count: 16 },
+        { value: "Software", count: 3 },
+        { value: "SaaS", count: 1 },
+      ],
+    };
+    expect(resolveSmartListFilters({ industries: ["SaaS", "Retail"] }, staging).industries).toEqual([
+      "SaaS",
+      "Software & SaaS",
+      "Computer Software",
+      "Software",
+      "Retail",
+      "Retail & E-Commerce",
+    ]);
+    expect(resolveSmartListFilters({ industries: ["software"] }, staging).industries).toEqual([
+      "Software",
+      "Software & SaaS",
+      "Computer Software",
+      "SaaS",
+    ]);
   });
 
   it("leaves unrelated filters, including free-text query, untouched", () => {

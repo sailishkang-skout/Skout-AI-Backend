@@ -5,11 +5,13 @@ import {
   aggregateDemoCorpus,
   aggregateProspects,
   buildDemoCorpus,
+  countProspects,
   type OpenSearchConfig,
   type ProspectDocument,
   type SearchFilters,
   type SegmentBucket,
 } from "@skout/opensearch";
+import { normalizeSeniority } from "@skout/shared";
 import type { Env } from "../config/env.js";
 import { HttpError } from "../utils/http.js";
 import { getWorkspaceIcp } from "./icp.service.js";
@@ -159,11 +161,20 @@ function icpToFilterConfig(icp: { industries?: string[]; countries?: string[]; s
   };
 }
 
+/** Seniorities that also count as C-Level: at the small companies most ICPs target, the founder or CEO is the executive buyer. */
+const C_LEVEL_ALSO = ["ceo", "founder", "co_founder"];
+
+function widenSeniorities(values: string[] | undefined): string[] | undefined {
+  if (!values?.length) return values;
+  const out = values.flatMap((v) => (normalizeSeniority(v) === "c_level" ? [v, ...C_LEVEL_ALSO] : [v]));
+  return [...new Set(out)];
+}
+
 function toSearchFilters(cfg: TamFilterConfig): SearchFilters {
   return {
     industries: cfg.industries,
     countries: cfg.countries,
-    seniorities: cfg.seniorities,
+    seniorities: widenSeniorities(cfg.seniorities),
     minEmployees: cfg.minEmployees,
     maxEmployees: cfg.maxEmployees,
   };
@@ -201,18 +212,34 @@ export function mergeGeoSegments(segments: SegmentBucket[]): SegmentBucket[] {
   return [...others, ...merged];
 }
 
+/** Segment label for records with no stored company size; never part of the TAM total. */
+export const SIZE_UNKNOWN = "Size unknown";
+
 async function runAggregate(env: Env, entered: SearchFilters): Promise<{ total: number; segments: SegmentBucket[]; source: TamDataSource }> {
   const cfg = osConfig(env);
   // Same resolution smart lists and drill-ins get: the ICP says "UK" and "Software", the index
   // stores "GB"/"United Kingdom" and "Software & SaaS"; exact terms would silently match nothing.
   const filters = resolveSmartListFilters(entered, cfg ? await getProspectFacets(cfg) : null);
+  // Most indexed prospects have no company size (vendor search rarely returns one), so a size
+  // filter drops them. They are not counted, but shown as their own segment so the gap is visible.
+  const sized = filters.minEmployees != null || filters.maxEmployees != null;
+  const { minEmployees: _min, maxEmployees: _max, ...withoutSize } = filters;
+  const unknownFilters: SearchFilters = { ...withoutSize, sizeUnknown: true };
+  const withUnknown = (segments: SegmentBucket[], unknown: number): SegmentBucket[] =>
+    sized && unknown > 0 ? [...segments, { dimension: "size", value: SIZE_UNKNOWN, count: unknown }] : segments;
+
   if (!cfg) {
-    const result = aggregateDemoCorpus(demoCorpus(env), filters);
-    return { total: result.total, segments: mergeGeoSegments(result.segments), source: "demo_corpus" };
+    const corpus = demoCorpus(env);
+    const result = aggregateDemoCorpus(corpus, filters);
+    const unknown = sized ? aggregateDemoCorpus(corpus, unknownFilters).total : 0;
+    return { total: result.total, segments: withUnknown(mergeGeoSegments(result.segments), unknown), source: "demo_corpus" };
   }
   try {
-    const result = await aggregateProspects(cfg, filters);
-    return { total: result.total, segments: mergeGeoSegments(result.segments), source: "opensearch" };
+    const [result, unknown] = await Promise.all([
+      aggregateProspects(cfg, filters),
+      sized ? countProspects(cfg, unknownFilters) : Promise.resolve(0),
+    ]);
+    return { total: result.total, segments: withUnknown(mergeGeoSegments(result.segments), unknown), source: "opensearch" };
   } catch (err) {
     // aggregateProspects/osFetch throws a plain Error on any non-2xx OpenSearch response
     // (missing index, bad field mapping, auth) — left as-is it becomes an opaque 500 with no

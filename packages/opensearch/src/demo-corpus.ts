@@ -295,6 +295,9 @@ export function filterDemoCorpus(
   if (filters.maxEmployees != null) {
     result = result.filter((d) => (d.employeeCount ?? 0) <= filters.maxEmployees!);
   }
+  if (filters.sizeUnknown) {
+    result = result.filter((d) => d.employeeCount == null && !d.employeeBucket);
+  }
 
   // Company — stage & funding
   if (filters.companyStage) {
