@@ -12,7 +12,8 @@ function apiRoot(baseUrl: string): string {
   return baseUrl.replace(/\/v1\/?$/, "").replace(/\/$/, "");
 }
 
-function bareDomain(domain: string): string {
+/** "https://www.Acme.com/x" → "acme.com". */
+export function bareDomain(domain: string): string {
   return (domain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split(/[/?#:]/)[0] ?? "").trim();
 }
 
@@ -30,7 +31,7 @@ export function normalizeEmployeeRange(range: string | undefined | null): string
 }
 
 /** An approximate count for a band (its midpoint, or the floor of an open band), for ICP scoring. */
-function approximateCount(band: string | undefined): number | undefined {
+export function approximateCount(band: string | undefined): number | undefined {
   if (!band) return undefined;
   const open = band.match(/^(\d+)\+$/);
   if (open) return Number(open[1]);

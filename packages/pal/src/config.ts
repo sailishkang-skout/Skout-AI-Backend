@@ -6,12 +6,12 @@ import { PeopleDataLabsFirmographics } from "./adapters/peopledatalabs.js";
 import { RevenueBaseFirmographics } from "./adapters/revenuebase.js";
 import { ExploriumFirmographics } from "./adapters/explorium.js";
 import { CoresignalFirmographics } from "./adapters/coresignal.js";
-import { DatagmaPhone } from "./adapters/datagma.js";
+import { DatagmaEmailFinder, DatagmaFirmographics, DatagmaPhone } from "./adapters/datagma.js";
 import { KasprPhone } from "./adapters/kaspr.js";
 import { LushaPhone } from "./adapters/lusha.js";
 import { ContactOutPhone } from "./adapters/contactout.js";
 import { CognismPhone } from "./adapters/cognism.js";
-import { WizaEmailFinder, WizaPhone } from "./adapters/wiza.js";
+import { WizaEmailFinder, WizaFirmographics, WizaPhone } from "./adapters/wiza.js";
 import {
   StubEmailFinder,
   StubEmailVerifier,
@@ -58,6 +58,14 @@ export interface PalConfig {
   cognismBaseUrl?: string;
   wizaBaseUrl?: string;
 
+  /**
+   * What one successful call costs us, keyed "provider:operation" (e.g. "wiza:fetchCompany"), in
+   * any consistent unit (the API passes USD millionths from PROVIDER_UNIT_COSTS_JSON). Each
+   * waterfall is tried cheapest first; providers with no known cost keep their default order after
+   * the priced ones. The first provider that answers ends the waterfall, so one lookup is billed once.
+   */
+  unitCosts?: Record<string, number>;
+
   requestTimeoutMs?: number;
 }
 
@@ -87,7 +95,18 @@ export function createRegistryWithByok(
       withCredential(new HunterEmailFinder(platformCfg.hunterApiKey, platformCfg.hunterBaseUrl, t), "platform")
     );
   }
-  // Wiza reveal runs after Hunter: it is slower (async) and billed per reveal.
+  // Datagma runs next: fast, verifies the address itself, and does not bill a catch-all guess.
+  if (isLiveApiKey(workspaceCfg.datagmaApiKey)) {
+    emailFinders.push(
+      withCredential(new DatagmaEmailFinder(workspaceCfg.datagmaApiKey, platformCfg.datagmaBaseUrl, t), "workspace")
+    );
+  }
+  if (isLiveApiKey(platformCfg.datagmaApiKey)) {
+    emailFinders.push(
+      withCredential(new DatagmaEmailFinder(platformCfg.datagmaApiKey, platformCfg.datagmaBaseUrl, t), "platform")
+    );
+  }
+  // Wiza reveal runs last: it is slower (async) and billed per reveal.
   if (isLiveApiKey(workspaceCfg.wizaApiKey)) {
     emailFinders.push(
       withCredential(new WizaEmailFinder(workspaceCfg.wizaApiKey, platformCfg.wizaBaseUrl, t), "workspace")
@@ -156,11 +175,20 @@ export function createRegistryWithByok(
     if (isLiveApiKey(platformKey)) firmographics.push(withCredential(factory(platformKey), "platform"));
   };
 
-  addFirmographics(workspaceCfg.pdlApiKey, platformCfg.pdlApiKey, (key) =>
-    new PeopleDataLabsFirmographics(key, platformCfg.pdlBaseUrl, t)
-  );
+  // Waterfall: the first provider that knows the company answers and the rest are not called,
+  // so one lookup is billed by one provider. RevenueBase bills only a match; Wiza bills 2 credits
+  // only when it finds the company.
   addFirmographics(workspaceCfg.revenueBaseApiKey, platformCfg.revenueBaseApiKey, (key) =>
     new RevenueBaseFirmographics(key, platformCfg.revenueBaseBaseUrl, t)
+  );
+  addFirmographics(workspaceCfg.wizaApiKey, platformCfg.wizaApiKey, (key) =>
+    new WizaFirmographics(key, platformCfg.wizaBaseUrl, t)
+  );
+  addFirmographics(workspaceCfg.datagmaApiKey, platformCfg.datagmaApiKey, (key) =>
+    new DatagmaFirmographics(key, platformCfg.datagmaBaseUrl, t)
+  );
+  addFirmographics(workspaceCfg.pdlApiKey, platformCfg.pdlApiKey, (key) =>
+    new PeopleDataLabsFirmographics(key, platformCfg.pdlBaseUrl, t)
   );
   addFirmographics(workspaceCfg.exploriumApiKey, platformCfg.exploriumApiKey, (key) =>
     new ExploriumFirmographics(key, platformCfg.exploriumBaseUrl, t)
@@ -200,7 +228,37 @@ export function createRegistryWithByok(
   );
   if (phone.length === 0) phone.push(new StubPhoneProvider());
 
-  return { firmographics, emailFinders, emailVerifiers, phone };
+  const costs = platformCfg.unitCosts ?? workspaceCfg.unitCosts;
+  return {
+    firmographics: cheapestFirst(firmographics, "fetchCompany", costs),
+    emailFinders: cheapestFirst(emailFinders, "findEmail", costs),
+    emailVerifiers: cheapestFirst(emailVerifiers, "verify", costs),
+    phone: cheapestFirst(phone, "fetchPhone", costs),
+  };
+}
+
+/**
+ * Order one waterfall by what a successful call costs. A workspace's own key (it pays, not us)
+ * stays ahead of platform keys; within each group priced providers come first, cheapest first,
+ * and unpriced ones keep their default order. Stable, so equal costs keep the default order.
+ */
+export function cheapestFirst<T extends { name: string; credentialSource?: CredentialSource }>(
+  providers: T[],
+  operation: string,
+  costs: Record<string, number> | undefined
+): T[] {
+  if (!costs || !Object.keys(costs).length) return providers;
+  const lookup = new Map(Object.entries(costs).map(([k, v]) => [k.toLowerCase(), v]));
+  const costOf = (p: T) => lookup.get(`${p.name}:${operation}`.toLowerCase());
+  return providers
+    .map((p, i) => ({ p, i, own: p.credentialSource === "workspace" ? 0 : 1, cost: costOf(p) }))
+    .sort((a, b) =>
+      a.own - b.own ||
+      (a.cost === undefined ? 1 : 0) - (b.cost === undefined ? 1 : 0) ||
+      (a.cost ?? 0) - (b.cost ?? 0) ||
+      a.i - b.i
+    )
+    .map((x) => x.p);
 }
 
 /** Build registry — live adapters when keys present, stub fallback otherwise. */

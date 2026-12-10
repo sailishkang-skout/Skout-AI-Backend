@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createRegistryFromConfig, hasLiveProviders } from "./config.js";
+import { createRegistryFromConfig, createRegistryWithByok, hasLiveProviders } from "./config.js";
 
 describe("createRegistryFromConfig", () => {
   it("falls back to stub adapters when no keys are set", () => {
@@ -24,16 +24,48 @@ describe("createRegistryFromConfig", () => {
       coresignalApiKey: "c",
       cognismApiKey: "g",
     });
-    expect(reg.emailFinders[0].name).toBe("hunter");
+    expect(reg.emailFinders.map((f) => f.name)).toEqual(["hunter", "datagma"]);
     expect(reg.emailVerifiers.map((v) => v.name)).toEqual(["millionverifier", "zerobounce"]);
     expect(reg.firmographics.map((f) => f.name)).toEqual([
-      "peopledatalabs",
       "revenuebase",
+      "datagma",
+      "peopledatalabs",
       "explorium",
       "coresignal",
     ]);
     expect(reg.phone.map((p) => p.name)).toEqual(["datagma", "contactout", "cognism"]);
     expect(hasLiveProviders({ hunterApiKey: "h" })).toBe(true);
+  });
+
+  it("orders the company and email waterfalls RevenueBase → Wiza → Datagma and Hunter → Datagma → Wiza", () => {
+    const reg = createRegistryFromConfig({ revenueBaseApiKey: "r", wizaApiKey: "w", datagmaApiKey: "d", hunterApiKey: "h" });
+    expect(reg.firmographics.map((f) => f.name)).toEqual(["revenuebase", "wiza", "datagma"]);
+    expect(reg.emailFinders.map((f) => f.name)).toEqual(["hunter", "datagma", "wiza"]);
+  });
+
+  it("tries the cheapest provider first from the configured unit costs", () => {
+    const reg = createRegistryFromConfig({
+      revenueBaseApiKey: "r",
+      wizaApiKey: "w",
+      datagmaApiKey: "d",
+      hunterApiKey: "h",
+      unitCosts: { "datagma:fetchCompany": 10_000, "wiza:fetchCompany": 40_000, "revenuebase:fetchCompany": 25_000, "datagma:findEmail": 20_000, "wiza:findEmail": 50_000 },
+    });
+    expect(reg.firmographics.map((f) => f.name)).toEqual(["datagma", "revenuebase", "wiza"]);
+    // Hunter has no price configured, so it goes after the priced finders.
+    expect(reg.emailFinders.map((f) => f.name)).toEqual(["datagma", "wiza", "hunter"]);
+  });
+
+  it("keeps a workspace's own key ahead of cheaper platform providers", () => {
+    const reg = createRegistryWithByok(
+      { datagmaApiKey: "d", wizaApiKey: "w", unitCosts: { "datagma:fetchCompany": 1, "wiza:fetchCompany": 100 } },
+      { wizaApiKey: "own" }
+    );
+    expect(reg.firmographics.map((f) => [f.name, (f as { credentialSource?: string }).credentialSource])).toEqual([
+      ["wiza", "workspace"],
+      ["datagma", "platform"],
+      ["wiza", "platform"],
+    ]);
   });
 
   it("uses the Hunter verifier only when no dedicated verifier key is set", () => {

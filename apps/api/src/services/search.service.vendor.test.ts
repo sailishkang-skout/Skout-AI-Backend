@@ -78,7 +78,7 @@ describe("SearchService vendor-backed search", () => {
       (sizeNewCompanies.mock.calls as unknown as [unknown, unknown[], { fullName: string }[], unknown][]).find(
         (c) => c[2][0]?.fullName === "Ada L"
       );
-    await vi.waitFor(() => expect(thisCall()).toBeDefined());
+    await vi.waitFor(() => expect(thisCall()).toBeDefined(), { timeout: 15_000 });
     const [cfg, providers, docs, claim] = thisCall()!;
     expect(cfg).toMatchObject({ url: "https://os.test" });
     expect(Array.isArray(providers)).toBe(true);

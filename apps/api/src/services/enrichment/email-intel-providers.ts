@@ -31,7 +31,7 @@ import {
 type EmailIntelConfig = Pick<
   Env,
   "EMAIL_INTEL_SERVICE_URL" | "EMAIL_INTEL_TIMEOUT_MS" | "EMAIL_INTEL_DISCOVER_TIMEOUT_MS"
->;
+> & { EMAIL_INTEL_ENABLED?: Env["EMAIL_INTEL_ENABLED"] };
 
 /*
  * Circuit breaker. email-intel sits first in both waterfalls, so when it is down every lookup
@@ -198,7 +198,8 @@ export class EmailIntelFinder implements EmailFinder {
 }
 
 /**
- * Put email-intel first in the engine's finder and verifier waterfalls when it is configured.
+ * Put email-intel first in the engine's finder and verifier waterfalls when it is configured and
+ * switched on (EMAIL_INTEL_ENABLED="true").
  * Mutates and returns the registry. Existing providers stay behind it as fallbacks.
  */
 export function withEmailIntel(registry: ProviderRegistry, config: Env): ProviderRegistry {

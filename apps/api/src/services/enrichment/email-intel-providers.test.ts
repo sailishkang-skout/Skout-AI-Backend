@@ -8,7 +8,7 @@ import {
   withEmailIntel,
 } from "./email-intel-providers.js";
 
-const cfg = { EMAIL_INTEL_SERVICE_URL: "https://ei.test", EMAIL_INTEL_TIMEOUT_MS: 1000, EMAIL_INTEL_DISCOVER_TIMEOUT_MS: 1000 };
+const cfg = { EMAIL_INTEL_ENABLED: "true" as const, EMAIL_INTEL_SERVICE_URL: "https://ei.test", EMAIL_INTEL_TIMEOUT_MS: 1000, EMAIL_INTEL_DISCOVER_TIMEOUT_MS: 1000 };
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
 const verifyBody = (status: string, extra: Record<string, unknown> = {}) => ({
   success: true,
@@ -90,7 +90,15 @@ describe("EmailIntelFinder", () => {
 });
 
 describe("withEmailIntel", () => {
-  it("puts email-intel first when configured, keeping existing providers as fallbacks", () => {
+  it("stays out of the waterfalls unless EMAIL_INTEL_ENABLED is \"true\" (no SMTP egress yet)", () => {
+    for (const flag of [undefined, "false"]) {
+      const reg = withEmailIntel(createStubRegistry(), { ...cfg, EMAIL_INTEL_ENABLED: flag } as never);
+      expect(reg.emailFinders.map((f) => f.name)).not.toContain("email-intel");
+      expect(reg.emailVerifiers.map((v) => v.name)).not.toContain("email-intel");
+    }
+  });
+
+  it("puts email-intel first when switched on and configured, keeping existing providers as fallbacks", () => {
     const reg = withEmailIntel(createStubRegistry(), cfg as never);
     expect(reg.emailFinders[0]!.name).toBe("email-intel");
     expect(reg.emailVerifiers[0]!.name).toBe("email-intel");
@@ -100,7 +108,9 @@ describe("withEmailIntel", () => {
   it("leaves the registry untouched when email-intel is not configured", () => {
     const base = createStubRegistry();
     const before = base.emailFinders.length;
-    expect(withEmailIntel(base, { ...cfg, EMAIL_INTEL_SERVICE_URL: undefined } as never).emailFinders).toHaveLength(before);
+    expect(
+      withEmailIntel(base, { ...cfg, EMAIL_INTEL_SERVICE_URL: undefined } as never).emailFinders
+    ).toHaveLength(before);
   });
 });
 

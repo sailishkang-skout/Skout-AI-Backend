@@ -137,6 +137,15 @@ describe("sizeNewCompanies (vendor results, right after they are indexed)", () =
     expect(out).toEqual({ looked: 1, sized: 1 });
   });
 
+  it("stops at the first provider that knows the company, even without a size, so only one bills", async () => {
+    const a = provider("revenuebase", { "acme.com": { companyName: "Acme" } });
+    const b = provider("wiza", { "acme.com": { employeeRange: "11-50" } });
+    const out = await sizeNewCompanies(cfg, [a, b], [doc("acme.com")], claimAll);
+    expect(b.fetchCompany).not.toHaveBeenCalled();
+    expect(os.setCompanyFirmographics).not.toHaveBeenCalled();
+    expect(out).toEqual({ looked: 1, sized: 0 });
+  });
+
   it("caps how many companies one search can look up", async () => {
     const p = provider("revenuebase", {});
     const docs = Array.from({ length: 40 }, (_, i) => doc(`co${i}.com`));

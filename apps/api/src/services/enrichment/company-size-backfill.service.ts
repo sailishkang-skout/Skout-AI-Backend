@@ -85,9 +85,11 @@ export async function backfillCompanySizes(
         const company = await provider.fetchCompany(domain);
         errorsInARow.set(provider.name, 0);
         everAnswered.add(provider.name);
-        const size = sizeOf(company);
-        if (size) {
-          found = { ...size, provider: provider.name };
+        // The first provider that knows the company ends the lookup, size or not: asking the next
+        // one too would bill a second provider for the same company.
+        if (company) {
+          const size = sizeOf(company);
+          if (size) found = { ...size, provider: provider.name };
           break;
         }
       } catch (err) {
@@ -154,15 +156,20 @@ export async function sizeNewCompanies(
     if (!(await claim(domain))) continue;
     out.looked++;
     for (const provider of live) {
-      let size: ReturnType<typeof sizeOf> = null;
+      let company: CompanyData | null = null;
       try {
-        size = sizeOf(await provider.fetchCompany(domain));
+        company = await provider.fetchCompany(domain);
       } catch (err) {
         log.warn("company lookup failed", { provider: provider.name, domain, err });
+        continue;
       }
-      if (!size) continue;
-      await setCompanyFirmographics(cfg, domain, size);
-      out.sized++;
+      if (!company) continue;
+      // First provider that knows the company ends it, size or not: one company, one bill.
+      const size = sizeOf(company);
+      if (size) {
+        await setCompanyFirmographics(cfg, domain, size);
+        out.sized++;
+      }
       break;
     }
   }
