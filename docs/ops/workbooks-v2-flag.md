@@ -33,7 +33,7 @@ Customers cannot grant it to themselves: `feature.*` entitlements are platform-m
 |---|---|
 | Rows per workbook | 10,000 without an own grant; a workspace's `workbooks.row_limit` overrides it |
 | Old workbooks | unchanged and writable; only an own grant archives them |
-| Credit-spending runs | refused in production until `WORKBOOK_CREDIT_HOLDS=shared` (billing owner's approval), and the app says so beforehand |
+| Credit-spending runs | refused in production until the GitHub environment variable `WORKBOOK_CREDIT_HOLDS` is set to exactly `shared` and a deploy has run (billing owner's approval: `../api/workbooks-v2-billing.md`). The app says so beforehand, and the person sees "Running columns is not available yet" if they try |
 | **Switch off one workspace** | `PUT …/features { "features": { "workbooks_v2": false } }`: removes any grant and blocks it. Within 30 seconds, no deploy |
 | Block or unblock only | `{ "features": {}, "block_workbooks_v2_beta": true }` (or `false`) |
 | Switch off for everyone | **revert the code and deploy**. There is no setting for it |

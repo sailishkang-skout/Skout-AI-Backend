@@ -12,6 +12,8 @@ Sources: `workbook-prd.docx` and `workbook-tasks.docx` (read in full), backend `
 
 **Everything is local.** Nothing was deployed or enabled for a workspace. No paid provider or real CRM was called; Pipedrive and HubSpot pushes were tested against stand-ins.
 
+> **Read [`workbooks-v2-live-verification.md`](workbooks-v2-live-verification.md) first (10 December).** Workbooks is deployed to every workspace, deleting rows and columns now has a way to reach it, and the customer-facing "V2" and "beta" names are gone. Running a column that spends Data Credits is still refused in production until the billing owner switches it on.
+
 ## Verification pass, 7 December
 
 **Since this report was written**, backend #380, #381, #382, #384–#387 and #389 and frontend #208 and #210–#214 have been merged into `develop`. Sections 2 to 6 below describe 4 December; read "open" and "not merged" there accordingly. Nothing has been deployed: staging deploys fail on a missing secret (`API_KEY_ENCRYPTION_KEY`).

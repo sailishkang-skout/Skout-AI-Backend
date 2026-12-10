@@ -63,6 +63,20 @@ export async function teamRoutes(app: FastifyInstance) {
     }
   );
 
+  // PUT /team/members/:userId/enrichment-run — let one member run workbook columns, or take it back (owner/admin)
+  app.put<{ Params: { userId: string }; Body: { allowed?: unknown } }>(
+    "/team/members/:userId/enrichment-run",
+    async (request, reply) => {
+      if (!request.workspaceId || !request.userId) return reply.code(401).send(errorResponse("Unauthorized", 401));
+      if (!UUID.test(request.params.userId)) return reply.code(404).send(errorResponse("Member not found.", 404));
+      const { allowed } = request.body ?? {};
+      if (typeof allowed !== "boolean") return reply.code(422).send(errorResponse("allowed must be true or false.", 422));
+      await shadowCheckTeamManage(request.workspaceId, request.userId, "set-member-enrichment-run");
+      const updated = await teamSvc().setMemberEnrichmentRun(request.workspaceId, request.params.userId, allowed, request.userId, request.role);
+      return reply.send({ data: updated });
+    }
+  );
+
   // POST /team/transfer-ownership — hand the workspace to another member; the caller becomes admin (owner only)
   app.post<{ Body: { toUserId?: string } }>("/team/transfer-ownership", async (request, reply) => {
     if (!request.workspaceId || !request.userId) return reply.code(401).send(errorResponse("Unauthorized", 401));

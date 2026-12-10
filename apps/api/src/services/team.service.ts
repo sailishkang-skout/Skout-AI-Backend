@@ -10,6 +10,10 @@ import { getCustomerSubscription } from "./cops-subscriptions.service.js";
 
 const log = createLogger("team.service");
 
+/** Running workbook columns and pushing to a CRM: the one permission that spends Data Credits (PRD WB-2). */
+export const ENRICHMENT_RUN = "enrichment.run";
+export const ENRICHMENT_RUNNER_ROLE_KEY = "enrichment_runner";
+
 /** A Drizzle handle: the pool or a transaction on it. */
 export type DbOrTx = Db | Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -147,6 +151,13 @@ export function createTeamService(db: Db) {
           // A session starts at sign-in and is touched on every token refresh.
           lastLoginAt: sql<Date | string | null>`(select max(s.created_at) from auth_sessions s where s.user_id = ${schema.users.id})`,
           lastActiveAt: sql<Date | string | null>`(select max(s.last_used_at) from auth_sessions s where s.user_id = ${schema.users.id})`,
+          // Granted by their own role (Owner, Admin) or beside it, per member (PRD WB-2).
+          runsEnrichment: sql<boolean>`EXISTS (
+            SELECT 1 FROM workspace_member_roles mr
+            JOIN role_permissions rp ON rp.role_id = mr.role_id
+            WHERE mr.workspace_id = ${schema.workspaceMembers.workspaceId}
+              AND mr.user_id = ${schema.workspaceMembers.userId}
+              AND rp.permission_key = ${ENRICHMENT_RUN})`,
         })
         .from(schema.workspaceMembers)
         .innerJoin(schema.users, eq(schema.users.id, schema.workspaceMembers.userId))
@@ -162,6 +173,9 @@ export function createTeamService(db: Db) {
         status: r.status === "active" ? ("active" as const) : ("deactivated" as const),
         lastLoginAt: iso(r.lastLoginAt),
         lastActiveAt: iso(r.lastActiveAt),
+        canRunEnrichment: Boolean(r.runsEnrichment),
+        // An Owner or Admin always has it; only a member's can be switched.
+        canChangeRunEnrichment: r.role === "member",
       }));
     },
 
@@ -393,6 +407,57 @@ export function createTeamService(db: Db) {
       });
 
       return { workspaceId: invite.workspaceId, role: invite.role as WorkspaceRole };
+    },
+
+    /**
+     * Lets one member run workbook columns and push to a CRM, or takes it back (PRD WB-2). It is granted beside the
+     * member's own role, so changing their role later leaves it alone. Owners and Admins already hold it through
+     * their role and are refused here, so nobody is given a grant that does nothing and cannot be taken back.
+     */
+    async setMemberEnrichmentRun(
+      workspaceId: string,
+      targetUserId: string,
+      allowed: boolean,
+      requestingUserId: string,
+      requestingRole: string | undefined
+    ) {
+      requireMinRole(requestingRole, "owner", "admin");
+      if (targetUserId === requestingUserId) throw new HttpError("You cannot change your own access.", 400);
+
+      const [target] = await db
+        .select({ role: schema.workspaceMembers.role })
+        .from(schema.workspaceMembers)
+        .where(scopedTo(schema.workspaceMembers, workspaceId, eq(schema.workspaceMembers.userId, targetUserId)))
+        .limit(1);
+      if (!target) throw new HttpError("Member not found.", 404);
+      if (target.role !== "member") {
+        throw new HttpError("Owners and admins can already run enrichment. Change their role instead.", 400);
+      }
+
+      const [role] = await db
+        .select({ id: schema.roles.id })
+        .from(schema.roles)
+        .where(and(eq(schema.roles.key, ENRICHMENT_RUNNER_ROLE_KEY), isNull(schema.roles.workspaceId)))
+        .limit(1);
+      if (!role) throw new HttpError("This workspace cannot change that yet. Try again shortly.", 503);
+
+      if (allowed) {
+        await db
+          .insert(schema.workspaceMemberRoles)
+          .values({ workspaceId, userId: targetUserId, roleId: role.id, grantedBy: requestingUserId })
+          .onConflictDoNothing();
+      } else {
+        await db.delete(schema.workspaceMemberRoles).where(
+          scopedTo(
+            schema.workspaceMemberRoles,
+            workspaceId,
+            eq(schema.workspaceMemberRoles.userId, targetUserId),
+            eq(schema.workspaceMemberRoles.roleId, role.id)
+          )
+        );
+      }
+      log.info("workbook run access changed", { workspaceId, targetUserId, allowed, by: requestingUserId });
+      return { userId: targetUserId, canRunEnrichment: allowed };
     },
 
     async updateMemberRole(

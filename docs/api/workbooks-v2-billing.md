@@ -70,6 +70,8 @@ Read-only. Charges against runs, rows and cells: unknown or malformed references
 | Verify B3, B5 and B8 on an approved non-production environment that runs like production | release owner, billing |
 | Only then set `WORKBOOK_CREDIT_HOLDS=shared` in production | billing owner's approval |
 
+On the deployed server that setting comes from the GitHub environment variable `WORKBOOK_CREDIT_HOLDS` (environment `hetzner-staging`), read at each deploy. Anything but exactly `shared` leaves runs refused. **Until it is set, every Workbooks run that spends Data Credits answers `RUNS_UNAVAILABLE`: "Running columns is not available yet."** Both sides of that are pinned by tests (`workbook-v2-runs.engine.test.ts`, "the production switch for runs that spend Data Credits").
+
 Outside production (`NODE_ENV` other than `production`) runs always use these holds. Removing the setting stops new runs and pauses working ones; holds left are released by the sweeper.
 
 ## Sign-off

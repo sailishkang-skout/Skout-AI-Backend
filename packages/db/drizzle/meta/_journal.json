@@ -1583,6 +1583,13 @@
       "when": 1800600012000,
       "tag": "0217_recent_searches",
       "breakpoints": true
+    },
+    {
+      "idx": 232,
+      "version": "7",
+      "when": 1800600013000,
+      "tag": "0218_enrichment_runner_role",
+      "breakpoints": true
     }
   ]
 }

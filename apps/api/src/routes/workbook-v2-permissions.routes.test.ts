@@ -338,9 +338,12 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
         .map((r) => r.key)
         .sort();
 
-    it("is in the catalog and held by the built-in owner and admin roles only", async () => {
+    it("is in the catalog, held by owner and admin, and by the role a workspace grants per member", async () => {
       expect(await db.select().from(permissions).where(eq(permissions.key, RUN))).toMatchObject([{ key: RUN, category: "enrichment" }]);
-      expect(await holders()).toEqual(["admin", "owner"]);
+      expect(await holders()).toEqual(["admin", "enrichment_runner", "owner"]);
+      // That extra role carries this permission and nothing else, so granting it gives away no more than running.
+      const runner = await systemRole("enrichment_runner");
+      expect((await db.select({ key: rolePermissions.permissionKey }).from(rolePermissions).where(eq(rolePermissions.roleId, runner.id))).map((r) => r.key)).toEqual([RUN]);
     });
 
     it("is added by the migration to a database that already has the roles, and running it again changes nothing", async () => {
@@ -364,6 +367,31 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
       expect(seen).toEqual([["admin", "owner"], ["admin", "owner"]]);
     });
 
+    it("adds the grantable role once, however often its migration runs", async () => {
+      const migration = readFileSync(new URL("../../../../packages/db/drizzle/0218_enrichment_runner_role.sql", import.meta.url), "utf8").split("--> statement-breakpoint");
+      const rollback = new Error("rollback");
+      const seen: unknown[] = [];
+      await sql
+        .begin(async (tx) => {
+          for (let pass = 0; pass < 2; pass++) {
+            for (const statement of migration) await tx.unsafe(statement);
+            const rows = await tx`select count(*)::int as n from roles where workspace_id is null and key = 'enrichment_runner'`;
+            seen.push(rows[0]!.n);
+          }
+          // And from nothing, as a fresh database would.
+          await tx`delete from workspace_member_roles where role_id in (select id from roles where workspace_id is null and key = 'enrichment_runner')`;
+          await tx`delete from roles where workspace_id is null and key = 'enrichment_runner'`;
+          for (const statement of migration) await tx.unsafe(statement);
+          const made = await tx`select r.key, p.permission_key from roles r join role_permissions p on p.role_id = r.id where r.workspace_id is null and r.key = 'enrichment_runner'`;
+          seen.push(made.map((r) => r.permission_key));
+          throw rollback;
+        })
+        .catch((error) => {
+          if (error !== rollback) throw error;
+        });
+      expect(seen).toEqual([1, 1, [RUN]]);
+    });
+
     it("is reported to the browser for owners and admins, not for members", async () => {
       const owner = await user();
       const admin = await colleague(owner, "admin");
@@ -373,6 +401,94 @@ describe.skipIf(!hasDatabase)("Workbooks V2 permissions", () => {
       expect(await mine(admin)).toContain(RUN);
       expect(await mine(member)).not.toContain(RUN);
       expect(await mine(member)).toContain("enrichment:capture");
+    });
+  });
+
+  describe("letting one member run, without making them an admin (PRD WB-2)", () => {
+    const set = (actor: User, target: User, allowed: boolean) =>
+      app.inject({
+        method: "PUT",
+        url: `/api/v1/team/members/${target.userId}/enrichment-run`,
+        headers: { ...actor.headers, "content-type": "application/json" },
+        remoteAddress: actor.ip,
+        payload: { allowed },
+      });
+    const listed = async (actor: User, target: User) =>
+      ((await app.inject({ method: "GET", url: "/api/v1/team/members", headers: actor.headers, remoteAddress: actor.ip })).json().data as Array<Record<string, unknown>>).find(
+        (m) => m.userId === target.userId
+      );
+
+    it("an owner switches it on and off, and the member's role never changes", async () => {
+      const owner = await user();
+      const b = await book(owner);
+      const member = await colleague(owner, "member");
+      await expectRefused(member, b, "before");
+      expect(await listed(owner, member)).toMatchObject({ role: "member", canRunEnrichment: false, canChangeRunEnrichment: true });
+
+      const on = await set(owner, member, true);
+      expect(on.statusCode, on.body).toBe(200);
+      await expectAllowed(member, b, "switched on");
+      expect(await listed(owner, member)).toMatchObject({ role: "member", canRunEnrichment: true });
+
+      expect((await set(owner, member, false)).statusCode).toBe(200);
+      await expectRefused(member, b, "switched off");
+      expect(await listed(owner, member)).toMatchObject({ role: "member", canRunEnrichment: false });
+    });
+
+    it("gives away nothing but running: no team, billing or workspace access comes with it", async () => {
+      const owner = await user();
+      const member = await colleague(owner, "member");
+      expect((await set(owner, member, true)).statusCode).toBe(200);
+      const held = (await app.inject({ method: "GET", url: "/api/v1/me", headers: member.headers, remoteAddress: member.ip })).json().permissions as string[];
+      expect(held).toContain(RUN);
+      for (const key of ["team:manage", "billing:manage", "ops:access", "automation:manage"]) expect(held, key).not.toContain(key);
+      // Another member of the same workspace is untouched.
+      const other = await colleague(owner, "member");
+      expect(await listed(owner, other)).toMatchObject({ canRunEnrichment: false });
+    });
+
+    it("survives a later role change, both ways", async () => {
+      const owner = await user();
+      const b = await book(owner);
+      const member = await colleague(owner, "member");
+      expect((await set(owner, member, true)).statusCode).toBe(200);
+      const role = (to: "admin" | "member") =>
+        app.inject({ method: "PATCH", url: `/api/v1/team/members/${member.userId}/role`, headers: { ...owner.headers, "content-type": "application/json" }, remoteAddress: owner.ip, payload: { role: to } });
+      expect((await role("admin")).statusCode).toBeLessThan(300);
+      await expectAllowed(member, b, "promoted");
+      expect((await role("member")).statusCode).toBeLessThan(300);
+      await expectAllowed(member, b, "back to member, grant kept");
+    });
+
+    it("is for owners and admins, never a member, themselves, or another workspace", async () => {
+      const owner = await user();
+      const admin = await colleague(owner, "admin");
+      const member = await colleague(owner, "member");
+      const target = await colleague(owner, "member");
+      const outsider = await user();
+
+      expect((await set(admin, target, true)).statusCode).toBe(200);
+      expect((await set(member, target, true)).statusCode).toBe(403);
+      expect((await set(owner, owner, true)).statusCode).toBe(400);
+      // An owner or admin already runs through their role; the answer says to change the role instead.
+      const onAdmin = await set(owner, admin, false);
+      expect(onAdmin.statusCode).toBe(400);
+      expect(onAdmin.body).toContain("Change their role instead");
+      // Someone else's workspace member is not found here, and nothing changes.
+      expect((await set(outsider, target, true)).statusCode).toBe(404);
+      expect(await listed(owner, target)).toMatchObject({ canRunEnrichment: true });
+    });
+
+    it("refuses a body that does not say true or false, and an id that is not one", async () => {
+      const owner = await user();
+      const member = await colleague(owner, "member");
+      for (const payload of [{}, { allowed: "yes" }, { allowed: 1 }]) {
+        const res = await app.inject({ method: "PUT", url: `/api/v1/team/members/${member.userId}/enrichment-run`, headers: { ...owner.headers, "content-type": "application/json" }, remoteAddress: owner.ip, payload });
+        expect(res.statusCode, JSON.stringify(payload)).toBe(422);
+      }
+      const bad = await app.inject({ method: "PUT", url: "/api/v1/team/members/not-a-uuid/enrichment-run", headers: { ...owner.headers, "content-type": "application/json" }, remoteAddress: owner.ip, payload: { allowed: true } });
+      expect(bad.statusCode).toBe(404);
+      expect(await listed(owner, member)).toMatchObject({ canRunEnrichment: false });
     });
   });
 

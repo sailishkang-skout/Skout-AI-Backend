@@ -70,7 +70,7 @@ export const objectLabel = (object: CrmObject) => (object === "contact" ? "conta
 
 function requireSource(access: CrmAccess, provider: string, object: CrmObject): CrmRecordSource {
   const source = access.source(provider);
-  if (!source || !source.objects.includes(object)) {
+  if (!source || !access.objects(provider).includes(object)) {
     throw new WorkbookV2Error("CRM_NOT_AVAILABLE", 422, `Importing ${objectLabel(object)} from ${access.label(provider)} isn't available yet.`);
   }
   return source;
@@ -104,7 +104,7 @@ export async function listCrmSources(access: CrmAccess, workspaceId: string): Pr
       provider,
       label: access.label(provider),
       status: await access.status(workspaceId, provider),
-      objects: access.source(provider)?.objects ?? [],
+      objects: access.objects(provider),
     }))
   );
 }
