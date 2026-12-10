@@ -534,9 +534,15 @@ export class SearchService {
 
     const outcome = await searchVendors(this.env, filters, pageSize, page, onCall);
     const vendorSucceeded = outcome.attempted.length > outcome.failed.length;
-    if (outcome.attempted.length > 0 && outcome.failed.length === outcome.attempted.length && stored.hits.length === 0) {
-      // Provider names and errors are logged by searchVendors; the user only needs to know to retry.
-      throw new HttpError("vendor_search_unavailable", 502, "Prospect data is temporarily unavailable. Please try again.");
+    const allVendorsFailed = outcome.attempted.length > 0 && outcome.failed.length === outcome.attempted.length;
+    if (allVendorsFailed && stored.hits.length === 0) {
+      // "Try again" only when a retry can help (an outage, a timeout, a rate limit). When every
+      // vendor rejected the search itself or cannot serve real people, a retry fails the same way,
+      // so the honest answer is what we hold: nothing. Provider errors are logged by searchVendors.
+      if (outcome.failed.some((f) => f.retryable)) {
+        throw new HttpError("vendor_search_unavailable", 502, "Prospect data is temporarily unavailable. Please try again.");
+      }
+      log.warn("every vendor rejected the search; answering from the index", { failed: outcome.failed, page });
     }
 
     // The first page beyond what we already hold pulls the rest of this search (up to the cap) in

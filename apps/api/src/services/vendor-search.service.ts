@@ -53,8 +53,26 @@ export interface VendorSearchOutcome {
   total?: number;
   /** Vendors that were attempted, and which of them errored. */
   attempted: VendorName[];
-  failed: { vendor: VendorName; error: string }[];
+  /**
+   * `retryable` is false when sending the same search again cannot help: the vendor rejected the
+   * request (4xx other than 429) or our key cannot serve real results.
+   */
+  failed: { vendor: VendorName; error: string; retryable: boolean }[];
 }
+
+/** A vendor call that failed, and whether sending the same request again could succeed. */
+export class VendorCallError extends Error {
+  constructor(
+    message: string,
+    readonly retryable: boolean
+  ) {
+    super(message);
+    this.name = "VendorCallError";
+  }
+}
+
+/** Timeouts, network errors and anything unrecognised count as worth retrying. */
+const isRetryable = (err: unknown): boolean => !(err instanceof VendorCallError) || err.retryable;
 
 type Json = Record<string, unknown>;
 
@@ -78,7 +96,11 @@ export function enabledVendors(env: Env): VendorName[] {
 
 async function http<T>(url: string, init: RequestInit): Promise<T> {
   const res = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText} from ${new URL(url).host}`);
+  if (!res.ok) {
+    // 429 and 5xx are passing; any other 4xx means this exact request will keep failing.
+    const retryable = res.status === 429 || res.status >= 500;
+    throw new VendorCallError(`HTTP ${res.status} ${res.statusText} from ${new URL(url).host}`, retryable);
+  }
   return (await res.json()) as T;
 }
 
@@ -147,6 +169,37 @@ function locationParts(f: SearchFilters): string[] {
 // Wiza — POST /api/prospects/search (free; masked profiles, up to 30)
 // ---------------------------------------------------------------------------
 
+interface WizaLocation {
+  location: { v: string; b: string; s: string }[];
+  /** Set when Wiza was sent a wider place than asked for: the city and state results must match. */
+  keep?: { city?: string; state?: string };
+}
+
+/**
+ * Wiza only accepts a city as "city, state, country", a state as "state, country" and a country
+ * alone, and answers 400 to anything else (e.g. "Bengaluru, India"). When the filters do not name
+ * a place fully, Wiza is sent the widest place it accepts and `keep` says what to filter results by.
+ */
+export function wizaLocation(f: SearchFilters): WizaLocation {
+  const city = str(f.city);
+  const state = str(f.state);
+  const cs = countries(f);
+  const country = cs[0];
+  if (city && state && country) return { location: [{ v: `${city}, ${state}, ${country}`, b: "city", s: "i" }] };
+  const keep = city || state ? { city, state } : undefined;
+  if (state && country) return { location: [{ v: `${state}, ${country}`, b: "state", s: "i" }], keep: city ? { city } : undefined };
+  return { location: cs.map((c) => ({ v: c, b: "country", s: "i" })), keep };
+}
+
+const fold = (s: string) => s.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+
+/** True when a vendor's location text ("Bengaluru, Karnataka, India") names the kept city and state. */
+function inPlace(location: string | undefined, keep: NonNullable<WizaLocation["keep"]>): boolean {
+  if (!location) return false;
+  const parts = location.split(",").map(fold);
+  return [keep.city, keep.state].every((want) => !want || parts.some((part) => part.includes(fold(want))));
+}
+
 export function buildWizaFilters(f: SearchFilters): Json {
   const filters: Json = {};
   const title = titleTerm(f);
@@ -154,13 +207,7 @@ export function buildWizaFilters(f: SearchFilters): Json {
   const levels = [...new Set(seniorities(f).map((s) => WIZA_LEVEL[s]).filter(Boolean))];
   if (levels.length) filters.job_title_level = levels;
 
-  const loc: { v: string; b: string; s: string }[] = [];
-  const city = str(f.city);
-  const state = str(f.state);
-  const cs = countries(f);
-  if (city) loc.push({ v: [city, state, cs[0]].filter(Boolean).join(", "), b: "city", s: "i" });
-  else if (state) loc.push({ v: [state, cs[0]].filter(Boolean).join(", "), b: "state", s: "i" });
-  else for (const c of cs) loc.push({ v: c, b: "country", s: "i" });
+  const loc = wizaLocation(f).location;
   if (loc.length) filters.location = loc;
 
   const company = str(f.companyName);
@@ -225,6 +272,12 @@ async function searchWiza(env: Env, f: SearchFilters, size: number, page: number
       industry: str(p.industry),
       location: str(p.location_name),
     });
+  }
+  const { keep } = wizaLocation(f);
+  if (keep) {
+    // Wiza searched a wider place; its total counts that place, so only the kept people are promised.
+    const kept = out.filter((p) => inPlace(p.location, keep));
+    return { people: kept, total: kept.length };
   }
   const reachableMax = Math.max(WIZA_MAX_RESULTS, wizaDeepMax(env));
   const reachable = typeof body.data?.total === "number" ? Math.min(body.data.total, reachableMax) : undefined;
@@ -324,7 +377,8 @@ async function fetchWizaDeepListOnce(
     });
     if (out.length >= maxProfiles) break;
   }
-  return out;
+  const { keep } = wizaLocation(f);
+  return keep ? out.filter((p) => inPlace(p.location, keep)) : out;
 }
 
 // ---------------------------------------------------------------------------
@@ -373,7 +427,10 @@ async function searchContactOut(env: Env, f: SearchFilters, size: number, page: 
   );
   // A sample-only key returns fabricated people with this message — never accept or store them.
   if (/sample response/i.test(body.message ?? "")) {
-    throw new Error("ContactOut key is sample-only (returns fake profiles); upgrade the plan or use a full-access key");
+    throw new VendorCallError(
+      "ContactOut key is sample-only (returns fake profiles); upgrade the plan or use a full-access key",
+      false
+    );
   }
   // Documented as an object keyed by LinkedIn URL; tolerate an array too.
   const entries: [string | undefined, Json][] = Array.isArray(body.profiles)
@@ -480,7 +537,7 @@ export async function searchVendors(
     } else {
       const error = r.reason instanceof Error ? r.reason.message : String(r.reason);
       log.error("vendor search failed", r.reason, { vendor });
-      failed.push({ vendor, error });
+      failed.push({ vendor, error, retryable: isRetryable(r.reason) });
     }
   });
   return { people: mergePeople(people), total, attempted, failed };
@@ -496,7 +553,8 @@ export function toProspectDocument(p: VendorPerson & { vendors?: VendorName[] })
   const companyId = domain
     ? generateCompanyId(domain)
     : createHash("sha256").update(`vendor-company:${(p.companyName ?? p.fullName).toLowerCase()}`).digest("hex");
-  const lastPart = p.location?.split(",").pop()?.trim();
+  const parts = (p.location ?? "").split(",").map((part) => part.trim()).filter(Boolean);
+  const lastPart = parts[parts.length - 1];
   return {
     prospectId: vendorProspectId(p),
     companyId,
@@ -510,7 +568,9 @@ export function toProspectDocument(p: VendorPerson & { vendors?: VendorName[] })
     companyName: p.companyName,
     industry: p.industry,
     country: p.country ?? lastPart,
-    city: p.location?.split(",")[0]?.trim(),
+    city: parts[0],
+    // "City, State, Country": the middle part is the state, so state filters can find the person.
+    state: parts.length === 3 ? parts[1] : undefined,
     employeeCount: p.employeeCount,
     employeeBucket: p.employeeCount == null ? p.employeeBucket : undefined,
     dataSource: "vendor",

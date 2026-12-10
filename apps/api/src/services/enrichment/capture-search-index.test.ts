@@ -212,3 +212,11 @@ describe("test data never reaches the shared index", () => {
     expect(sent.map((d) => d.prospectId)).toEqual(["real"]);
   });
 });
+
+describe("captured location", () => {
+  it("keeps the state of a 'city, state, country' location", () => {
+    const doc = capturedPersonDocument("p-s", "c-s", { fullName: "S", locationName: "Bengaluru, Karnataka, India" });
+    expect(doc).toMatchObject({ city: "Bengaluru", state: "Karnataka", country: "India" });
+    expect(capturedPersonDocument("p-t", "c-t", { fullName: "T", locationName: "Pune, India" }).state).toBeUndefined();
+  });
+});
