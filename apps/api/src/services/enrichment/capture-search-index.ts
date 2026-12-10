@@ -1,3 +1,14 @@
+/**
+ * §5.2 / §7.1 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) — see
+ * docs/adr/0003-read-model-exceptions.md. ENR-02 captured people in the shared search index.
+ *   - Tables touched directly: companies (owned by apps/crm)
+ *     - read only (domain, employee_count, industry), batched per page of captured people
+ *   - Owning service: apps/crm (apps/api has direct Postgres access via the shared instance)
+ *   - Reason: a person capture has no company size; the company capture saved LinkedIn's
+ *     headcount on the workspace's company record (capture-ingest.service.ts, itself an exception).
+ *     Indexing joins the two by domain in one query so TAM and size filters see captured people.
+ *   - Review date: revisit once apps/crm's internal API surface fully shipped (Wave 2)
+ */
 // LinkedIn profile captures in Search & Discover. Each captured person is indexed into the shared
 // prospect search index, so every workspace finds them by name, headline, company, role, past
 // company, school, skill or location. One document per person: a re-capture from any workspace
