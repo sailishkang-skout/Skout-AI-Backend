@@ -16,7 +16,7 @@ describe("RevenueBase company lookup", () => {
             COMPANY_NAME_ORG: "Stripe",
             EMPLOYEE_COUNT_RANGE_ORG: "5001 to 10000",
             INDUSTRY_LINKEDIN_ORG: "Financial Services",
-            HQ_COUNTRY_ORG: "United States",
+            HEADQUARTERS_COUNTRY_NAME_ORG: "United States",
           },
         },
         matched: 1,

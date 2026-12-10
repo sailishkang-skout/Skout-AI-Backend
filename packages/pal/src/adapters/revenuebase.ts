@@ -82,7 +82,7 @@ export class RevenueBaseFirmographics implements FirmographicsProvider {
       industry: column(row, "INDUSTRY_LINKEDIN", "INDUSTRY"),
       employeeRange,
       employeeCount: approximateCount(employeeRange),
-      hqCountry: column(row, "HQ_COUNTRY", "HEADQUARTERS_COUNTRY", "COUNTRY"),
+      hqCountry: column(row, "HEADQUARTERS_COUNTRY_NAME", "COUNTRY_NAME"),
     };
     return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined)) as CompanyData;
   }
