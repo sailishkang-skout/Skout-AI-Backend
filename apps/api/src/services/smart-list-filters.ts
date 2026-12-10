@@ -86,16 +86,17 @@ function industryWords(v: string): string {
 }
 
 /**
- * A stored industry that means the entered one: the exact stored value when there is one;
- * otherwise every stored value containing the word (or one of its synonyms) as a whole word.
+ * Every stored industry that means the entered one: the exact stored value first, then every stored
+ * value containing the word (or one of its synonyms) as a whole word. An exact match does not stop
+ * the search: on staging one record stored as "SaaS" would otherwise hide 540 "Software & SaaS".
  */
 function industryMatches(value: string, stored: FacetValue[]): string[] {
   const exact = storedMatch(value, stored);
-  if (exact) return [exact];
   const key = industryWords(value).trim();
-  if (!key) return [];
+  if (!key) return exact ? [exact] : [];
   const phrases = [key, ...(INDUSTRY_SYNONYMS[key] ?? [])].map((p) => ` ${p} `);
-  return stored.filter((s) => phrases.some((p) => industryWords(s.value).includes(p))).map((s) => s.value);
+  const widened = stored.filter((s) => phrases.some((p) => industryWords(s.value).includes(p))).map((s) => s.value);
+  return unique([...(exact ? [exact] : []), ...widened]);
 }
 
 /** Does one stored industry (e.g. a captured prospect's) mean one of the entered industries? */

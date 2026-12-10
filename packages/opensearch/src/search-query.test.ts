@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { aggregateDemoCorpus, buildSearchQuery, seniorityClause } from "./index.js";
+import { aggregateDemoCorpus, buildSearchQuery, employeeBucketsOverlapping, employeeSizeClause, seniorityClause } from "./index.js";
 import type { ProspectDocument } from "./index.js";
 
 describe("buildSearchQuery", () => {
@@ -205,21 +205,50 @@ describe("buildSearchQuery", () => {
     it("adds range filter for both min and max employees", () => {
       const q = buildSearchQuery({ minEmployees: 50, maxEmployees: 200 });
       const bool = q.query.bool as { filter?: object[] };
-      expect(bool.filter).toContainEqual({
-        range: { employeeCount: { gte: 50, lte: 200 } },
-      });
+      expect(bool.filter).toContainEqual(employeeSizeClause(50, 200));
     });
 
     it("adds range filter for min employees only", () => {
       const q = buildSearchQuery({ minEmployees: 100 });
       const bool = q.query.bool as { filter?: object[] };
-      expect(bool.filter).toContainEqual({ range: { employeeCount: { gte: 100 } } });
+      expect(bool.filter).toContainEqual(employeeSizeClause(100, undefined));
     });
 
     it("adds range filter for max employees only", () => {
       const q = buildSearchQuery({ maxEmployees: 500 });
       const bool = q.query.bool as { filter?: object[] };
-      expect(bool.filter).toContainEqual({ range: { employeeCount: { lte: 500 } } });
+      expect(bool.filter).toContainEqual(employeeSizeClause(undefined, 500));
+    });
+
+    it("matches a stored count in range, or a size band that overlaps it when there is no count", () => {
+      expect(employeeSizeClause(11, 200)).toEqual({
+        bool: {
+          should: [
+            { range: { employeeCount: { gte: 11, lte: 200 } } },
+            {
+              bool: {
+                must_not: [{ exists: { field: "employeeCount" } }],
+                filter: [{ terms: { "employeeBucket.keyword": ["11-50", "51-200"] } }],
+              },
+            },
+          ],
+          minimum_should_match: 1,
+        },
+      });
+    });
+
+    it("counts a band as overlapping when any part of it is in range", () => {
+      expect(employeeBucketsOverlapping(150, 600)).toEqual(["51-200", "201-500", "501-1000"]);
+      expect(employeeBucketsOverlapping(5000, undefined)).toEqual(["1000+", "1001-5000", "5001-10000", "10001+"]);
+      expect(employeeBucketsOverlapping(undefined, 10)).toEqual(["1-10"]);
+    });
+
+    it("finds records with no size at all", () => {
+      const q = buildSearchQuery({ industries: ["Retail"], sizeUnknown: true });
+      const bool = q.query.bool as { filter?: object[] };
+      expect(bool.filter).toContainEqual({
+        bool: { must_not: [{ exists: { field: "employeeCount" } }, { exists: { field: "employeeBucket" } }] },
+      });
     });
   });
 

@@ -5,10 +5,11 @@ const icpMock = vi.hoisted(() => ({
 }));
 vi.mock("./icp.service.js", () => icpMock);
 
-const osMock = vi.hoisted(() => ({ aggregateProspects: vi.fn() }));
+const osMock = vi.hoisted(() => ({ aggregateProspects: vi.fn(), countProspects: vi.fn() }));
 vi.mock("@skout/opensearch", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@skout/opensearch")>()),
   aggregateProspects: osMock.aggregateProspects,
+  countProspects: osMock.countProspects,
 }));
 
 const smartListMock = vi.hoisted(() => ({ getProspectFacets: vi.fn(), createSmartList: vi.fn() }));
@@ -82,6 +83,7 @@ beforeEach(() => {
   icpMock.getWorkspaceIcp.mockResolvedValue({ industries: ["SaaS"], countries: ["US"], minEmployees: 10 });
   smartListMock.getProspectFacets.mockResolvedValue(STAGING_FACETS);
   osMock.aggregateProspects.mockResolvedValue({ total: 0, segments: [] });
+  osMock.countProspects.mockResolvedValue(0);
 });
 
 describe("createTam against the live index", () => {
@@ -136,6 +138,40 @@ describe("createTam against the live index", () => {
     ]);
     const tam = await createTam(db, OS_ENV, "ws-1", { name: "UK software" });
     expect(tam.coverage.activated).toBe(2);
+  });
+});
+
+describe("createTam size filter", () => {
+  it("shows records with no stored size as a separate 'Size unknown' segment, outside the total", async () => {
+    icpMock.getWorkspaceIcp.mockResolvedValue({ industries: ["Retail"], countries: ["US"], minEmployees: 11, maxEmployees: 200 });
+    osMock.aggregateProspects.mockResolvedValue({ total: 3, segments: [{ dimension: "size", value: "51-200", count: 3 }] });
+    osMock.countProspects.mockResolvedValue(140);
+
+    const tam = await createTam(makeDb([]), OS_ENV, "ws-1", { name: "Retail US" });
+
+    const unknownQuery = osMock.countProspects.mock.calls[0]![1];
+    expect(unknownQuery).toMatchObject({ sizeUnknown: true, countries: ["US"] });
+    expect(unknownQuery.minEmployees).toBeUndefined();
+    expect(unknownQuery.maxEmployees).toBeUndefined();
+    expect(tam.totalCount).toBe(3);
+    expect(tam.segmentBreakdown.filter((s) => s.dimension === "size")).toEqual([
+      { dimension: "size", value: "51-200", count: 3 },
+      { dimension: "size", value: "Size unknown", count: 140 },
+    ]);
+  });
+
+  it("does not look for unsized records when the TAM has no size filter", async () => {
+    icpMock.getWorkspaceIcp.mockResolvedValue({ industries: ["Retail"] });
+    await createTam(makeDb([]), OS_ENV, "ws-1", { name: "Retail" });
+    expect(osMock.countProspects).not.toHaveBeenCalled();
+  });
+});
+
+describe("createTam seniority", () => {
+  it("counts founders and CEOs as C-Level", async () => {
+    icpMock.getWorkspaceIcp.mockResolvedValue({ seniorities: ["c_level", "vp"] });
+    await createTam(makeDb([]), OS_ENV, "ws-1", { name: "Execs" });
+    expect(osMock.aggregateProspects.mock.calls[0]![1].seniorities).toEqual(["c_level", "ceo", "founder", "co_founder", "vp"]);
   });
 });
 

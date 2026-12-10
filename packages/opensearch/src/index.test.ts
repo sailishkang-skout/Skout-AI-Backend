@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildSearchQuery, getProspectById } from "./index.js";
+import { aggregateProspects, buildSearchQuery, employeeSizeClause, getProspectById } from "./index.js";
 
 describe("buildSearchQuery", () => {
   it("returns match_all when no filters", () => {
@@ -21,7 +21,7 @@ describe("buildSearchQuery", () => {
       expect.arrayContaining([
         { term: { industry: "Software" } },
         { term: { country: "US" } },
-        { range: { employeeCount: { gte: 50 } } },
+        employeeSizeClause(50, undefined),
       ])
     );
   });
@@ -49,5 +49,42 @@ describe("OpenSearch 429 handling", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => tooMany());
     expect(await getProspectById(cfg, "p1")).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("aggregateProspects size breakdown", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("bands records by their employee count, and by their stored band only when there is no count", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          hits: { total: { value: 9 } },
+          aggregations: {
+            industry: { buckets: [{ key: "Retail", doc_count: 9 }] },
+            geo: { buckets: [{ key: "US", doc_count: 9 }] },
+            size_count: {
+              buckets: [
+                { key: "1-10", doc_count: 0 },
+                { key: "11-50", doc_count: 3 },
+                { key: "51-200", doc_count: 2 },
+              ],
+            },
+            size_band: { doc_count: 4, bands: { buckets: [{ key: "51-200", doc_count: 3 }, { key: "unknown", doc_count: 1 }] } },
+          },
+        }),
+        { status: 200 }
+      )
+    );
+    const result = await aggregateProspects({ url: "https://os.example", index: "prospects" }, { minEmployees: 11 });
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]!.body));
+    expect(body.aggs.size_count.range.field).toBe("employeeCount");
+    expect(body.aggs.size_band.filter).toEqual({ bool: { must_not: [{ exists: { field: "employeeCount" } }] } });
+    expect(result.segments.filter((s) => s.dimension === "size")).toEqual([
+      { dimension: "size", value: "11-50", count: 3 },
+      { dimension: "size", value: "51-200", count: 5 },
+      { dimension: "size", value: "unknown", count: 1 },
+    ]);
   });
 });

@@ -1,3 +1,14 @@
+/**
+ * §5.2 / §7.1 DOCUMENTED READ-MODEL EXCEPTION (Enterprise Completion Plan) — see
+ * docs/adr/0003-read-model-exceptions.md. ENR-02 captured people in the shared search index.
+ *   - Tables touched directly: companies (owned by apps/crm)
+ *     - read only (domain, employee_count, industry), batched per page of captured people
+ *   - Owning service: apps/crm (apps/api has direct Postgres access via the shared instance)
+ *   - Reason: a person capture has no company size; the company capture saved LinkedIn's
+ *     headcount on the workspace's company record (capture-ingest.service.ts, itself an exception).
+ *     Indexing joins the two by domain in one query so TAM and size filters see captured people.
+ *   - Review date: revisit once apps/crm's internal API surface fully shipped (Wave 2)
+ */
 // LinkedIn profile captures in Search & Discover. Each captured person is indexed into the shared
 // prospect search index, so every workspace finds them by name, headline, company, role, past
 // company, school, skill or location. One document per person: a re-capture from any workspace
@@ -15,7 +26,13 @@ import type { Env } from "../../config/env.js";
 import { openSearchConfigFromEnv } from "../../lib/opensearch-config.js";
 import { LINKEDIN_CAPTURE_SOURCE } from "../search.service.js";
 
-const { prospectActivations } = schema;
+const { prospectActivations, companies } = schema;
+
+/** What the workspace's company record knows that a person capture does not. */
+export interface CapturedCompanyFacts {
+  industry?: string | null;
+  employeeCount?: number | null;
+}
 
 type Json = Record<string, unknown>;
 
@@ -61,7 +78,8 @@ export function capturedPersonDocument(
   prospectId: string,
   companyId: string,
   snapshot: Json,
-  updatedAt: Date = new Date()
+  updatedAt: Date = new Date(),
+  company?: CapturedCompanyFacts
 ): ProspectDocument {
   const current = list(snapshot.currentCompanies)[0];
   const location = str(snapshot.locationName) ?? str(snapshot.location);
@@ -80,6 +98,9 @@ export function capturedPersonDocument(
     linkedinUrl: str(snapshot.linkedinUrl),
     companyDomain: str(snapshot.companyDomain) ?? "",
     companyName: str(snapshot.companyName) ?? str(current?.name),
+    industry: str(snapshot.industry) ?? str(company?.industry),
+    // Only a company capture records headcount; a person capture never does.
+    employeeCount: company?.employeeCount != null && company.employeeCount > 0 ? company.employeeCount : undefined,
     previousCompany: names(snapshot.previousCompanies, "name")?.join(", "),
     location,
     city: parts.length > 1 ? parts[0] : undefined,
@@ -89,6 +110,36 @@ export function capturedPersonDocument(
     updatedAt: updatedAt.toISOString(),
   };
   return Object.fromEntries(Object.entries(doc).filter(([, v]) => v !== undefined)) as ProspectDocument;
+}
+
+const companyKey = (workspaceId: string | null | undefined, snapshot: Json): string =>
+  `${workspaceId ?? ""}|${(str(snapshot.companyDomain) ?? "").toLowerCase()}`;
+
+/**
+ * The size and industry each person's company record holds, found by the company's domain in
+ * the person's workspace (a captured person's activation is keyed by that domain). Company
+ * captures save LinkedIn's headcount there; without it, captured people had no size in search.
+ */
+async function companyFactsFor(
+  db: Db,
+  rows: { workspaceId?: string | null; snapshot: unknown }[]
+): Promise<Map<string, CapturedCompanyFacts>> {
+  const out = new Map<string, CapturedCompanyFacts>();
+  const domains = [...new Set(rows.map((row) => str(((row.snapshot ?? {}) as Json).companyDomain)?.toLowerCase()).filter((d): d is string => !!d && d.includes(".") && !d.endsWith(".local")))];
+  const workspaces = [...new Set(rows.map((row) => row.workspaceId).filter((w): w is string => !!w))];
+  if (!domains.length || !workspaces.length) return out;
+  const found = await db
+    .select({ workspaceId: companies.workspaceId, domain: companies.domain, employeeCount: companies.employeeCount, industry: companies.industry })
+    .from(companies)
+    .where(and(inArray(companies.workspaceId, workspaces), inArray(sql`lower(${companies.domain})`, domains)));
+  for (const company of found) {
+    if (!company.domain) continue;
+    const key = `${company.workspaceId}|${company.domain.toLowerCase()}`;
+    const seen = out.get(key);
+    // Several records for one domain: keep the one that knows the most.
+    if (!seen || (seen.employeeCount == null && company.employeeCount != null)) out.set(key, company);
+  }
+  return out;
 }
 
 let mappingsReady: Promise<void> | null = null;
@@ -119,6 +170,7 @@ export async function indexCapturedPeople(
       .select({
         prospectId: prospectActivations.prospectId,
         companyId: prospectActivations.companyId,
+        workspaceId: prospectActivations.workspaceId,
         snapshot: prospectActivations.snapshot,
         updatedAt: prospectActivations.updatedAt,
       })
@@ -135,10 +187,17 @@ export async function indexCapturedPeople(
       .orderBy(prospectActivations.prospectId, prospectActivations.workspaceId)
       .limit(pageSize)
       .offset(offset);
-    const docs = rows
-      .filter((row) => isLinkedinCapture((row.snapshot ?? {}) as Json))
+    const captured = rows.filter((row) => isLinkedinCapture((row.snapshot ?? {}) as Json));
+    const facts = await companyFactsFor(db, captured);
+    const docs = captured
       .map((row) =>
-        capturedPersonDocument(row.prospectId, row.companyId ?? row.prospectId, (row.snapshot ?? {}) as Json, row.updatedAt)
+        capturedPersonDocument(
+          row.prospectId,
+          row.companyId ?? row.prospectId,
+          (row.snapshot ?? {}) as Json,
+          row.updatedAt,
+          facts.get(companyKey(row.workspaceId, (row.snapshot ?? {}) as Json))
+        )
       )
       .filter((doc) => doc.fullName && !isExampleData(doc));
     const result = await bulkUpsertProspects(cfg, docs);

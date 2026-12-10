@@ -25,6 +25,26 @@ export interface VendorPerson {
   location?: string;
   seniority?: string;
   employeeCount?: number;
+  /** Company-size band ("51-200") when the vendor gives a band and no count. */
+  employeeBucket?: string;
+}
+
+/**
+ * A vendor's company size as a count (50, "1,200") or a band ("51-200", "51 - 200 employees",
+ * "10001+"). ContactOut sends a number; Wiza's list contacts send strings in either form.
+ */
+export function vendorCompanySize(size: unknown, range?: unknown): { employeeCount?: number; employeeBucket?: string } {
+  for (const raw of [size, range]) {
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return { employeeCount: Math.round(raw) };
+    if (typeof raw !== "string") continue;
+    const text = raw.replace(/,/g, "").trim();
+    if (/^\d+$/.test(text) && Number(text) > 0) return { employeeCount: Number(text) };
+    const band = text.match(/^(\d+)\s*-\s*(\d+)/);
+    if (band) return { employeeBucket: `${band[1]}-${band[2]}` };
+    const open = text.match(/^(\d+)\s*\+/);
+    if (open) return { employeeBucket: `${open[1]}+` };
+  }
+  return {};
 }
 
 export interface VendorSearchOutcome {
@@ -300,7 +320,7 @@ async function fetchWizaDeepListOnce(
       companyDomain: str(c.company_domain),
       industry: str(c.company_industry),
       location: str(c.location),
-      employeeCount: typeof c.company_size === "number" ? c.company_size : undefined,
+      ...vendorCompanySize(c.company_size, c.company_size_range),
     });
     if (out.length >= maxProfiles) break;
   }
@@ -376,6 +396,7 @@ async function searchContactOut(env: Env, f: SearchFilters, size: number, page: 
       country: str(p.country),
       location: str(p.location),
       seniority: str(p.seniority),
+      ...vendorCompanySize(company.size),
     });
   }
   return { people: out, total: body.metadata?.total_results };
@@ -491,6 +512,7 @@ export function toProspectDocument(p: VendorPerson & { vendors?: VendorName[] })
     country: p.country ?? lastPart,
     city: p.location?.split(",")[0]?.trim(),
     employeeCount: p.employeeCount,
+    employeeBucket: p.employeeCount == null ? p.employeeBucket : undefined,
     dataSource: "vendor",
     dataVendors: p.vendors ?? [p.vendor],
     updatedAt: new Date().toISOString(),
