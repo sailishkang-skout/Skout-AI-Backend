@@ -13,7 +13,8 @@ import {
 import type { Env } from "../config/env.js";
 import { HttpError } from "../utils/http.js";
 import { getWorkspaceIcp } from "./icp.service.js";
-import { createSmartList, type SmartListRecord } from "./smart-list.service.js";
+import { createSmartList, getProspectFacets, type SmartListRecord } from "./smart-list.service.js";
+import { countryInFilter, countryLabel, industryInFilter, resolveSmartListFilters } from "./smart-list-filters.js";
 
 const { tams, prospectActivations, enrichmentJobs, sequenceEnrollments, inboxThreads, companies, deals } = schema;
 
@@ -126,7 +127,8 @@ export function buildDataCoverageDisclosure(source: TamDataSource | null): DataC
 }
 
 function toDto(row: typeof tams.$inferSelect): TamDto {
-  const segmentBreakdown = (row.segmentBreakdown as SegmentBucket[]) ?? [];
+  // Merged on read too, so TAMs computed before geo rows were merged show one row per country.
+  const segmentBreakdown = mergeGeoSegments((row.segmentBreakdown as SegmentBucket[]) ?? []);
   return {
     id: row.id,
     workspaceId: row.workspaceId,
@@ -178,12 +180,39 @@ function demoCorpus(env: Env): ProspectDocument[] {
   return cachedDemoCorpus;
 }
 
-async function runAggregate(env: Env, filters: SearchFilters): Promise<{ total: number; segments: SegmentBucket[]; source: TamDataSource }> {
+/**
+ * The index stores one country under several spellings ("GB" from seeded data, "United Kingdom"
+ * from captures), so its geo aggregation splits one country into several rows. Shows one row per
+ * country, named in full, with the counts added up. Values it can't place stay as they are.
+ */
+export function mergeGeoSegments(segments: SegmentBucket[]): SegmentBucket[] {
+  const geo = new Map<string, number>();
+  const others: SegmentBucket[] = [];
+  for (const s of segments) {
+    if (s.dimension !== "geo") {
+      others.push(s);
+      continue;
+    }
+    const label = countryLabel(s.value);
+    geo.set(label, (geo.get(label) ?? 0) + s.count);
+  }
+  const merged = [...geo].map(([value, count]) => ({ dimension: "geo" as const, value, count }));
+  merged.sort((a, b) => b.count - a.count);
+  return [...others, ...merged];
+}
+
+async function runAggregate(env: Env, entered: SearchFilters): Promise<{ total: number; segments: SegmentBucket[]; source: TamDataSource }> {
   const cfg = osConfig(env);
-  if (!cfg) return { ...aggregateDemoCorpus(demoCorpus(env), filters), source: "demo_corpus" };
+  // Same resolution smart lists and drill-ins get: the ICP says "UK" and "Software", the index
+  // stores "GB"/"United Kingdom" and "Software & SaaS"; exact terms would silently match nothing.
+  const filters = resolveSmartListFilters(entered, cfg ? await getProspectFacets(cfg) : null);
+  if (!cfg) {
+    const result = aggregateDemoCorpus(demoCorpus(env), filters);
+    return { total: result.total, segments: mergeGeoSegments(result.segments), source: "demo_corpus" };
+  }
   try {
     const result = await aggregateProspects(cfg, filters);
-    return { ...result, source: "opensearch" };
+    return { total: result.total, segments: mergeGeoSegments(result.segments), source: "opensearch" };
   } catch (err) {
     // aggregateProspects/osFetch throws a plain Error on any non-2xx OpenSearch response
     // (missing index, bad field mapping, auth) — left as-is it becomes an opaque 500 with no
@@ -202,8 +231,9 @@ function matchesFilterConfig(snapshot: Record<string, unknown>, cfg: TamFilterCo
   const country = typeof snapshot.country === "string" ? snapshot.country : undefined;
   const employeeCount = typeof snapshot.employeeCount === "number" ? snapshot.employeeCount : undefined;
 
-  if (cfg.industries?.length && (!industry || !cfg.industries.includes(industry))) return false;
-  if (cfg.countries?.length && (!country || !cfg.countries.includes(country))) return false;
+  // Same meaning-based match the corpus count uses, so "UK" covers a prospect saved as "United Kingdom".
+  if (cfg.industries?.length && (!industry || !industryInFilter(industry, cfg.industries))) return false;
+  if (cfg.countries?.length && (!country || !countryInFilter(country, cfg.countries))) return false;
   if (cfg.minEmployees != null && (employeeCount == null || employeeCount < cfg.minEmployees)) return false;
   if (cfg.maxEmployees != null && (employeeCount == null || employeeCount > cfg.maxEmployees)) return false;
   return true;

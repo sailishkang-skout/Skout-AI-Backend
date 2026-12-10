@@ -81,7 +81,8 @@ export const COUNTRY_NAMES: readonly (readonly string[])[] = [
   ["FO","FRO","Faroe Islands"],
   ["FR","FRA","France"],
   ["GA","GAB","Gabon"],
-  ["GB","GBR","United Kingdom","United Kingdom of Great Britain and Northern Ireland"],
+  // "UK" and "Great Britain" are not in the seed, but onboarding and the ICP form save the UK as "UK".
+  ["GB","GBR","United Kingdom","United Kingdom of Great Britain and Northern Ireland","UK","Great Britain"],
   ["GD","GRD","Grenada"],
   ["GE","GEO","Georgia"],
   ["GF","GUF","French Guiana"],

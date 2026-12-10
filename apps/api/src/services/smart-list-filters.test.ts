@@ -65,6 +65,40 @@ describe("resolveSmartListFilters", () => {
     expect(out.industries).toEqual(["FinTech"]);
   });
 
+  it("knows UK and Great Britain mean the United Kingdom", () => {
+    const uk: ProspectFacets = { ...facets, country: [{ value: "GB", count: 40 }, { value: "United Kingdom", count: 12 }] };
+    for (const typed of ["UK", "uk", "Great Britain", "GB", "United Kingdom"]) {
+      expect(resolveSmartListFilters({ countries: [typed] }, uk).countries).toEqual(["GB", "United Kingdom"]);
+    }
+    expect(resolveSmartListFilters({ countries: ["UK"] }, null).countries).toEqual(["GB", "GBR", "United Kingdom"]);
+  });
+
+  it("widens an onboarding industry word to every stored industry that means it", () => {
+    const wide: ProspectFacets = {
+      ...facets,
+      industry: [
+        ...facets.industry,
+        { value: "IT Services and IT Consulting", count: 30 },
+        { value: "Information Technology & Services", count: 9 },
+        { value: "Digital Marketing", count: 4 },
+        { value: "Retail", count: 8 },
+      ],
+    };
+    expect(resolveSmartListFilters({ industries: ["Software"] }, wide).industries).toEqual(["Software & SaaS", "Computer Software"]);
+    expect(resolveSmartListFilters({ industries: ["SaaS"] }, wide).industries).toEqual(["Software & SaaS", "Computer Software"]);
+    expect(resolveSmartListFilters({ industries: ["Finance"] }, wide).industries).toEqual(["FinTech", "Financial Services"]);
+    expect(resolveSmartListFilters({ industries: ["IT"] }, wide).industries).toEqual([
+      "IT Services and IT Consulting",
+      "Information Technology & Services",
+    ]);
+    expect(resolveSmartListFilters({ industries: ["Marketing"] }, wide).industries).toEqual(["Digital Marketing"]);
+  });
+
+  it("uses only the exact stored industry when there is one", () => {
+    const withSoftware: ProspectFacets = { ...facets, industry: [...facets.industry, { value: "Software", count: 3 }] };
+    expect(resolveSmartListFilters({ industries: ["software"] }, withSoftware).industries).toEqual(["Software"]);
+  });
+
   it("leaves unrelated filters, including free-text query, untouched", () => {
     const out = resolveSmartListFilters({ query: "Razorpay", jobTitle: "Head of Sales", minEmployees: 10 }, facets);
     expect(out).toEqual({ query: "Razorpay", jobTitle: "Head of Sales", minEmployees: 10 });
@@ -74,6 +108,7 @@ describe("resolveSmartListFilters", () => {
 describe("countryLabel", () => {
   it("shows a readable name for stored country codes", () => {
     expect(countryLabel("IN")).toBe("India");
+    expect(countryLabel("UK")).toBe("United Kingdom");
     expect(countryLabel("India")).toBe("India");
     expect(countryLabel("Atlantis")).toBe("Atlantis");
   });
