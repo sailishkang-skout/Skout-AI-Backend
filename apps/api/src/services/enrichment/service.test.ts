@@ -168,6 +168,93 @@ describe("EnrichmentService.score inputs, credits and storage", () => {
     expect(store.deductCredits).toHaveBeenCalledWith(ws, 3, "ai_score", "p-live");
   });
 
+  describe("a prospect is charged for AI at most once per ICP version", () => {
+    const paidRow = (icpVersion: number, source = "rules+llm") => ({
+      workspaceId: ws,
+      prospectId: "p-once",
+      score: 64,
+      priority: "warm",
+      reasoning: "ai reasoning",
+      painPoints: ["hiring"],
+      painPointsRationale: "paid rationale",
+      scoredAt: new Date().toISOString(),
+      icpVersion,
+      source,
+      dimensions: { title: { score: 90, matched: true, explanation: "ai", counted: true }, signals: { score: 30, matched: true, explanation: "1 signal(s): hiring" } },
+      coverage: 0.8,
+      lowConfidence: false,
+    });
+    const rulesResult = {
+      prospectId: "p-once",
+      icpScore: 50,
+      icpBand: "medium",
+      coverage: 0.8,
+      lowConfidence: false,
+      intentScore: 30,
+      painPoints: [],
+      painPointsRationale: null,
+      outreachReadiness: "nurture",
+      reasoning: "rules",
+      source: "rules" as const,
+      dimensions: {},
+      liveAiCall: false,
+    };
+    function svcWith(store: MemoryStore, version: number) {
+      return new EnrichmentService(
+        store,
+        vi.fn(),
+        undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+        { loadIcpVersion: async () => version }
+      );
+    }
+
+    it("re-scoring an AI-scored prospect at the same ICP version makes no AI call and charges nothing", async () => {
+      const mocked = await mockedScoreProspect();
+      mocked.mockResolvedValueOnce(rulesResult);
+      const store = new MemoryStore();
+      await store.setScore(paidRow(7));
+      const deduct = vi.spyOn(store, "deductCredits");
+
+      const result = await svcWith(store, 7).score(ws, { prospectId: "p-once", companyDomain: "acme.com" }, icp);
+
+      expect(mocked.mock.calls.at(-1)?.[5]).toMatchObject({ allowLiveCall: false });
+      expect(deduct).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        creditsUsed: 0,
+        icpScore: 64,
+        icpBand: "medium",
+        source: "rules+llm",
+        painPoints: ["hiring"],
+        painPointsRationale: "paid rationale",
+        outreachReadiness: "warm",
+        icpVersion: 7,
+      });
+      expect(await store.getScore(ws, "p-once")).toMatchObject({ score: 64, source: "rules+llm", icpVersion: 7 });
+    });
+
+    it("after the ICP changes the prospect can be AI-scored (and charged) again", async () => {
+      const mocked = await mockedScoreProspect();
+      mocked.mockResolvedValueOnce(rulesResult);
+      const store = new MemoryStore();
+      await store.setScore(paidRow(6));
+
+      await svcWith(store, 7).score(ws, { prospectId: "p-once", companyDomain: "acme.com" }, icp);
+
+      expect(mocked.mock.calls.at(-1)?.[5]).toMatchObject({ allowLiveCall: true });
+    });
+
+    it("a rules-only stored score can still be upgraded with AI", async () => {
+      const mocked = await mockedScoreProspect();
+      mocked.mockResolvedValueOnce(rulesResult);
+      const store = new MemoryStore();
+      await store.setScore(paidRow(7, "rules"));
+
+      await svcWith(store, 7).score(ws, { prospectId: "p-once", companyDomain: "acme.com" }, icp);
+
+      expect(mocked.mock.calls.at(-1)?.[5]).toMatchObject({ allowLiveCall: true });
+    });
+  });
+
   it("stores icpVersion, source, coverage", async () => {
     await realScoring();
     const store = new MemoryStore();

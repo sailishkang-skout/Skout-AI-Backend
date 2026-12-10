@@ -250,10 +250,17 @@ export class EnrichmentService {
       throw new HttpError("ICP_NOT_CONFIGURED", 400);
     }
 
+    const icpVersion = this.scoring.loadIcpVersion ? await this.scoring.loadIcpVersion(workspaceId) : 0;
+    // A prospect is charged for AI at most once per ICP version: if it already has an AI-assisted
+    // score for this version, re-scoring (from any screen, with whatever data it sends) reuses it.
+    const stored = await this.store.getScore(workspaceId, prospectId);
+    const paidForThisVersion = stored?.source === "rules+llm" && stored.icpVersion === icpVersion;
     // Only call the AI when the charge for it would go through (holds, suspended subscription), so a
     // paid judgement is never made, cached, and then served free on retry.
-    const allowLiveCall = (opts.allowLiveCall ?? true) && (await this.store.canSpend(workspaceId, creditCost));
-    const icpVersion = this.scoring.loadIcpVersion ? await this.scoring.loadIcpVersion(workspaceId) : 0;
+    const allowLiveCall =
+      !paidForThisVersion &&
+      (opts.allowLiveCall ?? true) &&
+      (await this.store.canSpend(workspaceId, creditCost));
 
     // Snapshot fields first, then the known company (given, else the stored activation's).
     const company =
@@ -288,10 +295,26 @@ export class EnrichmentService {
     if (creditsUsed > 0) {
       await this.store.deductCredits(workspaceId, creditsUsed, "ai_score", prospectId);
     }
-    const keepStored =
-      opts.keepPaidScore &&
-      result.source !== "rules+llm" &&
-      (await this.store.getScore(workspaceId, prospectId))?.source === "rules+llm";
+    if (paidForThisVersion && stored && !opts.keepPaidScore && result.source !== "rules+llm") {
+      // Keep the paid result: a rules-only re-score would drop the AI similarity and pain points.
+      // (The phone gate, keepPaidScore, decides on the fresh rules score and keeps the row below.)
+      return {
+        ...result,
+        icpScore: stored.score,
+        icpBand: stored.score >= 75 ? "strong" : stored.score >= 45 ? "medium" : "weak",
+        outreachReadiness: stored.priority ?? result.outreachReadiness,
+        reasoning: stored.reasoning ?? result.reasoning,
+        painPoints: stored.painPoints,
+        painPointsRationale: stored.painPointsRationale,
+        source: "rules+llm",
+        dimensions: (stored.dimensions as ScoreResult["dimensions"] | null) ?? result.dimensions,
+        coverage: stored.coverage ?? result.coverage,
+        lowConfidence: stored.lowConfidence ?? result.lowConfidence,
+        creditsUsed,
+        icpVersion,
+      };
+    }
+    const keepStored = opts.keepPaidScore && result.source !== "rules+llm" && stored?.source === "rules+llm";
     if (keepStored) return { ...result, creditsUsed, icpVersion };
     await this.store.setScore({
       workspaceId,
