@@ -466,7 +466,13 @@ maybe("COPS-08 subscriptions", () => {
     const after = await reconciliation();
     expect(after.issues.find((i: { entity_id: string }) => i.entity_id === envelope.id)).toMatchObject({ kind: "envelope_contract_mismatch", provider_state: "signed", skout_state: "sent" });
     expect(after.issues.find((i: { entity_id: string }) => i.entity_id === stuck.id)).toMatchObject({ kind: "envelope_never_confirmed" });
-    expect((await reconciliation(OTHER)).issues).toEqual([]);
+    // Provider events for a link Skout has no record of have no workspace, and loadReconciliation shows
+    // them in every finance view on purpose, so a blanket [] here fails on any database holding one.
+    // Allow exactly those, and nothing else: any row that does belong to a workspace must stay in it.
+    const ownerless = await sql`select id from payment_provider_events where workspace_id is null`;
+    const allowed = new Set(ownerless.map((r: { id: string }) => r.id));
+    const seenByOther = (await reconciliation(OTHER)).issues as Array<{ entity_id: string }>;
+    expect(seenByOther.filter((i) => !allowed.has(i.entity_id))).toEqual([]);
 
     const subs = (await call("GET", "/finance/subscriptions?renewing_within_days=400")).json().data as Array<{ id: string; seats: number; status: string }>;
     expect(subs.find((x) => x.id === sub.id)).toMatchObject({ seats: 10, status: "active" });
