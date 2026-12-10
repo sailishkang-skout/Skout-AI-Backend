@@ -33,6 +33,16 @@ beforeEach(() => {
 });
 
 describe("backfillCompanySizes", () => {
+  it("falls back to the next provider when the first knows the company but has no size, and stops at the first size", async () => {
+    os.unsizedCompanyDomains.mockResolvedValue([{ domain: "acme.com", records: 7 }]);
+    const a = provider("revenuebase", { "acme.com": { companyName: "Acme" } });
+    const b = provider("datagma", { "acme.com": { employeeCount: 120 } });
+    const c = provider("wiza", { "acme.com": { employeeRange: "51-200" } });
+    const out = await backfillCompanySizes(cfg, [a, b, c], { limit: 10 });
+    expect(c.fetchCompany).not.toHaveBeenCalled();
+    expect(out).toMatchObject({ enriched: 1, byProvider: { datagma: 1 } });
+  });
+
   it("dry run lists the real domains it would look up and calls no provider", async () => {
     const p = provider("explorium", {});
     const out = await backfillCompanySizes(cfg, [p], { limit: 10, dryRun: true });
@@ -137,13 +147,14 @@ describe("sizeNewCompanies (vendor results, right after they are indexed)", () =
     expect(out).toEqual({ looked: 1, sized: 1 });
   });
 
-  it("stops at the first provider that knows the company, even without a size, so only one bills", async () => {
+  it("falls back to the next provider when the first knows the company but has no size", async () => {
     const a = provider("revenuebase", { "acme.com": { companyName: "Acme" } });
-    const b = provider("wiza", { "acme.com": { employeeRange: "11-50" } });
-    const out = await sizeNewCompanies(cfg, [a, b], [doc("acme.com")], claimAll);
-    expect(b.fetchCompany).not.toHaveBeenCalled();
-    expect(os.setCompanyFirmographics).not.toHaveBeenCalled();
-    expect(out).toEqual({ looked: 1, sized: 0 });
+    const b = provider("datagma", { "acme.com": { employeeRange: "11-50" } });
+    const c = provider("wiza", { "acme.com": { employeeRange: "51-200" } });
+    const out = await sizeNewCompanies(cfg, [a, b, c], [doc("acme.com")], claimAll);
+    expect(c.fetchCompany).not.toHaveBeenCalled();
+    expect(os.setCompanyFirmographics).toHaveBeenCalledWith(cfg, "acme.com", { employeeCount: undefined, employeeBucket: "11-50", industry: undefined });
+    expect(out).toEqual({ looked: 1, sized: 1 });
   });
 
   it("caps how many companies one search can look up", async () => {

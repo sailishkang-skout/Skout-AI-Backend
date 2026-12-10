@@ -85,11 +85,11 @@ export async function backfillCompanySizes(
         const company = await provider.fetchCompany(domain);
         errorsInARow.set(provider.name, 0);
         everAnswered.add(provider.name);
-        // The first provider that knows the company ends the lookup, size or not: asking the next
-        // one too would bill a second provider for the same company.
-        if (company) {
-          const size = sizeOf(company);
-          if (size) found = { ...size, provider: provider.name };
+        // Stop at the first provider that gives a size. One that knows the company but has no size
+        // falls through to the next (cheapest first), so a company can cost a second lookup.
+        const size = sizeOf(company);
+        if (size) {
+          found = { ...size, provider: provider.name };
           break;
         }
       } catch (err) {
@@ -163,13 +163,11 @@ export async function sizeNewCompanies(
         log.warn("company lookup failed", { provider: provider.name, domain, err });
         continue;
       }
-      if (!company) continue;
-      // First provider that knows the company ends it, size or not: one company, one bill.
+      // No size here (unknown company, or known without one): try the next, cheapest first.
       const size = sizeOf(company);
-      if (size) {
-        await setCompanyFirmographics(cfg, domain, size);
-        out.sized++;
-      }
+      if (!size) continue;
+      await setCompanyFirmographics(cfg, domain, size);
+      out.sized++;
       break;
     }
   }
