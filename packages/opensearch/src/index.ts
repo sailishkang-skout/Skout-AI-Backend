@@ -455,6 +455,76 @@ export function employeeSizeClause(min: number | undefined, max: number | undefi
   };
 }
 
+/** The scraper's size band for a count (same bands as toEmployeeBucket in scraper-contracts). */
+function bandFor(count: number): string {
+  if (count <= 10) return "1-10";
+  if (count <= 50) return "11-50";
+  if (count <= 200) return "51-200";
+  if (count <= 500) return "201-500";
+  if (count <= 1000) return "501-1000";
+  return "1000+";
+}
+
+const UNSIZED = [{ exists: { field: "employeeCount" } }, { exists: { field: "employeeBucket" } }];
+
+/** Company domains whose indexed records have no size at all, the most records first. */
+export async function unsizedCompanyDomains(cfg: OpenSearchConfig, limit: number): Promise<{ domain: string; records: number }[]> {
+  const index = cfg.index ?? PROSPECTS_INDEX;
+  const res = await osFetch<{ aggregations?: { domains?: { buckets: { key: string; doc_count: number }[] } } }>(cfg, `/${index}/_search`, {
+    method: "POST",
+    body: JSON.stringify({
+      size: 0,
+      query: { bool: { must_not: UNSIZED, filter: [{ exists: { field: "companyDomain" } }] } },
+      aggs: { domains: { terms: { field: "companyDomain", size: limit } } },
+    }),
+  });
+  return (res.aggregations?.domains?.buckets ?? []).map((b) => ({ domain: b.key, records: b.doc_count }));
+}
+
+/**
+ * Writes a company's size (and its industry, where a record has none) onto every record at that
+ * domain that has no employee count. Returns how many records were updated.
+ */
+export async function setCompanyFirmographics(
+  cfg: OpenSearchConfig,
+  domain: string,
+  facts: { employeeCount: number; industry?: string }
+): Promise<{ updated: number; failed: number }> {
+  const index = cfg.index ?? PROSPECTS_INDEX;
+  const found = await osFetch<{ hits?: { hits: { _id: string; _source?: { industry?: string } }[] } }>(cfg, `/${index}/_search`, {
+    method: "POST",
+    body: JSON.stringify({
+      size: 1000,
+      _source: ["industry"],
+      query: { bool: { filter: [{ term: { companyDomain: domain } }], must_not: [{ exists: { field: "employeeCount" } }] } },
+    }),
+  });
+  const hits = found.hits?.hits ?? [];
+  if (!hits.length) return { updated: 0, failed: 0 };
+  const now = new Date().toISOString();
+  const lines: string[] = [];
+  for (const hit of hits) {
+    lines.push(JSON.stringify({ update: { _index: index, _id: hit._id } }));
+    lines.push(
+      JSON.stringify({
+        doc: {
+          employeeCount: facts.employeeCount,
+          employeeBucket: bandFor(facts.employeeCount),
+          ...(facts.industry && !hit._source?.industry ? { industry: facts.industry } : {}),
+          updatedAt: now,
+        },
+      })
+    );
+  }
+  const res = await osFetch<{ items?: { update?: { error?: unknown } }[] }>(cfg, "/_bulk", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-ndjson" },
+    body: lines.join("\n") + "\n",
+  });
+  const failed = (res.items ?? []).filter((i) => i.update?.error).length;
+  return { updated: hits.length - failed, failed };
+}
+
 /** Build OpenSearch query from product filters + free-text query. */
 export function buildSearchQuery(filters: SearchFilters, page = 1, pageSize = 25, idField = "prospectId") {
   const must: object[] = [];

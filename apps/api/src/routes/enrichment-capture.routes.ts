@@ -2,6 +2,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { guardWithReleaseGate } from "../services/enrichment/release-gate.js";
 import { suggestForJobChanges } from "../services/enrichment/campaign.service.js";
 import { z } from "zod";
+import { createRegistryFromConfig } from "@skout/pal";
+import { backfillCompanySizes } from "../services/enrichment/company-size-backfill.service.js";
+import { palConfigFromEnv } from "../services/enrichment/index.js";
 import type { Db } from "@skout/db";
 import { assertPermission } from "@skout/auth";
 import { HttpError, requireWorkspaceId } from "../utils/http.js";
@@ -222,6 +225,27 @@ export async function enrichmentCaptureRoutes(app: FastifyInstance) {
     const searchIndex = openSearchConfigFromEnv(app.config);
     if (!searchIndex) return reply.status(503).send({ error: "search_index_unavailable" });
     return reply.send(await indexCapturedPeople(db, searchIndex, null));
+  });
+
+  // Looks up company size, once per company domain, for indexed prospects that have none, and
+  // writes it onto every record at that domain. Spends provider credits (platform keys, not a
+  // workspace's), capped by `limit`; `dryRun` reports what it would look up and calls nothing.
+  app.post("/enrichment/search-index/company-size-backfill", async (request, reply) => {
+    await authorize(request, "enrichment:admin");
+    const searchIndex = openSearchConfigFromEnv(app.config);
+    if (!searchIndex) return reply.status(503).send({ error: "search_index_unavailable" });
+    const body = z
+      .object({ limit: z.number().int().min(1).max(1000).default(300), dryRun: z.boolean().default(false) })
+      .parse(request.body ?? {});
+    const providers = createRegistryFromConfig(palConfigFromEnv(app.config)).firmographics;
+    try {
+      return reply.send(await backfillCompanySizes(searchIndex, providers, body));
+    } catch (error) {
+      if (error instanceof Error && /no company-data provider/i.test(error.message)) {
+        return reply.status(503).send({ error: "no_company_data_provider" });
+      }
+      throw error;
+    }
   });
 
   // Companies captured in this workspace, for the extension's company queue.
