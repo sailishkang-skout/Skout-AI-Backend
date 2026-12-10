@@ -240,7 +240,7 @@ describe("buildSearchQuery", () => {
     it("counts a band as overlapping when any part of it is in range", () => {
       expect(employeeBucketsOverlapping(150, 600)).toEqual(["51-200", "201-500", "501-1000"]);
       expect(employeeBucketsOverlapping(5000, undefined)).toEqual(["1000+", "1001-5000", "5001-10000", "10001+"]);
-      expect(employeeBucketsOverlapping(undefined, 10)).toEqual(["1-10"]);
+      expect(employeeBucketsOverlapping(undefined, 10)).toEqual(["1-10", "2-10"]);
     });
 
     it("finds records with no size at all", () => {

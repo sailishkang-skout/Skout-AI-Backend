@@ -1,5 +1,6 @@
 import type { CompanyData, FirmographicsProvider } from "../types.js";
 import { isSyntheticCaptureDomain } from "../capture-domains.js";
+import { normalizeEmployeeRange } from "./revenuebase.js";
 import { fetchJson } from "./http.js";
 
 export const EXPLORIUM_BASE_URL = "https://api.explorium.ai/v1";
@@ -68,6 +69,7 @@ export class ExploriumFirmographics implements FirmographicsProvider {
         (d.linkedin_industry_category as string | undefined) ??
         (d.naics_description as string | undefined),
       employeeCount: parseEmployeeRange(d.number_of_employees_range as string | undefined),
+      employeeRange: normalizeEmployeeRange(d.number_of_employees_range as string | undefined),
       hqCountry: d.country_name as string | undefined,
       hqCity: d.city_name as string | undefined,
     };

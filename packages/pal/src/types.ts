@@ -75,6 +75,11 @@ export interface CompanyData {
   companyName?: string;
   industry?: string;
   employeeCount?: number;
+  /**
+   * The provider's size band ("51-200", "10001+") when it gives a range, not a count. Then
+   * `employeeCount` is only an approximation for scoring; never store it as the real count.
+   */
+  employeeRange?: string;
   annualRevenue?: number;
   hqCountry?: string;
   hqCity?: string;
