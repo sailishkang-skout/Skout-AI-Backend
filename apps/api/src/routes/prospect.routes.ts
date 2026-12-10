@@ -320,6 +320,7 @@ const snapshotSchema = z.object({
 const enrichBodySchema = z.object({
   prospect: snapshotSchema,
   fields: z.array(z.enum(["company", "email", "validation", "phone"])).optional(),
+  bypassPhoneGate: z.boolean().optional(),
 });
 
 const activateBodySchema = z.object({
@@ -547,13 +548,14 @@ export async function prospectRoutes(app: FastifyInstance) {
     if (!request.userId) throw new HttpError("unauthorized", 401);
     await assertPermission(app.db, workspaceId, request.userId, "enrichment:enrich");
     const body = enrichBodySchema.parse(request.body ?? {});
+    const bypassPhoneGate = body.bypassPhoneGate === true && (body.fields?.includes("phone") ?? false);
     const svc = buildEnrichmentService(app.db, app.config);
 
     try {
       const job = await svc.enrichProspect(
         workspaceId,
         { ...body.prospect, prospectId: body.prospect.prospectId ?? id },
-        { fields: body.fields, trigger: "manual" }
+        { fields: body.fields, trigger: "manual", bypassPhoneGate },
       );
       if (job.status === "completed") {
         await emitSkoutEvent(app.db, app.config, {
@@ -572,7 +574,11 @@ export async function prospectRoutes(app: FastifyInstance) {
         entityType: "prospect",
         // Prospect ids are text; audit_logs.entity_id is uuid (see auditEntityId). The real id is in after_state.
         entityId: auditEntityId(body.prospect.prospectId ?? id),
-        afterState: { prospectId: body.prospect.prospectId ?? id, jobId: job.id },
+        afterState: {
+          prospectId: body.prospect.prospectId ?? id,
+          jobId: job.id,
+          ...(bypassPhoneGate ? { bypassPhoneGate: true } : {}),
+        },
       });
       
       return reply.status(202).send({

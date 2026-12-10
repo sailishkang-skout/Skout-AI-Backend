@@ -2,6 +2,7 @@ import { EnrichmentEngine, type AttemptLog, type EnrichField } from "@skout/pal"
 import { generateCompanyId, generateProspectId } from "@skout/shared";
 import { createLogger, captureException } from "@skout/observability";
 import { scoreProspectIcp, type IcpConfig, type ScoreInput, type ScoreResult } from "../intelligence-layer.service.js";
+import type { Redis } from "ioredis";
 import {
   InsufficientCreditsError,
   type EnrichmentBatch,
@@ -17,6 +18,7 @@ import { HttpError, isDatabaseError } from "../../utils/http.js";
 import { isIcpConfigured } from "../icp.service.js";
 import { isVerifiedEmailStatus, stripUnverifiedEmail } from "../../utils/verified-email.js";
 import type { CompanyData } from "@skout/pal";
+import { seniorityFromTitle } from "../scoring/normalize.js";
 
 const log = createLogger("enrichment.service");
 
@@ -50,6 +52,14 @@ export interface ProspectSnapshot {
   photoUrl?: string;
 }
 
+/** Optional scoring dependencies (trailing constructor arg so positional callers stay unchanged). */
+export interface ScoringDeps {
+  /** Current workspace ICP version — stored on each score and keys the AI judgement cache. Default 0. */
+  loadIcpVersion?: (workspaceId: string) => Promise<number>;
+  /** Redis for the AI judgement cache (null when unreachable). Default none: in-process cache only. */
+  getRedis?: () => Promise<Redis | null>;
+}
+
 export interface EnrichOptions {
   fields?: EnrichField[];
   trigger?: string;
@@ -57,16 +67,12 @@ export interface EnrichOptions {
   icp?: IcpConfig;
   /** 8.3 workbook quality threshold — passed straight through to the engine. */
   emailQualityThreshold?: number;
+  /** Per-request "Reveal phone anyway": skip the lead-score gate (name gate still applies). Never set by list/automatic paths. */
+  bypassPhoneGate?: boolean;
 }
 
 function inferSeniorityFromTitle(title?: string): string | undefined {
-  if (!title?.trim()) return undefined;
-  const t = title.toLowerCase();
-  if (/\b(cto|ceo|cfo|coo|chief|founder|president|vp|vice president|director|head of)\b/.test(t)) {
-    return "Executive";
-  }
-  if (/\bmanager|lead\b/.test(t)) return "Manager";
-  return undefined;
+  return seniorityFromTitle(title);
 }
 
 function scoreSnapshot(snapshot: ProspectSnapshot): ProspectSnapshot {
@@ -95,7 +101,8 @@ export class EnrichmentService {
      * snapshot. Failures here must never fail activation — see call site. */
     private readonly afterActivate?: (workspaceId: string, snapshot: ProspectSnapshot) => Promise<void>,
     /** PAPI-013 — records every provider call the waterfall made (failed and empty ones too). Never throws. */
-    private readonly recordProviderCalls?: (workspaceId: string, attempts: AttemptLog[]) => Promise<void>
+    private readonly recordProviderCalls?: (workspaceId: string, attempts: AttemptLog[]) => Promise<void>,
+    private readonly scoring: ScoringDeps = {}
   ) {}
 
   private async prepareWorkspace(workspaceId: string): Promise<void> {
@@ -223,7 +230,19 @@ export class EnrichmentService {
     );
   }
 
-  async score(workspaceId: string, snapshot: ProspectSnapshot, icp?: IcpConfig, creditCost = SCORE_CREDIT_COST) {
+  /**
+   * Score a prospect against the workspace ICP. Rules scoring is free; only a live AI call is charged
+   * (`creditCost`), and a live call is only allowed when the workspace can spend that much — otherwise
+   * the score is rules-only (or cached AI) and costs nothing. `keepPaidScore` leaves a stored
+   * rules+llm row in place when this score came out rules-only (the result is still returned).
+   */
+  async score(
+    workspaceId: string,
+    snapshot: ProspectSnapshot,
+    icp?: IcpConfig,
+    creditCost = SCORE_CREDIT_COST,
+    opts: { allowLiveCall?: boolean; keepPaidScore?: boolean } = {}
+  ): Promise<ScoreResult & { creditsUsed: number; icpVersion: number }> {
     await this.prepareWorkspace(workspaceId);
     const { prospectId } = this.resolveIds(snapshot);
     const resolvedIcp = icp ?? (this.loadIcp ? await this.loadIcp(workspaceId) : {});
@@ -231,31 +250,49 @@ export class EnrichmentService {
       throw new HttpError("ICP_NOT_CONFIGURED", 400);
     }
 
-    const balance = await this.store.getCreditBalance(workspaceId);
-    if (balance < creditCost) {
-      throw new InsufficientCreditsError(creditCost, balance);
-    }
+    // Only call the AI when the charge for it would go through (holds, suspended subscription), so a
+    // paid judgement is never made, cached, and then served free on retry.
+    const allowLiveCall = (opts.allowLiveCall ?? true) && (await this.store.canSpend(workspaceId, creditCost));
+    const icpVersion = this.scoring.loadIcpVersion ? await this.scoring.loadIcpVersion(workspaceId) : 0;
 
+    // Snapshot fields first, then the known company (given, else the stored activation's).
+    const company =
+      snapshot.company ??
+      ((await this.store.getActivation(workspaceId, prospectId))?.snapshot as Partial<ProspectSnapshot> | undefined)
+        ?.company;
     const scored = scoreSnapshot(snapshot);
     const input: ScoreInput = {
       prospectId,
       fullName: scored.fullName,
       title: scored.title,
       seniority: scored.seniority,
-      industry: scored.industry,
+      industry: scored.industry ?? company?.industry,
       country: scored.country,
-      employeeCount: scored.employeeCount,
+      employeeCount: scored.employeeCount ?? company?.employeeCount,
       companyDomain: scored.companyDomain,
       signals: scored.signals,
+      location: scored.location,
+      state: scored.state,
+      city: scored.city,
+      companyHqCountry: company?.hqCountry,
     };
-    const result = await scoreProspectIcp(
+    const { liveAiCall, ...result } = await scoreProspectIcp(
       this.aiServiceUrl,
       input,
       resolvedIcp,
       this.aiTimeoutMs ?? 5000,
-      this.openrouterApiKey
+      this.openrouterApiKey,
+      { workspaceId, icpVersion, allowLiveCall, redis: this.scoring.getRedis ? await this.scoring.getRedis() : null }
     );
-    await this.store.deductCredits(workspaceId, creditCost, "ai_score", prospectId);
+    const creditsUsed = liveAiCall ? creditCost : 0;
+    if (creditsUsed > 0) {
+      await this.store.deductCredits(workspaceId, creditsUsed, "ai_score", prospectId);
+    }
+    const keepStored =
+      opts.keepPaidScore &&
+      result.source !== "rules+llm" &&
+      (await this.store.getScore(workspaceId, prospectId))?.source === "rules+llm";
+    if (keepStored) return { ...result, creditsUsed, icpVersion };
     await this.store.setScore({
       workspaceId,
       prospectId,
@@ -265,9 +302,14 @@ export class EnrichmentService {
       painPoints: result.painPoints,
       painPointsRationale: result.painPointsRationale ?? null,
       scoredAt: new Date().toISOString(),
+      icpVersion,
+      source: result.source ?? null,
+      dimensions: result.dimensions ?? null,
+      coverage: result.coverage ?? null,
+      lowConfidence: result.lowConfidence ?? null,
     });
     if (this.afterScore) await this.afterScore(result, workspaceId);
-    return { ...result, creditsUsed: creditCost };
+    return { ...result, creditsUsed, icpVersion };
   }
 
   /**
@@ -317,8 +359,12 @@ export class EnrichmentService {
       const icp = opts.icp ?? (this.loadIcp ? await this.loadIcp(workspaceId) : {});
       const scoredSnapshot = scoreSnapshot(snapshot);
       const existingScore = await this.getStoredScore(workspaceId, snapshot);
+      // Live (paid) AI only when the score decides a gated phone lookup; email-only reveals and
+      // gate bypasses score rules-only, free.
+      const gatedPhone = fields.includes("phone") && !opts.bypassPhoneGate;
       let leadScore =
-        existingScore?.score ?? (await this.score(workspaceId, scoredSnapshot, icp)).icpScore;
+        existingScore?.score ??
+        (await this.score(workspaceId, scoredSnapshot, icp, SCORE_CREDIT_COST, { allowLiveCall: gatedPhone })).icpScore;
 
       const engine = await this.resolveEngine(workspaceId);
       const activationSnap: Partial<ProspectSnapshot> =
@@ -344,21 +390,30 @@ export class EnrichmentService {
         leadScore,
         fields,
         emailQualityThreshold: opts.emailQualityThreshold,
+        phoneScoreGate: icp.phoneScoreGate,
+        bypassPhoneGate: opts.bypassPhoneGate,
         resolveLeadScoreForPhone: fields.includes("phone")
-          ? async (company) => {
+          ? async (enrichedCompany) => {
+              // Phone-only enrich has no company result: fall back to the cached company.
+              const company = enrichedCompany ?? cachedCompany;
               if (company) {
+                // Country stays the person's own (score() falls back to location, then HQ country).
                 const enriched: ProspectSnapshot = {
                   ...scoredSnapshot,
                   industry: scoredSnapshot.industry ?? company.industry,
-                  country: scoredSnapshot.country ?? company.hqCountry,
                   employeeCount: scoredSnapshot.employeeCount ?? company.employeeCount,
                 };
                 const addsData =
                   enriched.industry !== scoredSnapshot.industry ||
-                  enriched.country !== scoredSnapshot.country ||
-                  enriched.employeeCount !== scoredSnapshot.employeeCount;
+                  enriched.employeeCount !== scoredSnapshot.employeeCount ||
+                  (!scoredSnapshot.country && Boolean(company.hqCountry));
                 if (addsData) {
-                  const result = await this.score(workspaceId, enriched, icp);
+                  // The gate re-score never calls the AI and never charges, and never replaces a
+                  // stored paid (rules+llm) score with a rules-only one.
+                  const result = await this.score(workspaceId, { ...enriched, company }, icp, SCORE_CREDIT_COST, {
+                    allowLiveCall: false,
+                    keepPaidScore: true,
+                  });
                   leadScore = result.icpScore;
                   return result.icpScore;
                 }
@@ -572,11 +627,9 @@ export class EnrichmentService {
       }
     }
 
+    // Upper bound: only scores that make a live AI call are charged, and with too few credits
+    // scoring falls back to free rules-only, so there is no up-front balance check.
     const totalCost = snapshots.length * SCORE_CREDIT_COST;
-    const balance = await this.store.getCreditBalance(workspaceId);
-    if (totalCost > 0 && balance < totalCost) {
-      throw new InsufficientCreditsError(totalCost, balance);
-    }
 
     return { list, icp, snapshots, totalCost };
   }
@@ -601,7 +654,7 @@ export class EnrichmentService {
 
     for (const snap of snapshots) {
       const result = await this.score(workspaceId, snap, icp);
-      creditsUsed += result.creditsUsed ?? SCORE_CREDIT_COST;
+      creditsUsed += result.creditsUsed;
       results.push({
         prospectId: result.prospectId,
         icpScore: result.icpScore,
@@ -630,11 +683,9 @@ export class EnrichmentService {
       throw new HttpError("ICP_NOT_CONFIGURED", 400);
     }
     const eligible = snapshots.filter((s) => s.companyDomain);
+    // Upper bound: only scores that make a live AI call are charged, and with too few credits
+    // scoring falls back to free rules-only, so there is no up-front balance check.
     const totalCost = eligible.length * SCORE_CREDIT_COST;
-    const balance = await this.store.getCreditBalance(workspaceId);
-    if (totalCost > 0 && balance < totalCost) {
-      throw new InsufficientCreditsError(totalCost, balance);
-    }
     return { icp, snapshots: eligible, totalCost };
   }
 
@@ -656,7 +707,7 @@ export class EnrichmentService {
 
     for (const snap of eligible) {
       const result = await this.score(workspaceId, snap, icp);
-      creditsUsed += result.creditsUsed ?? SCORE_CREDIT_COST;
+      creditsUsed += result.creditsUsed;
       results.push({
         prospectId: result.prospectId,
         icpScore: result.icpScore,
@@ -693,11 +744,9 @@ export class EnrichmentService {
       snapshots.push({ ...snap, companyDomain: snap.companyDomain, prospectId });
     }
 
+    // Upper bound: only scores that make a live AI call are charged, and with too few credits
+    // scoring falls back to free rules-only, so there is no up-front balance check.
     const totalCost = snapshots.length * SCORE_CREDIT_COST;
-    const balance = await this.store.getCreditBalance(workspaceId);
-    if (totalCost > 0 && balance < totalCost) {
-      throw new InsufficientCreditsError(totalCost, balance);
-    }
 
     return { icp, snapshots, totalCost };
   }
@@ -721,7 +770,7 @@ export class EnrichmentService {
 
     for (const snap of snapshots) {
       const result = await this.score(workspaceId, snap, icp);
-      creditsUsed += result.creditsUsed ?? SCORE_CREDIT_COST;
+      creditsUsed += result.creditsUsed;
       results.push({
         prospectId: result.prospectId,
         icpScore: result.icpScore,

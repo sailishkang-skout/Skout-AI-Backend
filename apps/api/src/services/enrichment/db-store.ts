@@ -15,6 +15,7 @@ import {
 } from "./types.js";
 import { trackCreditAdd, trackCreditSpend } from "../analytics-events.js";
 import { assertSubscriptionAllowsUse } from "../cops-subscription-access.js";
+import { availableCredits } from "../api-credits.service.js";
 
 const {
   creditBalances,
@@ -41,6 +42,17 @@ export class DbStore implements EnrichmentStore {
       .from(creditBalances)
       .where(scopedTo(creditBalances, workspaceId));
     return row?.balance ?? 0;
+  }
+
+  /** Mirrors deductCredits' checks (subscription access, balance minus active holds) without spending. */
+  async canSpend(workspaceId: string, amount: number): Promise<boolean> {
+    try {
+      await assertSubscriptionAllowsUse(this.db, workspaceId);
+      const { available } = await availableCredits(this.db, workspaceId);
+      return available >= amount;
+    } catch {
+      return false;
+    }
   }
 
   /** Positive amounts are refunds of earlier spend (e.g. a failed export) unless they are grants. */
@@ -412,6 +424,10 @@ export class DbStore implements EnrichmentStore {
         priority: score.priority,
         painPoints: score.painPoints,
         painPointsRationale: score.painPointsRationale,
+        icpVersion: score.icpVersion ?? null,
+        source: score.source ?? null,
+        dimensions: score.dimensions ?? null,
+        coverage: score.coverage ?? null,
       })
       .onConflictDoUpdate({
         target: [prospectScores.workspaceId, prospectScores.prospectId],
@@ -421,6 +437,10 @@ export class DbStore implements EnrichmentStore {
           priority: score.priority,
           painPoints: score.painPoints,
           painPointsRationale: score.painPointsRationale,
+          icpVersion: score.icpVersion ?? null,
+          source: score.source ?? null,
+          dimensions: score.dimensions ?? null,
+          coverage: score.coverage ?? null,
           scoredAt: new Date(),
         },
       });
@@ -442,6 +462,7 @@ export class DbStore implements EnrichmentStore {
           painPoints: row.painPoints ?? [],
           painPointsRationale: row.painPointsRationale ?? null,
           scoredAt: row.scoredAt.toISOString(),
+          ...scoreDetail(row),
         }
       : null;
   }
@@ -463,6 +484,7 @@ export class DbStore implements EnrichmentStore {
       painPoints: row.painPoints ?? [],
       painPointsRationale: row.painPointsRationale ?? null,
       scoredAt: row.scoredAt.toISOString(),
+      ...scoreDetail(row),
     }));
   }
 
@@ -594,4 +616,15 @@ export class DbStore implements EnrichmentStore {
       createdAt: row.createdAt.toISOString(),
     };
   }
+}
+
+/** The 0216 score-detail columns; all null on rows scored before them. */
+function scoreDetail(row: typeof prospectScores.$inferSelect) {
+  return {
+    icpVersion: row.icpVersion ?? null,
+    source: row.source ?? null,
+    dimensions: (row.dimensions as Record<string, unknown> | null) ?? null,
+    coverage: row.coverage ?? null,
+    lowConfidence: row.coverage == null ? null : row.coverage < 0.5,
+  };
 }

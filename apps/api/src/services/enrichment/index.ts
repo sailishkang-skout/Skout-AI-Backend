@@ -9,7 +9,8 @@ import {
 import { createLogger } from "@skout/observability";
 import type { Env } from "../../config/env.js";
 import { HttpError } from "../../utils/http.js";
-import { getWorkspaceIcp } from "../icp.service.js";
+import { getWorkspaceIcp, getWorkspaceIcpVersion } from "../icp.service.js";
+import { getRedis, isRedisAvailable } from "../../lib/redis.js";
 import { writeScoreToOpenSearch } from "../score-opensearch.js";
 import { flagIfQualified } from "@skout/crm-bridge";
 import { ensureDemoWorkspace } from "../demo-workspace.js";
@@ -139,8 +140,8 @@ export function buildEnrichmentService(db: Db | null, config: Env): EnrichmentSe
     db ? (ws) => ensureDemoWorkspace(db, ws) : undefined,
     async (result, workspaceId) => {
       await writeScoreToOpenSearch(config, result);
-      // Best-effort — a promotion-flag failure must never fail a scoring request that already
-      // deducted credits, matching the afterActivate hook's documented convention below.
+      // Best-effort — a promotion-flag failure must never fail a scoring request that may already
+      // have deducted credits, matching the afterActivate hook's documented convention below.
       if (db) {
         try {
           await flagIfQualified(db, workspaceId, result.prospectId, result.icpScore);
@@ -160,7 +161,11 @@ export function buildEnrichmentService(db: Db | null, config: Env): EnrichmentSe
             config
           )
       : undefined,
-    db ? recordEnrichmentProviderCalls(db, config) : undefined
+    db ? recordEnrichmentProviderCalls(db, config) : undefined,
+    {
+      loadIcpVersion: (ws) => getWorkspaceIcpVersion(db, ws),
+      getRedis: async () => (config.REDIS_URL && (await isRedisAvailable(config)) ? getRedis(config) : null),
+    }
   );
 }
 

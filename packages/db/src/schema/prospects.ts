@@ -5,6 +5,7 @@ import {
   jsonb,
   pgTable,
   primaryKey,
+  real,
   text,
   timestamp,
   unique,
@@ -97,6 +98,14 @@ export const prospectScores = pgTable(
     priority: text("priority"),
     painPoints: text("pain_points").array().notNull().default(sql`'{}'::text[]`),
     painPointsRationale: text("pain_points_rationale"),
+    /** Workspace ICP version the score was computed against; null on rows scored before 0216. */
+    icpVersion: integer("icp_version"),
+    /** "rules" | "rules+llm". */
+    source: text("source"),
+    /** Per-factor breakdown (score, matched, explanation, counted). */
+    dimensions: jsonb("dimensions"),
+    /** Counted factor weight / constrained factor weight (0–1). */
+    coverage: real("coverage"),
     scoredAt: timestamp("scored_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.workspaceId, table.prospectId] })]

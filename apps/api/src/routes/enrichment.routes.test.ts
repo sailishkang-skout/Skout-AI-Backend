@@ -15,6 +15,7 @@ import { and, desc, eq, isNull, like } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { loadEnv } from "../config/env.js";
 import { buildApp } from "../app.js";
+import { createSearchCacheService } from "../services/search-cache.service.js";
 import { ensureDemoIcp } from "../test/ensure-demo-icp.js";
 import { ensureDemoWorkspace } from "../services/demo-workspace.js";
 import { buildTestAuth, buildTestAuthEnv } from "@skout/auth";
@@ -206,6 +207,70 @@ describe("enrichment API (strategy §5–§9, Tier 2 activation)", () => {
     expect(body.creditsUsed).toBe(0);
   });
 
+  it("single enrich passes bypassPhoneGate past the score gate", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/v1/prospects/low-score-phone-bypass/enrich",
+      headers: { "x-workspace-id": WORKSPACE, "content-type": "application/json", Authorization: testAuth.bearer },
+      payload: {
+        prospect: { fullName: "Jane Doe", companyDomain: "example.com", industry: "Retail", country: "US" },
+        fields: ["phone"],
+        bypassPhoneGate: true,
+      },
+    });
+    expect(res.statusCode).toBe(202);
+    const body = res.json() as { attempts: { operation: string; status: string }[] };
+    expect(body.attempts.some((a) => a.operation === "score-gate" && a.status === "bypassed")).toBe(true);
+    const audit = await app.db!
+      .select({ afterState: schema.auditLogs.afterState })
+      .from(schema.auditLogs)
+      .where(and(eq(schema.auditLogs.workspaceId, WORKSPACE), eq(schema.auditLogs.action, "enrichment.enrich")));
+    expect(
+      audit.some((r) => {
+        const a = r.afterState as { prospectId?: string; bypassPhoneGate?: boolean };
+        return a.prospectId === "low-score-phone-bypass" && a.bypassPhoneGate === true;
+      })
+    ).toBe(true);
+  });
+
+  it("list enrich ignores bypassPhoneGate", async () => {
+    const create = await app.inject({
+      method: "POST",
+      url: "/api/v1/lists",
+      headers: { "x-workspace-id": WORKSPACE, "content-type": "application/json", Authorization: testAuth.bearer },
+      payload: { name: "Bypass Ignored List", mode: "static" },
+    });
+    expect(create.statusCode).toBe(201);
+    const list = create.json() as { id: string };
+    const members = await app.inject({
+      method: "POST",
+      url: `/api/v1/lists/${list.id}/members`,
+      headers: { "x-workspace-id": WORKSPACE, "content-type": "application/json", Authorization: testAuth.bearer },
+      payload: {
+        prospects: [{ prospectId: "bypass-list-amy", fullName: "Amy Lee", companyDomain: "example.com", title: "Intern" }],
+      },
+    });
+    expect(members.statusCode).toBe(200);
+    const enrich = await app.inject({
+      method: "POST",
+      url: `/api/v1/lists/${list.id}/enrich`,
+      headers: { "x-workspace-id": WORKSPACE, "content-type": "application/json", Authorization: testAuth.bearer },
+      payload: { fields: ["phone"], bypassPhoneGate: true },
+    });
+    expect(enrich.statusCode).toBe(202);
+    const jobs = await app.inject({
+      method: "GET",
+      url: "/api/v1/enrichment/jobs",
+      headers: { "x-workspace-id": WORKSPACE, Authorization: testAuth.bearer },
+    });
+    const listJobs = (jobs.json() as { data: { prospectId?: string }[] }).data.filter(
+      (j) => j.prospectId === "bypass-list-amy"
+    );
+    expect(listJobs.length).toBeGreaterThan(0);
+    expect(JSON.stringify(listJobs)).toContain("score-gate");
+    expect(JSON.stringify(listJobs)).not.toContain("bypassed");
+  });
+
   it("allows phone when gate is overridden via env (§6)", async () => {
     const config = loadEnv();
     const gateApp = await buildApp({
@@ -366,6 +431,57 @@ describe("enrichment API (strategy §5–§9, Tier 2 activation)", () => {
     expect(["strong", "medium", "weak"]).toContain(body.icpBand);
     expect(body.intentScore).toBeGreaterThan(0);
     expect(body.outreachReadiness).toBeTruthy();
+  });
+
+  it("charges nothing for a rules-only score when no AI is configured", async () => {
+    const noAiApp = await buildApp({
+      ...loadEnv(),
+      ...BASE_OVERRIDES,
+      OPENROUTER_API_KEY: undefined as unknown as string,
+      ...buildTestAuthEnv(),
+    });
+    try {
+      const headers = {
+        "x-workspace-id": WORKSPACE,
+        "content-type": "application/json",
+        Authorization: testAuth.bearer,
+      };
+      const before = await noAiApp.inject({ method: "GET", url: "/api/v1/enrichment/credits", headers });
+      const res = await noAiApp.inject({
+        method: "POST",
+        url: "/api/v1/enrichment/score",
+        headers,
+        payload: {
+          prospect: { companyDomain: "acme.com", title: "VP Sales", industry: "Software", employeeCount: 250 },
+          icp: { industries: ["Software"], minEmployees: 50, maxEmployees: 500 },
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as { creditsUsed: number; source: string };
+      expect(body.creditsUsed).toBe(0);
+      expect(body.source).toBe("rules");
+      const after = await noAiApp.inject({ method: "GET", url: "/api/v1/enrichment/credits", headers });
+      expect((after.json() as { balance: number }).balance).toBe((before.json() as { balance: number }).balance);
+    } finally {
+      await noAiApp.close();
+    }
+  });
+
+  it("clears the cached prospect detail after a single score", async () => {
+    const prospectId = `score-cache-${randomUUID()}`;
+    const cache = createSearchCacheService(app.config);
+    await cache.setById(WORKSPACE, prospectId, { id: prospectId, icpScore: 10, icpVersion: 0 });
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/v1/enrichment/score",
+      headers: { "x-workspace-id": WORKSPACE, "content-type": "application/json", Authorization: testAuth.bearer },
+      payload: {
+        prospect: { prospectId, companyDomain: "acme.com", title: "VP Sales", industry: "Software", employeeCount: 250 },
+        icp: { industries: ["Software"], minEmployees: 50, maxEmployees: 500 },
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(await cache.getById(WORKSPACE, prospectId)).toBeNull();
   });
 
   it("creates a list and bulk-enriches members (§8 user intent trigger)", async () => {

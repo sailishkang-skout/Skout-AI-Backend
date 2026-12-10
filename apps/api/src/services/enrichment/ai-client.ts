@@ -1,5 +1,7 @@
 import { injectTraceContext } from "@skout/observability";
-import { llmChat, resolveModel } from "../llm-gateway.js";
+import type { Redis } from "ioredis";
+import { scoreFit, type FitResult } from "../scoring/fit-score.js";
+import { getJudgement } from "../scoring/ai-judgement.js";
 
 export interface ScoreInput {
   prospectId: string;
@@ -12,6 +14,10 @@ export interface ScoreInput {
   companyDomain?: string;
   signals?: string[];
   jobPosts?: { title: string; department?: string }[];
+  location?: string;
+  state?: string;
+  city?: string;
+  companyHqCountry?: string;
 }
 
 export type IntentType = "in_market" | "researching" | "not_ready" | "unknown";
@@ -41,6 +47,8 @@ export interface IcpConfig {
   autoRescoreOnChange?: boolean;
   /** R14 — re-score a prospect (or list) after enrichment completes. Spends score credits. Default: false. */
   autoRescoreOnEnrichment?: boolean;
+  /** Per-workspace phone lookup gate (integer 0-100): phone lookups run only above this lead score. Unset = platform default. */
+  phoneScoreGate?: number;
   /** Raw answers captured by the signup onboarding wizard (stored alongside the derived ICP). */
   onboarding?: OnboardingProfile;
 }
@@ -100,81 +108,47 @@ export interface DimensionScore {
   score: number;
   matched: boolean;
   explanation: string;
+  /** Whether this factor contributed to the total (ICP constrains it and the prospect value is known). */
+  counted?: boolean;
 }
 
 export interface ScoreResult {
   prospectId: string;
   icpScore: number;
   icpBand: string;
+  coverage: number;
+  lowConfidence: boolean;
   intentScore: number;
   painPoints: string[];
   painPointsRationale: string | null;
   outreachReadiness: string;
   reasoning: string;
-  source: "llm" | "heuristic";
+  source: "rules" | "rules+llm";
   creditsUsed?: number;
   dimensions: Record<string, DimensionScore>;
   intentClassification?: IntentClassification;
 }
 
-const BANDS = (s: number) => (s >= 75 ? "strong" : s >= 45 ? "medium" : "weak");
 const READINESS = (icp: number, intent: number) =>
   icp >= 75 && intent >= 60 ? "ready" : icp >= 60 ? "warm" : icp >= 40 ? "nurture" : "not_qualified";
 
-/** Local deterministic fallback mirroring apps/ai /v1/score (strategy §9). */
-export function scoreLocally(input: ScoreInput, icp: IcpConfig = {}): ScoreResult {
-  let score = 40;
+/** Plain-language intent explanation; never includes title or industry. */
+function explainIntent(signals: string[], jobPostCount: number): string {
+  if (signals.length === 0 && jobPostCount === 0) return "No buying signals found";
+  const parts: string[] = [];
+  if (signals.length > 0) {
+    parts.push(`${signals.length} signal(s): ${signals.map((s) => s.replace(/_/g, " ")).join(", ")}`);
+  }
+  if (jobPostCount > 0) parts.push(`${jobPostCount} job post(s)`);
+  return parts.join("; ");
+}
+
+/** Shared FitResult -> ScoreResult mapping (rules source; callers overlay AI fields). */
+function toScoreResult(input: ScoreInput, fit: FitResult): ScoreResult {
   const dimensions: Record<string, DimensionScore> = {};
-
-  if (icp.industries?.length && input.industry) {
-    if (icp.industries.includes(input.industry)) {
-      score += 20;
-      dimensions.industry = { score: 80, matched: true, explanation: `${input.industry} is in target industries` };
-    } else {
-      score -= 10;
-      dimensions.industry = { score: 20, matched: false, explanation: `${input.industry} not in target industries` };
-    }
-  } else {
-    dimensions.industry = { score: 50, matched: true, explanation: "Industry not specified in ICP" };
+  for (const [k, f] of Object.entries(fit.factors)) {
+    dimensions[k] = { score: f.score, matched: f.matched, explanation: f.explanation, counted: f.counted };
   }
-
-  if (icp.seniorities?.length && input.seniority) {
-    if (icp.seniorities.includes(input.seniority)) {
-      score += 15;
-      dimensions.seniority = { score: 80, matched: true, explanation: `${input.seniority} matches target seniority` };
-    } else {
-      dimensions.seniority = { score: 30, matched: false, explanation: `${input.seniority} not in target seniorities` };
-    }
-  } else {
-    dimensions.seniority = { score: 50, matched: true, explanation: "Seniority not specified in ICP" };
-  }
-
-  if (icp.countries?.length && input.country) {
-    if (icp.countries.includes(input.country)) {
-      score += 10;
-      dimensions.geography = { score: 80, matched: true, explanation: `${input.country} is in target countries` };
-    } else {
-      score -= 5;
-      dimensions.geography = { score: 20, matched: false, explanation: `${input.country} not in target countries` };
-    }
-  } else {
-    dimensions.geography = { score: 50, matched: true, explanation: "Geography not specified in ICP" };
-  }
-
-  if (input.employeeCount != null) {
-    const lo = icp.minEmployees ?? 0;
-    const hi = icp.maxEmployees ?? Number.MAX_SAFE_INTEGER;
-    if (input.employeeCount >= lo && input.employeeCount <= hi) {
-      score += 10;
-      dimensions.company_size = { score: 80, matched: true, explanation: `${input.employeeCount} employees fits range` };
-    } else {
-      dimensions.company_size = { score: 20, matched: false, explanation: `${input.employeeCount} employees outside range` };
-    }
-  } else {
-    dimensions.company_size = { score: 50, matched: true, explanation: "Employee count unknown" };
-  }
-
-  dimensions.title = { score: 50, matched: true, explanation: "Title not evaluated in local fallback" };
 
   // Signals / intent — mirrors apps/ai _intent_score_from_signals (R5.2)
   const signals = input.signals ?? [];
@@ -184,133 +158,35 @@ export function scoreLocally(input: ScoreInput, icp: IcpConfig = {}): ScoreResul
   if (strongCount > 0) {
     intentScore = Math.min(100, Math.max(intentScore, 50 + 15 * strongCount));
   }
-  dimensions.signals =
-    signals.length > 0
-      ? { score: intentScore, matched: true, explanation: `${signals.length} signal(s): ${signals.join(", ")}` }
-      : { score: 0, matched: false, explanation: "No intent signals detected" };
+  dimensions.signals = {
+    score: signals.length > 0 ? intentScore : 0,
+    matched: signals.length > 0,
+    explanation: explainIntent(signals, input.jobPosts?.length ?? 0),
+  };
 
-  const icpScore = Math.max(0, Math.min(100, score));
-  const reasons = Object.entries(dimensions)
-    .filter(([k, d]) => d.matched && k !== "signals" && !d.explanation.includes("not specified") && !d.explanation.includes("unknown") && !d.explanation.includes("not evaluated"))
-    .map(([, d]) => d.explanation);
+  const reasons = Object.values(fit.factors)
+    .filter((f) => f.counted && f.matched)
+    .map((f) => f.explanation);
 
   return {
     prospectId: input.prospectId,
-    icpScore,
-    icpBand: BANDS(icpScore),
+    icpScore: fit.icpScore,
+    icpBand: fit.band,
+    coverage: fit.coverage,
+    lowConfidence: fit.lowConfidence,
     intentScore,
     painPoints: [],
     painPointsRationale: null,
-    outreachReadiness: READINESS(icpScore, intentScore),
+    outreachReadiness: READINESS(fit.icpScore, intentScore),
     reasoning: reasons.join("; ") || "baseline score",
-    source: "heuristic",
+    source: "rules",
     dimensions,
   };
 }
 
-const PAIN_POINT_ENUM = [
-  "scaling", "hiring", "tooling", "technical_debt", "data_quality",
-  "compliance", "cost_reduction", "integration", "customer_retention",
-  "pipeline", "reporting", "onboarding",
-] as const;
-
-function buildSystemPrompt(icp: IcpConfig): string {
-  const lines = [
-    "You are a B2B sales intelligence engine. Score a prospect against the ICP below.",
-    "Return JSON with keys: icp_score (0-100), intent_score (0-100), reasoning (string),",
-    `pain_points (string[] — pick only values from: ${PAIN_POINT_ENUM.join(", ")}),`,
-    "pain_rationale (string — one sentence explaining which signals led to each pain point),",
-    "and dimensions (object with keys: industry, seniority, geography,",
-    "company_size, title, signals — each having score (0-100), matched (bool), explanation (string)).",
-    "",
-    "ICP CONFIGURATION:",
-    `seller_company: ${icp.companyName || "not specified"}`,
-    `product: ${icp.productDescription || "not specified"}`,
-    `customer_pains_solved: ${icp.customerPainPoints?.join(", ") || "none"}`,
-    `industries: ${icp.industries?.join(", ") || "any"}`,
-    `countries: ${icp.countries?.join(", ") || "any"}`,
-    `seniorities: ${icp.seniorities?.join(", ") || "any"}`,
-    `titles: ${icp.titles?.join(", ") || "any"}`,
-    `keywords: ${icp.keywords?.join(", ") || "none"}`,
-    `employee range: ${icp.minEmployees ?? 0} – ${icp.maxEmployees ?? "unlimited"}`,
-  ];
-  return lines.join("\n");
-}
-
-function buildUserPrompt(input: ScoreInput, baseline: ScoreResult): string {
-  return JSON.stringify({
-    prospect_id: input.prospectId,
-    full_name: input.fullName,
-    title: input.title,
-    seniority: input.seniority,
-    industry: input.industry,
-    country: input.country,
-    employee_count: input.employeeCount,
-    company_domain: input.companyDomain,
-    signals: input.signals ?? [],
-    baseline_icp_score: baseline.icpScore,
-    baseline_intent_score: baseline.intentScore,
-  });
-}
-
-function parseDimensions(raw: unknown, fallback: Record<string, DimensionScore>): Record<string, DimensionScore> {
-  if (!raw || typeof raw !== "object") return fallback;
-  const result: Record<string, DimensionScore> = { ...fallback };
-  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
-    if (val && typeof val === "object") {
-      const v = val as Record<string, unknown>;
-      result[key] = {
-        score: Math.max(0, Math.min(100, Number(v.score ?? fallback[key]?.score ?? 50))),
-        matched: Boolean(v.matched ?? fallback[key]?.matched ?? false),
-        explanation: String(v.explanation ?? fallback[key]?.explanation ?? ""),
-      };
-    }
-  }
-  return result;
-}
-
-async function scoreWithLLM(
-  input: ScoreInput,
-  icp: IcpConfig,
-  timeoutMs: number,
-  openrouterApiKey?: string
-): Promise<ScoreResult> {
-  if (!openrouterApiKey) throw new Error("openrouter_not_configured");
-  const model = resolveModel("enrichment_score");
-  const baseline = scoreLocally(input, icp);
-
-  const res = await llmChat({ purpose: "enrichment_score", apiKey: openrouterApiKey, timeoutMs }, {
-    model,
-    response_format: { type: "json_object" },
-    messages: [
-      { role: "system", content: buildSystemPrompt(icp) },
-      { role: "user", content: buildUserPrompt(input, baseline) },
-    ],
-  });
-
-  const data = JSON.parse(res.choices[0]?.message?.content ?? "{}") as Record<string, unknown>;
-  const icpScore = Math.max(0, Math.min(100, Number(data.icp_score ?? baseline.icpScore)));
-  const intentScore = Math.max(0, Math.min(100, Number(data.intent_score ?? baseline.intentScore)));
-  const rawPain = data.pain_points;
-  const painPoints = Array.isArray(rawPain)
-    ? rawPain.map(String).filter((p) => (PAIN_POINT_ENUM as readonly string[]).includes(p))
-    : [];
-  const painPointsRationale = typeof data.pain_rationale === "string" && data.pain_rationale
-    ? data.pain_rationale
-    : null;
-
-  return {
-    prospectId: input.prospectId,
-    icpScore,
-    icpBand: BANDS(icpScore),
-    intentScore,
-    painPoints,
-    painPointsRationale,
-    outreachReadiness: READINESS(icpScore, intentScore),
-    reasoning: String(data.reasoning ?? baseline.reasoning),
-    source: "llm",
-    dimensions: parseDimensions(data.dimensions, baseline.dimensions),
-  };
+/** Local deterministic scorer; thin wrapper over the weighted fit scorer (services/scoring/fit-score). */
+export function scoreLocally(input: ScoreInput, icp: IcpConfig = {}): ScoreResult {
+  return toScoreResult(input, scoreFit(input, icp));
 }
 
 const HITL_CONFIDENCE_THRESHOLD = 0.65;
@@ -364,96 +240,59 @@ export async function classifyIntent(
   }
 }
 
-/** Calls LLM directly (OpenRouter / Google / OpenAI) or Python AI service, with heuristic fallback. */
+/**
+ * Scores a prospect: deterministic rules first, then an optional (cached) AI judgement that can only
+ * raise the title/industry factors and adds pain points. Intent comes from the Python /v1/classify
+ * service only when aiServiceUrl is set AND this score made a live judgement call; otherwise it is the
+ * local signal-based intent. `liveAiCall` is true only when a fresh (billable) LLM call was made.
+ */
 export async function scoreProspect(
   aiServiceUrl: string | undefined,
   input: ScoreInput,
   icp: IcpConfig = {},
   timeoutMs = 5000,
-  openrouterApiKey?: string
-): Promise<ScoreResult> {
-  // Direct LLM path (no Python service needed)
-  if (!aiServiceUrl && openrouterApiKey) {
-    try {
-      return await scoreWithLLM(input, icp, timeoutMs, openrouterApiKey);
-    } catch (err) {
-      console.error("[scoreProspect] LLM failed, falling back to heuristic:", err);
-      return scoreLocally(input, icp);
+  openrouterApiKey?: string,
+  opts: { workspaceId?: string; icpVersion?: number; allowLiveCall?: boolean; redis?: Redis | null } = {}
+): Promise<ScoreResult & { liveAiCall: boolean }> {
+  const rules = scoreFit(input, icp);
+  let result = toScoreResult(input, rules);
+  let liveAiCall = false;
+
+  const { judgement, liveCall } = await getJudgement({
+    workspaceId: opts.workspaceId,
+    icp,
+    icpVersion: opts.icpVersion ?? 0,
+    input,
+    openrouterApiKey,
+    allowLiveCall: opts.allowLiveCall ?? true,
+    timeoutMs,
+    redis: opts.redis ?? null,
+  });
+  if (judgement) {
+    const rescored = toScoreResult(input, scoreFit(input, icp, judgement.similarity));
+    result = {
+      ...rescored,
+      source: "rules+llm",
+      painPoints: judgement.painPoints,
+      painPointsRationale: judgement.painPointsRationale,
+      reasoning: judgement.reasoning ?? result.reasoning,
+    };
+    liveAiCall = liveCall;
+  }
+
+  // /v1/classify can call an LLM, so it runs only when this score already makes a live (paid)
+  // judgement call. Rules-only and cached scores keep the local signal-based intent: no AI, no charge.
+  if (aiServiceUrl && liveAiCall) {
+    const intentResult = await classifyIntent(aiServiceUrl, input, timeoutMs);
+    if (intentResult) {
+      result = {
+        ...result,
+        intentScore: intentResult.intentScore,
+        outreachReadiness: intentResult.requiresHitl ? "nurture" : intentResult.outreachReadiness,
+        intentClassification: intentResult,
+      };
     }
   }
 
-  if (!aiServiceUrl) return scoreLocally(input, icp);
-
-  // Python AI service path — call /v1/score for ICP + /v1/classify for intent in parallel
-  try {
-    const [scoreRes, intentResult] = await Promise.all([
-      fetch(`${aiServiceUrl}/v1/score`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...injectTraceContext() },
-        body: JSON.stringify({
-          prospect: {
-            prospect_id: input.prospectId,
-            full_name: input.fullName,
-            title: input.title,
-            seniority: input.seniority,
-            industry: input.industry,
-            country: input.country,
-            employee_count: input.employeeCount,
-            company_domain: input.companyDomain,
-            signals: input.signals ?? [],
-          },
-          icp: {
-            industries: icp.industries ?? [],
-            countries: icp.countries ?? [],
-            seniorities: icp.seniorities ?? [],
-            titles: icp.titles ?? [],
-            keywords: icp.keywords ?? [],
-            min_employees: icp.minEmployees,
-            max_employees: icp.maxEmployees,
-            company_name: icp.companyName,
-            product_description: icp.productDescription,
-            customer_pain_points: icp.customerPainPoints ?? [],
-          },
-        }),
-        signal: AbortSignal.timeout(timeoutMs),
-      }),
-      classifyIntent(aiServiceUrl, input, timeoutMs),
-    ]);
-
-    if (!scoreRes.ok) return scoreLocally(input, icp);
-    const data = (await scoreRes.json()) as Record<string, unknown>;
-    const localFallback = scoreLocally(input, icp);
-
-    // Intent from /v1/classify takes precedence over /v1/score's intent_score
-    const intentScore = intentResult
-      ? intentResult.intentScore
-      : Number(data.intent_score ?? 0);
-    const outreachReadiness = intentResult
-      ? (intentResult.requiresHitl ? "nurture" : intentResult.outreachReadiness)
-      : String(data.outreach_readiness ?? "nurture");
-
-    const rawAiPain = data.pain_points;
-    const aiPainPoints = Array.isArray(rawAiPain)
-      ? rawAiPain.map(String).filter((p) => (PAIN_POINT_ENUM as readonly string[]).includes(p))
-      : [];
-    const aiPainRationale = typeof data.pain_rationale === "string" && data.pain_rationale
-      ? data.pain_rationale
-      : null;
-
-    return {
-      prospectId: String(data.prospect_id ?? input.prospectId),
-      icpScore: Number(data.icp_score ?? 0),
-      icpBand: String(data.icp_band ?? "weak"),
-      intentScore,
-      painPoints: aiPainPoints,
-      painPointsRationale: aiPainRationale,
-      outreachReadiness,
-      reasoning: String(data.reasoning ?? ""),
-      source: data.source === "llm" ? "llm" : "heuristic",
-      dimensions: parseDimensions(data.dimensions, localFallback.dimensions),
-      intentClassification: intentResult ?? undefined,
-    };
-  } catch {
-    return scoreLocally(input, icp);
-  }
+  return { ...result, liveAiCall };
 }

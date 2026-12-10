@@ -5,7 +5,8 @@ import { normalizeDomain } from "@skout/shared";
 import type { Env } from "../../config/env.js";
 import type { IcpConfig, ScoreInput, ScoreResult } from "../../services/enrichment/ai-client.js";
 import { scoreProspectIcp } from "../../services/intelligence-layer.service.js";
-import { getWorkspaceIcp, isIcpConfigured } from "../../services/icp.service.js";
+import { getWorkspaceIcp, getWorkspaceIcpVersion, isIcpConfigured } from "../../services/icp.service.js";
+import { getRedis, isRedisAvailable } from "../../lib/redis.js";
 import { PublicApiError } from "../errors.js";
 import type { PublicEndpoint } from "../pipeline.js";
 import { loadPerson } from "./people.js";
@@ -14,10 +15,11 @@ import { loadPerson } from "./people.js";
  * POST /scores (PAPI-059, public API PRD §7.3, §8).
  *
  * Scores up to 100 people or companies against the workspace's ICP, with the same scorer as the
- * app (AI service, else the LLM, else the local heuristic). Priced scores.score per record, which
- * follows the app's enrichment.score_credit_cost unless an API price is set; charged only for
- * records that were scored. A record given as a person_id is filled from Skout's index. Scores are
- * returned, not saved to the workspace.
+ * app (rules, plus a cached AI judgement when an LLM is configured). Priced scores.score per record,
+ * which follows the app's enrichment.score_credit_cost unless an API price is set; like the app,
+ * a record is charged only when its score made a live AI call (rules-only and cached scores are
+ * free). A record given as a person_id is filled from Skout's index. Scores are returned, not saved
+ * to the workspace.
  */
 export const SCORES_MAX = 100;
 
@@ -50,8 +52,8 @@ export interface ScoresResponse {
 export interface ScoresDeps {
   env: Env;
   db: Db;
-  /** The scorer; tests inject a fake one. */
-  score?: (input: ScoreInput, icp: IcpConfig) => Promise<ScoreResult>;
+  /** The scorer; tests inject a fake one. `liveAiCall` marks a billable score. */
+  score?: (input: ScoreInput, icp: IcpConfig, workspaceId: string) => Promise<ScoreResult & { liveAiCall?: boolean }>;
   loadIcp?: (workspaceId: string) => Promise<IcpConfig>;
 }
 
@@ -92,8 +94,14 @@ const recordKey = (r: ScoreRecord) =>
 export function createScoresEndpoint(deps: ScoresDeps): PublicEndpoint<typeof scoresInput, ScoresResponse> {
   const score =
     deps.score ??
-    ((input: ScoreInput, icp: IcpConfig) =>
-      scoreProspectIcp(deps.env.AI_SERVICE_URL, input, icp, deps.env.ENRICHMENT_AI_TIMEOUT_MS ?? 5000, deps.env.OPENROUTER_API_KEY));
+    (async (input: ScoreInput, icp: IcpConfig, workspaceId: string) =>
+      scoreProspectIcp(deps.env.AI_SERVICE_URL, input, icp, deps.env.ENRICHMENT_AI_TIMEOUT_MS ?? 5000, deps.env.OPENROUTER_API_KEY, {
+        workspaceId,
+        icpVersion: await getWorkspaceIcpVersion(deps.db, workspaceId),
+        // The pipeline has already reserved this call's maximum cost, so a live AI call is affordable.
+        allowLiveCall: true,
+        redis: deps.env.REDIS_URL && (await isRedisAvailable(deps.env)) ? getRedis(deps.env) : null,
+      }));
   const loadIcp = deps.loadIcp ?? ((ws: string) => getWorkspaceIcp(deps.db, ws));
   return {
     method: "POST",
@@ -109,6 +117,7 @@ export function createScoresEndpoint(deps: ScoresDeps): PublicEndpoint<typeof sc
         throw new PublicApiError("invalid_request", "Set up your ideal customer profile (ICP) in Skout before scoring. Nothing was charged.");
       }
 
+      let liveCalls = 0;
       const scoreOne = async (r: ScoreRecord): Promise<PublicScore | FailedScore> => {
         const base = { ref: r.ref ?? null, person_id: r.person_id ?? null, type: r.type };
         let input: ScoreInput;
@@ -139,7 +148,8 @@ export function createScoresEndpoint(deps: ScoresDeps): PublicEndpoint<typeof sc
           };
         }
         try {
-          const s = await score(input, icp);
+          const s = await score(input, icp, workspaceId);
+          if (s.liveAiCall) liveCalls += 1;
           return {
             ...base,
             score: Math.round(s.icpScore),
@@ -162,7 +172,7 @@ export function createScoresEndpoint(deps: ScoresDeps): PublicEndpoint<typeof sc
       if (scored === 0 && results.every((r) => "error" in r && r.error === "scoring_failed")) {
         throw new PublicApiError("upstream_unavailable", "Scoring is temporarily unavailable. Nothing was charged; try again.");
       }
-      return { data: { results, scored, failed: results.length - scored }, charge: scored * prices["scores.score"].credits };
+      return { data: { results, scored, failed: results.length - scored }, charge: liveCalls * prices["scores.score"].credits };
     },
 
     fixture: (input) => ({

@@ -70,6 +70,16 @@ export interface ProspectScore {
   painPoints: string[];
   painPointsRationale: string | null;
   scoredAt: string;
+  /** Workspace ICP version the score was computed against. Null on rows scored before 0216. */
+  icpVersion?: number | null;
+  /** "rules" | "rules+llm"; null on old rows. */
+  source?: string | null;
+  /** Per-factor breakdown; null on old rows. */
+  dimensions?: Record<string, unknown> | null;
+  /** Counted / constrained factor weight (0–1); null on old rows. */
+  coverage?: number | null;
+  /** Derived from coverage (< 0.5); null when coverage is unknown. */
+  lowConfidence?: boolean | null;
 }
 
 /** Thrown when a paid step is requested with insufficient credits. */
@@ -91,6 +101,11 @@ export interface ListJobsOptions {
 
 export interface EnrichmentStore {
   getCreditBalance(workspaceId: string): Promise<number>;
+  /**
+   * Whether `deductCredits(workspaceId, amount)` would succeed right now: spendable balance (wallet
+   * minus active holds) covers it and the subscription allows use. Never throws.
+   */
+  canSpend(workspaceId: string, amount: number): Promise<boolean>;
   addCredits(workspaceId: string, amount: number, action: string, ref?: string): Promise<number>;
   deductCredits(workspaceId: string, amount: number, action: string, ref?: string): Promise<number>;
 

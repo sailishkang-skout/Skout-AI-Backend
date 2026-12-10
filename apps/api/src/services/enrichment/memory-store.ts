@@ -47,6 +47,10 @@ export class MemoryStore implements EnrichmentStore {
     return this.ws(workspaceId).credits;
   }
 
+  async canSpend(workspaceId: string, amount: number): Promise<boolean> {
+    return this.ws(workspaceId).credits >= amount;
+  }
+
   async addCredits(workspaceId: string, amount: number): Promise<number> {
     const w = this.ws(workspaceId);
     w.credits += amount;

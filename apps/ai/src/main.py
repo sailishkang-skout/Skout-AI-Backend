@@ -398,6 +398,19 @@ def _classify_message_heuristic(content: str) -> tuple[str, float, str]:
     return "other", 0.4, "No strong intent keywords matched"
 
 
+def _explain_intent(signals: list[str], job_post_count: int = 0) -> str:
+    """Plain-language intent explanation (no title/industry debug fields)."""
+    if not signals and not job_post_count:
+        return "No buying signals found"
+    parts: list[str] = []
+    if signals:
+        labels = ", ".join(sig.replace("_", " ") for sig in signals)
+        parts.append(f"{len(signals)} signal(s): {labels}")
+    if job_post_count:
+        parts.append(f"{job_post_count} job post(s)")
+    return "; ".join(parts)
+
+
 def _classify_prospect_heuristic(
     signals: list[str],
     job_post_snippets: list[str],
@@ -406,16 +419,7 @@ def _classify_prospect_heuristic(
 ) -> tuple[str, float, str, int]:
     score = _intent_score_from_signals(signals, job_post_snippets)
     label = _label_from_intent_score(score)
-    parts: list[str] = []
-    if signals:
-        parts.append(f"signals={','.join(signals)}")
-    if job_post_snippets:
-        parts.append(f"{len(job_post_snippets)} job-post snippet(s)")
-    if title:
-        parts.append(f"title={title}")
-    if industry:
-        parts.append(f"industry={industry}")
-    rationale = "; ".join(parts) or "No firmographic or signal evidence"
+    rationale = _explain_intent(signals, len(job_post_snippets))
     # Confidence rises with evidence volume
     evidence = len(signals) + (1 if job_post_snippets else 0) + (1 if title else 0)
     confidence = min(0.95, 0.4 + 0.12 * evidence)
@@ -627,9 +631,9 @@ def _score_heuristic(request: ScoreRequest) -> ScoreResponse:
     # Signals / intent — shared with /v1/classify (R5.2)
     intent_score = _intent_score_from_signals(p.signals)
     if p.signals:
-        dims["signals"] = {"score": intent_score, "matched": True, "explanation": f"{len(p.signals)} signal(s): {', '.join(p.signals)}"}
+        dims["signals"] = {"score": intent_score, "matched": True, "explanation": _explain_intent(p.signals)}
     else:
-        dims["signals"] = {"score": 0, "matched": False, "explanation": "No intent signals detected"}
+        dims["signals"] = {"score": 0, "matched": False, "explanation": _explain_intent([])}
 
     icp_score = max(0, min(100, score))
     pain_points = sorted({_INTENT_SIGNALS[s] for s in p.signals if s in _INTENT_SIGNALS})

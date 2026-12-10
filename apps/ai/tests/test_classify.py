@@ -319,3 +319,29 @@ def test_classify_route_is_registered_once():
     ]
     duplicates = {p for p in paths if paths.count(p) > 1}
     assert duplicates == set()
+
+
+class TestPlainLanguageRationale:
+    def test_rationale_has_no_debug_fields(self):
+        from src.main import _classify_prospect_heuristic
+
+        _, _, rationale, _ = _classify_prospect_heuristic([], [], "Program Lead", "HR")
+        assert rationale == "No buying signals found"
+
+    def test_rationale_lists_signals(self):
+        from src.main import _classify_prospect_heuristic
+
+        _, _, rationale, _ = _classify_prospect_heuristic(
+            ["recent_funding"], [], "Program Lead", "HR"
+        )
+        assert rationale == "1 signal(s): recent funding"
+
+    def test_rationale_includes_job_posts(self):
+        from src.main import _classify_prospect_heuristic
+
+        _, _, rationale, _ = _classify_prospect_heuristic(
+            ["recent_funding", "recent_hiring"], ["a", "b"], "x", "y"
+        )
+        assert rationale == "2 signal(s): recent funding, recent hiring; 2 job post(s)"
+        _, _, only_jobs, _ = _classify_prospect_heuristic([], ["a"], None, None)
+        assert only_jobs == "1 job post(s)"

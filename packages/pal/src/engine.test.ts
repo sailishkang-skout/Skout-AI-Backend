@@ -65,6 +65,61 @@ describe("EnrichmentEngine", () => {
     expect(out.attempts.some((a) => a.operation === "fetchPhone")).toBe(true);
   });
 
+  it("bypass skips the score gate but keeps the name gate", async () => {
+    const engine = new EnrichmentEngine(createStubRegistry(), { phoneScoreGate: 80 });
+    const out = await engine.enrich({
+      prospectId: "p1",
+      fullName: "Jane Doe",
+      companyDomain: "example.com",
+      fields: ["phone"],
+      leadScore: 10,
+      bypassPhoneGate: true,
+    });
+    expect(out.attempts.some((a) => a.operation === "fetchPhone")).toBe(true);
+    const noName = await engine.enrich({
+      prospectId: "p2",
+      companyDomain: "example.com",
+      fields: ["phone"],
+      leadScore: 10,
+      bypassPhoneGate: true,
+    });
+    expect(noName.attempts.some((a) => a.operation === "name-gate" && a.status === "skipped")).toBe(true);
+    expect(noName.attempts.some((a) => a.operation === "fetchPhone")).toBe(false);
+  });
+
+  it("input gate overrides engine gate", async () => {
+    const engine = new EnrichmentEngine(createStubRegistry(), { phoneScoreGate: 80 });
+    const out = await engine.enrich({
+      prospectId: "p1",
+      fullName: "Jane Doe",
+      companyDomain: "example.com",
+      fields: ["phone"],
+      leadScore: 25,
+      phoneScoreGate: 20,
+    });
+    expect(out.attempts.some((a) => a.operation === "fetchPhone")).toBe(true);
+  });
+
+  it("bypassed attempt is logged", async () => {
+    const engine = new EnrichmentEngine(createStubRegistry(), { phoneScoreGate: 80 });
+    const out = await engine.enrich({
+      prospectId: "p1",
+      fullName: "Jane Doe",
+      companyDomain: "example.com",
+      fields: ["phone"],
+      leadScore: 10,
+      bypassPhoneGate: true,
+    });
+    expect(out.attempts).toContainEqual(
+      expect.objectContaining({
+        provider: "phone-gate",
+        operation: "score-gate",
+        status: "bypassed",
+        detail: "lead score 10 <= 80, bypassed by user",
+      })
+    );
+  });
+
   it("falls through phone providers and reports all attempts on failure", async () => {
     class FailPhone implements PhoneProvider {
       constructor(readonly name: string) {}

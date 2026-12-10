@@ -69,6 +69,7 @@ describe.skipIf(!url)("eraseUserAccount", () => {
     await sql`insert into invite_sessions (user_id, token, expires_at) values (${userId}, ${randomUUID()}, now() + interval '1 day')`;
     await sql`insert into google_sheets_connections (workspace_id, user_id) values (${workspaceId}, ${userId})`;
     await sql`insert into notifications (workspace_id, user_id, type, title) values (${workspaceId}, ${userId}, 't', 'hi')`;
+    await sql`insert into recent_searches (workspace_id, user_id, filters_hash, filters) values (${workspaceId}, ${userId}, ${randomUUID()}, ${"{}"}::jsonb)`;
     await sql`insert into notification_preferences (workspace_id, user_id, type) values (${workspaceId}, ${userId}, 't')`;
     await sql`insert into calendar_connections (workspace_id, user_id, connected_email, oauth_access_token_encrypted)
               values (${workspaceId}, ${userId}, ${email}, 'enc')`;
@@ -154,6 +155,7 @@ describe.skipIf(!url)("eraseUserAccount", () => {
       ["auth_verification_tokens", "user_id"], ["invite_sessions", "user_id"], ["user_avatars", "user_id"],
       ["google_sheets_connections", "user_id"], ["workspace_member_roles", "user_id"], ["workspace_members", "user_id"],
       ["notifications", "user_id"], ["notification_preferences", "user_id"], ["calendar_connections", "user_id"],
+      ["recent_searches", "user_id"],
     ] as const) {
       expect({ table, n: await count(table, column, user) }).toEqual({ table, n: 0 });
     }

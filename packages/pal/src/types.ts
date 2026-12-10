@@ -15,6 +15,10 @@ export interface EnrichmentInput {
   cachedCompany?: CompanyData;
   /** AI lead score (0–100). Phone enrichment is gated on this (> 80). */
   leadScore?: number;
+  /** Per-request: look up the phone even when the lead score is at or below the gate (name gate still applies). */
+  bypassPhoneGate?: boolean;
+  /** Per-workspace score gate; overrides the engine option when set. */
+  phoneScoreGate?: number;
   /** Re-score after firmographics, right before the phone gate. */
   resolveLeadScoreForPhone?: (company?: CompanyData) => Promise<number>;
   /** Which fields to enrich. Defaults to company + email + validation. */
@@ -44,7 +48,7 @@ export interface FieldResult {
   billingSource?: CredentialSource;
 }
 
-export type AttemptStatus = "ok" | "miss" | "error" | "skipped";
+export type AttemptStatus = "ok" | "miss" | "error" | "skipped" | "bypassed";
 
 export interface AttemptLog {
   order: number;

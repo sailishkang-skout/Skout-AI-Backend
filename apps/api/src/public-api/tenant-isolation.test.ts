@@ -472,7 +472,9 @@ maybe("PAPI-111 public API tenant isolation suite", () => {
             painPointsRationale: null,
             outreachReadiness: "warm",
             reasoning: "Mocked isolation score",
-            source: "heuristic",
+            source: "rules",
+  coverage: 1,
+  lowConfidence: false,
             dimensions: {},
           }),
         }) as never;
@@ -702,7 +704,10 @@ maybe("PAPI-111 public API tenant isolation suite", () => {
     expect(byKey.get("POST /emails/verify/batch")!.statusCode).toBe(202);
     expect(byKey.get("POST /scores")!.statusCode).toBe(200);
     expect(byKey.get("GET /usage")!.statusCode).toBe(200);
-    expect(byKey.get("GET /usage")!.json().data.credits.balance).toBe(97);
+    // Scoring charges only for a live AI call (none without an AI key), so take what /scores charged.
+    const scoreCharged = Number(byKey.get("POST /scores")!.headers["x-credits-charged"] ?? 0);
+    const expectedBalance = 99 - scoreCharged;
+    expect(byKey.get("GET /usage")!.json().data.credits.balance).toBe(expectedBalance);
     expect(byKey.get("GET /webhooks")!.statusCode).toBe(200);
     expect(JSON.stringify(byKey.get("GET /webhooks")!.json())).not.toContain(
       "b-secret",
@@ -710,9 +715,9 @@ maybe("PAPI-111 public API tenant isolation suite", () => {
     expect(byKey.get("POST /webhooks")!.statusCode).toBe(201);
 
     expect(await availableCredits(db, a.ws)).toMatchObject({
-      balance: 97,
+      balance: expectedBalance,
       held: 0,
-      available: 97,
+      available: expectedBalance,
     });
     expect(await availableCredits(db, b.ws)).toMatchObject({
       balance: bBefore.balance,

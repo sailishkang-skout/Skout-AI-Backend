@@ -39,9 +39,14 @@ const result = (input: ScoreInput, icpScore: number): ScoreResult => ({
   painPointsRationale: null,
   outreachReadiness: "warm",
   reasoning: `Fits on ${input.industry ?? input.title ?? "company"}`,
-  source: "heuristic",
+  source: "rules",
+  coverage: 1,
+  lowConfidence: false,
   dimensions: {},
 });
+
+/** The fake scorer's results count as live AI calls (the only scores that are charged). */
+const live = (r: ScoreResult) => ({ ...r, liveAiCall: true });
 
 maybe("scores endpoint (PAPI-059)", () => {
   const { db, sql } = createDb(url as string);
@@ -49,7 +54,7 @@ maybe("scores endpoint (PAPI-059)", () => {
   const users: string[] = [];
   const seen: ScoreInput[] = [];
   let icp: IcpConfig = { industries: ["Software"] };
-  let scorer: (input: ScoreInput) => Promise<ScoreResult> = async (i) => result(i, i.industry === "Software" ? 82.6 : 40);
+  let scorer: (input: ScoreInput) => Promise<ScoreResult & { liveAiCall?: boolean }> = async (i) => live(result(i, i.industry === "Software" ? 82.6 : 40));
   const A = { ws: "", key: "", testKey: "", narrowKey: "" };
   const P = { ws: "", key: "" };
 
@@ -115,7 +120,7 @@ maybe("scores endpoint (PAPI-059)", () => {
   beforeEach(() => {
     seen.length = 0;
     icp = { industries: ["Software"] };
-    scorer = async (i) => result(i, i.industry === "Software" ? 82.6 : 40);
+    scorer = async (i) => live(result(i, i.industry === "Software" ? 82.6 : 40));
     osGet.mockReset();
     osGet.mockResolvedValue(null);
   });
@@ -187,7 +192,7 @@ maybe("scores endpoint (PAPI-059)", () => {
     expect((await post(A.key, [{ title: "CTO" }, { industry: "Software" }])).statusCode).toBe(503);
     scorer = async (i) => {
       if (i.title === "Breaks") throw new Error("one bad record");
-      return result(i, 70);
+      return live(result(i, 70));
     };
     const mixed = await post(A.key, [{ title: "Breaks" }, { title: "Fine" }]);
     expect(mixed.json().data).toMatchObject({ scored: 1, failed: 1 });
@@ -207,5 +212,30 @@ maybe("scores endpoint (PAPI-059)", () => {
     expect(fx.json().data.results[0]).toMatchObject({ ref: "r", score: 80 });
     expect(seen).toHaveLength(0);
     expect(await balance(A.ws)).toBe(before);
+  });
+});
+
+/** Credits follow the app: only a score that made a live AI call is charged (no DB needed). */
+describe("scores endpoint charging", () => {
+  const handle = (score: (input: ScoreInput) => Promise<ScoreResult & { liveAiCall?: boolean }>, records: unknown[]) =>
+    createScoresEndpoint({ env, db: {} as never, score, loadIcp: async () => ({ industries: ["Software"] }) }).handle({
+      input: { records } as never,
+      workspaceId: randomUUID(),
+      prices: { "scores.score": { credits: 3 } } as never,
+      ids: codec,
+    } as never);
+
+  it("charges nothing for rules-only or cached scores", async () => {
+    const out = await handle(async (i) => ({ ...result(i, 70), liveAiCall: false }), [{ title: "CTO" }, { title: "VP" }]);
+    expect(out.data.scored).toBe(2);
+    expect(out.charge).toBe(0);
+  });
+
+  it("charges the configured price per score that made a live AI call", async () => {
+    const out = await handle(
+      async (i) => ({ ...result(i, 70), liveAiCall: i.title === "CTO" }),
+      [{ title: "CTO" }, { title: "VP" }]
+    );
+    expect(out.charge).toBe(3);
   });
 });

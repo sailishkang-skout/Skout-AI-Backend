@@ -64,3 +64,4 @@ export * from "./llm-calls.js";
 export * from "./approval-requests.js";
 export * from "./proactive.js";
 export * from "./account-deletion.js";
+export * from "./search.js";
