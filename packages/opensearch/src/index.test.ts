@@ -118,12 +118,29 @@ describe("company size backfill helpers", () => {
 
     const search = JSON.parse(String(fetchMock.mock.calls[0]![1]!.body));
     expect(search.query.bool.filter).toEqual([{ term: { companyDomain: "acme.com" } }]);
-    expect(search.query.bool.must_not).toEqual([{ exists: { field: "employeeCount" } }]);
+    expect(search.query.bool.must_not).toEqual([{ exists: { field: "employeeCount" } }, { exists: { field: "employeeBucket" } }]);
     const lines = String(fetchMock.mock.calls[1]![1]!.body).trim().split("\n").map((l) => JSON.parse(l));
     expect(lines[0]).toEqual({ update: { _index: "prospects", _id: "p1" } });
     expect(lines[1].doc).toMatchObject({ employeeCount: 120, employeeBucket: "51-200", industry: "Retail" });
     expect(lines[3].doc).toMatchObject({ employeeCount: 120 });
     expect(lines[3].doc).not.toHaveProperty("industry");
+  });
+
+  it("stores a provider's size band as a band, without inventing a count", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(ok({ hits: { hits: [{ _id: "p1", _source: {} }] } }))
+      .mockResolvedValueOnce(ok({ items: [{ update: {} }] }));
+    await setCompanyFirmographics(cfg, "acme.com", { employeeBucket: "51-200" });
+    const doc = JSON.parse(String(fetchMock.mock.calls[1]![1]!.body).trim().split("\n")[1]!).doc;
+    expect(doc.employeeBucket).toBe("51-200");
+    expect(doc).not.toHaveProperty("employeeCount");
+  });
+
+  it("writes nothing when it has neither a count nor a band", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    expect(await setCompanyFirmographics(cfg, "acme.com", { industry: "Retail" })).toEqual({ updated: 0, failed: 0 });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("does nothing when no record at the domain is unsized", async () => {

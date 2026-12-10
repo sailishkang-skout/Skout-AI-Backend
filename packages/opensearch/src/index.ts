@@ -406,7 +406,7 @@ export function seniorityClause(values: string[]): object {
  * Company-size bands the index stores in `employeeBucket`: the scraper's ("1000+") and Wiza's
  * ("1001-5000"...). Vendors often give a band and no count, so the size filter matches on both.
  */
-const EMPLOYEE_BUCKETS = ["1-10", "11-50", "51-200", "201-500", "501-1000", "1000+", "1001-5000", "5001-10000", "10001+"];
+const EMPLOYEE_BUCKETS = ["1-10", "2-10", "11-50", "51-200", "201-500", "501-1000", "1000+", "1001-5000", "5001-10000", "10001+"];
 
 /** "51-200" → [51, 200], "1000+" → [1000, ∞]; anything else → undefined. */
 function bucketRange(label: string): [number, number] | undefined {
@@ -488,15 +488,16 @@ export async function unsizedCompanyDomains(cfg: OpenSearchConfig, limit: number
 export async function setCompanyFirmographics(
   cfg: OpenSearchConfig,
   domain: string,
-  facts: { employeeCount: number; industry?: string }
+  facts: { employeeCount?: number; employeeBucket?: string; industry?: string }
 ): Promise<{ updated: number; failed: number }> {
+  if (facts.employeeCount == null && !facts.employeeBucket) return { updated: 0, failed: 0 };
   const index = cfg.index ?? PROSPECTS_INDEX;
   const found = await osFetch<{ hits?: { hits: { _id: string; _source?: { industry?: string } }[] } }>(cfg, `/${index}/_search`, {
     method: "POST",
     body: JSON.stringify({
       size: 1000,
       _source: ["industry"],
-      query: { bool: { filter: [{ term: { companyDomain: domain } }], must_not: [{ exists: { field: "employeeCount" } }] } },
+      query: { bool: { filter: [{ term: { companyDomain: domain } }], must_not: UNSIZED } },
     }),
   });
   const hits = found.hits?.hits ?? [];
@@ -508,8 +509,10 @@ export async function setCompanyFirmographics(
     lines.push(
       JSON.stringify({
         doc: {
-          employeeCount: facts.employeeCount,
-          employeeBucket: bandFor(facts.employeeCount),
+          // A provider band is stored as a band; only a real count is stored as a count.
+          ...(facts.employeeCount != null
+            ? { employeeCount: facts.employeeCount, employeeBucket: bandFor(facts.employeeCount) }
+            : { employeeBucket: facts.employeeBucket }),
           ...(facts.industry && !hit._source?.industry ? { industry: facts.industry } : {}),
           updatedAt: now,
         },

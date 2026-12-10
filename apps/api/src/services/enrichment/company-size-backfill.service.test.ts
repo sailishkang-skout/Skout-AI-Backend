@@ -47,8 +47,8 @@ describe("backfillCompanySizes", () => {
     const out = await backfillCompanySizes(cfg, [first, second], { limit: 10 });
 
     expect(second.fetchCompany).not.toHaveBeenCalledWith("acme.com", undefined);
-    expect(os.setCompanyFirmographics).toHaveBeenCalledWith(cfg, "acme.com", { employeeCount: 120, industry: "Retail" });
-    expect(os.setCompanyFirmographics).toHaveBeenCalledWith(cfg, "beta.io", { employeeCount: 40, industry: undefined });
+    expect(os.setCompanyFirmographics).toHaveBeenCalledWith(cfg, "acme.com", { employeeCount: 120, employeeBucket: undefined, industry: "Retail" });
+    expect(os.setCompanyFirmographics).toHaveBeenCalledWith(cfg, "beta.io", { employeeCount: 40, employeeBucket: undefined, industry: undefined });
     expect(out).toMatchObject({
       dryRun: false,
       domains: 3,
@@ -59,6 +59,30 @@ describe("backfillCompanySizes", () => {
       providerCalls: 5,
       providerErrors: 1,
     });
+  });
+
+  it("stores a provider's size range as a band, not as a count", async () => {
+    const p = provider("revenuebase", { "acme.com": { employeeRange: "51-200", employeeCount: 126, industry: "Retail" } });
+    await backfillCompanySizes(cfg, [p], { limit: 1 });
+    expect(os.setCompanyFirmographics).toHaveBeenCalledWith(cfg, "acme.com", { employeeCount: undefined, employeeBucket: "51-200", industry: "Retail" });
+  });
+
+  it("stops calling a provider that fails on every one of its first calls", async () => {
+    os.unsizedCompanyDomains.mockResolvedValue(Array.from({ length: 20 }, (_, i) => ({ domain: `d${i}.com`, records: 1 })));
+    const broken = provider("explorium", Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`d${i}.com`, new Error("HTTP 401 Unauthorized")])));
+    const working = provider("revenuebase", {});
+    const out = await backfillCompanySizes(cfg, [broken, working], { limit: 20 });
+    expect(broken.fetchCompany).toHaveBeenCalledTimes(5);
+    expect(working.fetchCompany).toHaveBeenCalledTimes(20);
+    expect(out.providersStopped).toEqual({ explorium: "HTTP 401 Unauthorized" });
+  });
+
+  it("ends the run early when every provider has been stopped", async () => {
+    os.unsizedCompanyDomains.mockResolvedValue(Array.from({ length: 20 }, (_, i) => ({ domain: `d${i}.com`, records: 1 })));
+    const broken = provider("revenuebase", Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`d${i}.com`, new Error("HTTP 404 Not Found")])));
+    const out = await backfillCompanySizes(cfg, [broken], { limit: 20 });
+    expect(broken.fetchCompany).toHaveBeenCalledTimes(5);
+    expect(out.notFound).toHaveLength(5);
   });
 
   it("never spends more than the limit", async () => {

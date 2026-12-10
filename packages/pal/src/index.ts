@@ -16,7 +16,7 @@ export { MillionVerifier, MILLIONVERIFIER_BASE_URL } from "./adapters/millionver
 export { ZeroBounce, ZEROBOUNCE_BASE_URL } from "./adapters/zerobounce.js";
 export { NeverBounce, NEVERBOUNCE_BASE_URL } from "./adapters/neverbounce.js";
 export { PeopleDataLabsFirmographics, PDL_BASE_URL } from "./adapters/peopledatalabs.js";
-export { RevenueBaseFirmographics, REVENUEBASE_BASE_URL } from "./adapters/revenuebase.js";
+export { normalizeEmployeeRange, RevenueBaseFirmographics, REVENUEBASE_BASE_URL } from "./adapters/revenuebase.js";
 export { ExploriumFirmographics, EXPLORIUM_BASE_URL } from "./adapters/explorium.js";
 export { CoresignalFirmographics, CORESIGNAL_BASE_URL } from "./adapters/coresignal.js";
 export { DatagmaPhone, DATAGMA_BASE_URL } from "./adapters/datagma.js";
