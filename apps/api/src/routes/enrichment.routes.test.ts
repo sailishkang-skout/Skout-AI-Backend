@@ -9,7 +9,26 @@
  *   - Review date: revisit once apps/crm's internal API surface fully shipped (Wave 2)
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+// Bulk enrich is queued when Redis is up (as in CI), but no worker runs in this test app: run the
+// job inline at enqueue time, against the same database, so the batch is finished on return.
+vi.mock("../workers/list-enrich.queue.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../workers/list-enrich.queue.js")>();
+  return {
+    ...actual,
+    enqueueListEnrichJob: async (...[config, payload]: Parameters<typeof actual.enqueueListEnrichJob>) => {
+      const { createDb } = await import("@skout/db");
+      const { runListEnrichJob } = await import("../workers/list-enrich.worker.js");
+      const { db, sql } = createDb(config.DATABASE_URL!);
+      try {
+        await runListEnrichJob(db, config, payload);
+      } finally {
+        await sql.end();
+      }
+    },
+  };
+});
 import { schema } from "@skout/db";
 import { and, desc, eq, isNull, like } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -538,7 +557,14 @@ describe("enrichment API (strategy §5–§9, Tier 2 activation)", () => {
     expect(enrich.statusCode).toBe(202);
     const batch = enrich.json() as { batchId: string; status: string; total: number };
     expect(batch.total).toBe(2);
-    expect(batch.status).toBe("completed");
+    expect(["running", "completed"]).toContain(batch.status);
+    const polled = await app.inject({
+      method: "GET",
+      url: `/api/v1/enrichment/batches/${batch.batchId}`,
+      headers: { "x-workspace-id": WORKSPACE, Authorization: testAuth.bearer },
+    });
+    expect(polled.statusCode).toBe(200);
+    expect((polled.json() as { status: string }).status).toBe("completed");
 
     const jobs = await app.inject({
       method: "GET",

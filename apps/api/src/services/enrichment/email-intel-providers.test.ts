@@ -1,7 +1,12 @@
 // cSpell:ignore skout
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStubRegistry, EnrichmentEngine, type EmailVerifier } from "@skout/pal";
-import { EmailIntelFinder, EmailIntelVerifier, withEmailIntel } from "./email-intel-providers.js";
+import {
+  EmailIntelFinder,
+  EmailIntelVerifier,
+  resetEmailIntelBreakers,
+  withEmailIntel,
+} from "./email-intel-providers.js";
 
 const cfg = { EMAIL_INTEL_SERVICE_URL: "https://ei.test", EMAIL_INTEL_TIMEOUT_MS: 1000, EMAIL_INTEL_DISCOVER_TIMEOUT_MS: 1000 };
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
@@ -15,7 +20,11 @@ const verifyBody = (status: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  resetEmailIntelBreakers();
+});
 
 describe("EmailIntelVerifier", () => {
   it("maps a conclusive email-intel status to a PAL verdict", async () => {
@@ -125,5 +134,89 @@ describe("inside the enrichment engine", () => {
     const out = await engineWith().enrich(input);
     expect(fallback.calls).toBe(0);
     expect(out.results.find((r) => r.field === "email_status")).toMatchObject({ provider: "email-intel", value: "invalid" });
+  });
+});
+
+describe("when email-intel keeps failing (staging: no worker, port 25 blocked)", () => {
+  const down = () =>
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    });
+
+  it("stops calling it after two failures in a row and skips it straight away", async () => {
+    const spy = down();
+    const v = new EmailIntelVerifier(cfg);
+    await expect(v.verify("a@acme.com")).rejects.toThrow(/unavailable/);
+    await expect(v.verify("a@acme.com")).rejects.toThrow(/unavailable/);
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    await expect(v.verify("a@acme.com")).rejects.toThrow(/skipped/);
+    await expect(new EmailIntelFinder(cfg).findEmail("Ada Lovelace", "acme.com")).rejects.toThrow(/skipped/);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not count inconclusive or weak answers as the service being down", async () => {
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(verifyBody("SMTP_ERROR")));
+    const v = new EmailIntelVerifier(cfg);
+    for (let i = 0; i < 3; i++) await expect(v.verify("a@gmail.com")).rejects.toThrow(/inconclusive/);
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not count a 4xx (our bad request) as the service being down", async () => {
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("bad", { status: 400 }));
+    const v = new EmailIntelVerifier(cfg);
+    for (let i = 0; i < 3; i++) await expect(v.verify("a@acme.com")).rejects.toThrow(/unavailable/);
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it("after the cool-down, probes in the background without making the caller wait, and closes on success", async () => {
+    vi.useFakeTimers();
+    const spy = down();
+    const v = new EmailIntelVerifier(cfg);
+    await expect(v.verify("a@acme.com")).rejects.toThrow();
+    await expect(v.verify("a@acme.com")).rejects.toThrow();
+
+    vi.advanceTimersByTime(11 * 60_000);
+    spy.mockImplementation(async () => json(verifyBody("VERIFIED")));
+    // The caller is still skipped; the probe runs behind it.
+    await expect(v.verify("a@acme.com")).rejects.toThrow(/skipped/);
+    expect(spy).toHaveBeenCalledTimes(3);
+    await vi.runAllTimersAsync();
+
+    expect((await v.verify("a@acme.com")).status).toBe("valid");
+  });
+
+  it("stays open for another cool-down when the background probe fails", async () => {
+    vi.useFakeTimers();
+    const spy = down();
+    const v = new EmailIntelVerifier(cfg);
+    await expect(v.verify("a@acme.com")).rejects.toThrow();
+    await expect(v.verify("a@acme.com")).rejects.toThrow();
+    vi.advanceTimersByTime(11 * 60_000);
+    await expect(v.verify("a@acme.com")).rejects.toThrow(/skipped/);
+    await vi.runAllTimersAsync();
+    expect(spy).toHaveBeenCalledTimes(3);
+
+    await expect(v.verify("a@acme.com")).rejects.toThrow(/skipped/);
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it("lets the engine reach the next verifier instantly once open", async () => {
+    down();
+    const fallback: EmailVerifier = {
+      name: "fallback",
+      async verify() {
+        return { status: "valid", deliverabilityScore: 70, catchAll: false, risky: false };
+      },
+    };
+    const reg = createStubRegistry();
+    reg.emailVerifiers = [new EmailIntelVerifier(cfg), fallback];
+    const engine = new EnrichmentEngine(reg, {});
+    const input = { prospectId: "p", companyDomain: "acme.com", fullName: "Ada Lovelace", email: "ada@acme.com", fields: ["validation" as const] };
+    await engine.enrich(input);
+    await engine.enrich(input);
+    const out = await engine.enrich(input);
+    expect(out.attempts.find((a) => a.provider === "email-intel")).toMatchObject({ status: "error" });
+    expect(out.results.find((r) => r.field === "email_status")).toMatchObject({ provider: "fallback" });
   });
 });

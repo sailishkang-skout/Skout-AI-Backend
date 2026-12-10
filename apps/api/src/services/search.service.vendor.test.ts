@@ -9,6 +9,11 @@ vi.mock("@skout/opensearch", async (orig) => ({
   bulkCreateProspects: (...a: unknown[]) => bulkCreate(...a),
 }));
 
+const sizeNewCompanies = vi.hoisted(() => vi.fn(async () => ({ looked: 0, sized: 0 })));
+vi.mock("./enrichment/company-size-backfill.service.js", () => ({ sizeNewCompanies }));
+// The real enrichment module graph is large; only its provider config is needed here.
+vi.mock("./enrichment/index.js", () => ({ palConfigFromEnv: () => ({}) }));
+
 import { SearchService, resetVendorPageMemoForTests, vendorPageKey } from "./search.service.js";
 import { vendorProspectId } from "./vendor-search.service.js";
 
@@ -27,6 +32,7 @@ beforeEach(() => {
   resetVendorPageMemoForTests();
   osSearch.mockReset();
   bulkCreate.mockReset();
+  sizeNewCompanies.mockClear();
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -60,6 +66,38 @@ describe("SearchService vendor-backed search", () => {
     expect(bulkCreate.mock.calls[0]![1][0]).toMatchObject({ fullName: "Ada L", dataSource: "vendor" });
     expect(res.results[0]!.prospectId).toBe("p9");
     expect(res).toMatchObject({ source: "vendor", total: 30 }); // vendor-reported total (Wiza 90, capped to the 30 it can serve), not just what is stored
+  });
+
+  it("sizes the new people's companies in the background once they are saved", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => wizaResponse()));
+    osSearch.mockResolvedValueOnce({ hits: [], total: 0 }).mockResolvedValueOnce({ hits: [doc(9)], total: 1 });
+    bulkCreate.mockResolvedValue({ created: 1, existing: 0, failed: 0 });
+    await new SearchService(env, {} as never).searchProspects({ page: 1, pageSize: 25, filters: { jobTitle: "Sizing CTO" } });
+    // Other tests' background lookups may land here too: find this search's call by its people.
+    const thisCall = () =>
+      (sizeNewCompanies.mock.calls as unknown as [unknown, unknown[], { fullName: string }[], unknown][]).find(
+        (c) => c[2][0]?.fullName === "Ada L"
+      );
+    await vi.waitFor(() => expect(thisCall()).toBeDefined());
+    const [cfg, providers, docs, claim] = thisCall()!;
+    expect(cfg).toMatchObject({ url: "https://os.test" });
+    expect(Array.isArray(providers)).toBe(true);
+    expect(docs[0]).toMatchObject({ fullName: "Ada L" });
+    expect(typeof claim).toBe("function");
+  });
+
+  it("does not size anything when saving to the index failed", async () => {
+    const unsaved = new Response(
+      JSON.stringify({ data: { total: 1, profiles: [{ full_name: "Unsaved Person", linkedin_url: "https://linkedin.com/in/unsaved" }] } }),
+      { status: 200 }
+    );
+    vi.stubGlobal("fetch", vi.fn(async () => unsaved));
+    osSearch.mockResolvedValue({ hits: [], total: 0 });
+    bulkCreate.mockRejectedValue(new Error("index down"));
+    await new SearchService(env, {} as never).searchProspects({ page: 1, pageSize: 25, filters: { jobTitle: "Sizing fail" } });
+    await new Promise((r) => setTimeout(r, 500));
+    const calls = sizeNewCompanies.mock.calls as unknown as [unknown, unknown, { fullName: string }[]][];
+    expect(calls.some((c) => c[2].some((d) => d.fullName === "Unsaved Person"))).toBe(false);
   });
 
   it("returns 502 when every vendor fails and nothing is stored", async () => {
