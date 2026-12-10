@@ -170,9 +170,23 @@ async function properties(db: Db, context: Pick<ActionContext, "config" | "works
   }
 }
 
+/**
+ * Whether this server may write a kind of record to the CRM at all. HubSpot hands over companies only when the
+ * connection was made asking for `crm.objects.companies.write`, which needs HUBSPOT_COMPANY_WRITE_SCOPES=true (the
+ * HubSpot app has to list it first). Without it a push would be refused by HubSpot halfway through a run.
+ */
+export function crmPushObjects(config: Pick<ActionContext["config"], "HUBSPOT_COMPANY_WRITE_SCOPES">, provider: string): ReadonlyArray<"contact" | "company"> {
+  if (provider === "hubspot" && config.HUBSPOT_COMPANY_WRITE_SCOPES !== "true") return ["contact"];
+  return ["contact", "company"];
+}
+
 /** What a mapping can be pointed at, for choosing fields before a run. */
 export async function crmTarget(db: Db, context: Pick<ActionContext, "config" | "workspaceId">, provider: string, object: "contact" | "company"): Promise<CrmTarget> {
   const client = clientOf(provider);
+  if (!crmPushObjects(context.config, provider).includes(object)) {
+    // Said now, while the column is being set up, rather than by the CRM in the middle of a run.
+    throw new WorkbookV2Error("CRM_OBJECT_UNAVAILABLE", 422, `Pushing companies to ${provider === "hubspot" ? "HubSpot" : provider} isn't available yet.`, { provider, object });
+  }
   const session = await openCrm(db, context, provider);
   const all = await properties(db, context, provider, session, object);
   return {

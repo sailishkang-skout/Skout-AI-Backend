@@ -1,4 +1,3 @@
-import { workbooksV2Access } from "@skout/auth";
 import { randomUUID } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { schema, scopedById, scopedTo, type Db } from "@skout/db";
@@ -98,6 +97,8 @@ export type WorkbookV2ErrorCode =
   | "PAGE_OUT_OF_RANGE"
   | "INCOMPATIBLE_COLUMN"
   | "CRM_NOT_AVAILABLE"
+  // A record type this server cannot handle yet (HubSpot companies). No plan change or reconnection helps.
+  | "CRM_OBJECT_UNAVAILABLE"
   | "CRM_NOT_CONNECTED"
   | "CRM_RECONNECT_REQUIRED"
   | "CRM_SCOPE_MISSING"
@@ -198,18 +199,16 @@ export type WorkbookDetail = WorkbookSummary & { columns: WorkbookColumnDto[]; a
 type WorkbookRecord = typeof workbooks.$inferSelect;
 type Executor = Db;
 
-/** Rows a workbook may hold in the open beta, unless the workspace has its own grant or row limit. */
-export const OPEN_BETA_ROW_LIMIT = 10_000;
-
 /**
  * The workspace's rows-per-workbook limit: the `workbooks.row_limit` entitlement if it is a valid
- * non-negative integer, otherwise 100,000. A database failure is thrown, never swallowed into the
- * default, so an outage cannot lift a lower limit.
+ * non-negative integer, otherwise 100,000 (PRD decision D9, "100,000+ rows per workbook"). Every
+ * workspace gets that default, however it has V2: the open beta once carried a smaller limit of its
+ * own, which once the beta was opened to everyone left nearly every workspace 10x under D9. A
+ * database failure is thrown, never swallowed into the default, so an outage cannot lift a lower limit.
  */
 export async function getWorkspaceRowLimit(db: Executor, workspaceId: string): Promise<number> {
   const entitlement = await new EntitlementsService(db).get(workspaceId, WORKBOOK_ROW_LIMIT_ENTITLEMENT);
-  // A workspace that has V2 only through the open beta gets the beta's smaller limit; its own entitlement overrides it.
-  if (!entitlement) return (await workbooksV2Access(db, workspaceId)) === "beta" ? OPEN_BETA_ROW_LIMIT : DEFAULT_WORKBOOK_ROW_LIMIT;
+  if (!entitlement) return DEFAULT_WORKBOOK_ROW_LIMIT;
   const value = entitlement.value;
   if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= PG_INTEGER_MAX) return value;
   log.warn("ignoring an invalid workbooks.row_limit entitlement", { workspaceId, value });

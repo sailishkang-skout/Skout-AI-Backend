@@ -71,7 +71,7 @@ export const objectLabel = (object: CrmObject) => (object === "contact" ? "conta
 function requireSource(access: CrmAccess, provider: string, object: CrmObject): CrmRecordSource {
   const source = access.source(provider);
   if (!source || !access.objects(provider).includes(object)) {
-    throw new WorkbookV2Error("CRM_NOT_AVAILABLE", 422, `Importing ${objectLabel(object)} from ${access.label(provider)} isn't available yet.`);
+    throw new WorkbookV2Error("CRM_OBJECT_UNAVAILABLE", 422, `Importing ${objectLabel(object)} from ${access.label(provider)} isn't available yet.`);
   }
   return source;
 }

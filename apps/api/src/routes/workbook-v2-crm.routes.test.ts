@@ -376,7 +376,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRM import", () => {
 
         const refusal = await send("/crm-sources/hubspot/company");
         expect(refusal.statusCode, refusal.body).toBe(422);
-        expect(refusal.json().code).toBe("CRM_NOT_AVAILABLE");
+        expect(refusal.json().code).toBe("CRM_OBJECT_UNAVAILABLE");
         // Reconnecting cannot help, so it must not be suggested.
         expect(refusal.json().message).toContain("isn't available yet");
         expect(refusal.body).not.toContain("Reconnect");
@@ -399,9 +399,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRM import", () => {
     it.each(["salesforce"])("offers nothing from %s, which has no connector", async (provider) => {
       const u = await user();
       const b = await workbook(u);
-      const answer = await refused(call(u, "GET", `/${b.id}/crm-sources/${provider}/contact`), 422, "CRM_NOT_AVAILABLE");
+      const answer = await refused(call(u, "GET", `/${b.id}/crm-sources/${provider}/contact`), 422, "CRM_OBJECT_UNAVAILABLE");
       expect(answer.message).toContain("isn't available yet");
-      await refused(preview(u, b.id, { provider }), 422, "CRM_NOT_AVAILABLE");
+      await refused(preview(u, b.id, { provider }), 422, "CRM_OBJECT_UNAVAILABLE");
       expect(hubspot.calls).toEqual([]);
     });
 

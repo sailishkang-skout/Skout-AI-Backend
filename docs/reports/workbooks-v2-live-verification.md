@@ -112,7 +112,7 @@ Signed in to `www.skoutai.io` on 10 December, against the product owner's own co
 Fixed:
 
 - Objects the server cannot read are no longer offered. `listCrmSources` and the object route now ask what this server can actually import, not what the adapter could in principle.
-- The refusal becomes `CRM_NOT_AVAILABLE` 422, *"Importing companies from HubSpot isn't available yet"* — no advice that cannot help.
+- The refusal becomes `CRM_OBJECT_UNAVAILABLE` 422, *"Importing companies from HubSpot isn't available yet"* — no advice that cannot help.
 - The honest "Reconnect HubSpot" message stays for the case where it is true: the server asked and the portal declined the optional scope.
 - `HUBSPOT_COMPANY_SCOPES` and `HUBSPOT_COMPANY_WRITE_SCOPES` are now GitHub environment variables, reaching the API only when exactly `true`. **Set them only after the HubSpot app lists those optional scopes**, or HubSpot refuses every connection.
 
