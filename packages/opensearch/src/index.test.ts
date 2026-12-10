@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { aggregateProspects, buildSearchQuery, employeeSizeClause, getProspectById } from "./index.js";
+import { aggregateProspects, buildSearchQuery, employeeSizeClause, getProspectById, setCompanyFirmographics, unsizedCompanyDomains } from "./index.js";
 
 describe("buildSearchQuery", () => {
   it("returns match_all when no filters", () => {
@@ -86,5 +86,49 @@ describe("aggregateProspects size breakdown", () => {
       { dimension: "size", value: "51-200", count: 5 },
       { dimension: "size", value: "unknown", count: 1 },
     ]);
+  });
+});
+
+describe("company size backfill helpers", () => {
+  afterEach(() => vi.restoreAllMocks());
+  const cfg = { url: "https://os.example", index: "prospects" };
+  const ok = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+
+  it("lists company domains whose records have no size, most records first", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      ok({ aggregations: { domains: { buckets: [{ key: "acme.com", doc_count: 7 }, { key: "beta.io", doc_count: 2 }] } } })
+    );
+    expect(await unsizedCompanyDomains(cfg, 50)).toEqual([
+      { domain: "acme.com", records: 7 },
+      { domain: "beta.io", records: 2 },
+    ]);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]!.body));
+    expect(body.size).toBe(0);
+    expect(body.query.bool.must_not).toEqual([{ exists: { field: "employeeCount" } }, { exists: { field: "employeeBucket" } }]);
+    expect(body.aggs.domains.terms).toMatchObject({ field: "companyDomain", size: 50 });
+  });
+
+  it("sets the size on every unsized record at a domain, and the industry only where it is missing", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(ok({ hits: { hits: [{ _id: "p1", _source: {} }, { _id: "p2", _source: { industry: "FinTech" } }] } }))
+      .mockResolvedValueOnce(ok({ items: [{ update: {} }, { update: {} }] }));
+
+    expect(await setCompanyFirmographics(cfg, "acme.com", { employeeCount: 120, industry: "Retail" })).toEqual({ updated: 2, failed: 0 });
+
+    const search = JSON.parse(String(fetchMock.mock.calls[0]![1]!.body));
+    expect(search.query.bool.filter).toEqual([{ term: { companyDomain: "acme.com" } }]);
+    expect(search.query.bool.must_not).toEqual([{ exists: { field: "employeeCount" } }]);
+    const lines = String(fetchMock.mock.calls[1]![1]!.body).trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines[0]).toEqual({ update: { _index: "prospects", _id: "p1" } });
+    expect(lines[1].doc).toMatchObject({ employeeCount: 120, employeeBucket: "51-200", industry: "Retail" });
+    expect(lines[3].doc).toMatchObject({ employeeCount: 120 });
+    expect(lines[3].doc).not.toHaveProperty("industry");
+  });
+
+  it("does nothing when no record at the domain is unsized", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(ok({ hits: { hits: [] } }));
+    expect(await setCompanyFirmographics(cfg, "acme.com", { employeeCount: 5 })).toEqual({ updated: 0, failed: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
