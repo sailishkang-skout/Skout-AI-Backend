@@ -352,7 +352,14 @@ maybe("public API plugin skeleton (PAPI-040)", () => {
   });
 
   it("sets RateLimit-* headers on every call and Retry-After once a key is over its limit (PAPI-041)", async () => {
-    const limited = await makeApp(true, createRateLimitStep({ limiter: createMemoryRateLimiter(), base: { perSecond: 100, perMinute: 3, batchPerMinute: 1 }, db }));
+    const limited = await makeApp(true, createRateLimitStep({
+        limiter: createMemoryRateLimiter(),
+        base: { perSecond: 100, perMinute: 3, batchPerMinute: 1 },
+        db,
+        // Mid-minute, fixed: on the real clock the calls could straddle a minute boundary and
+        // land in two windows (CI once saw 2, 2, 1).
+        clock: () => new Date("2026-01-01T00:00:30Z"),
+      }));
     const get = () => limited.inject({ method: "GET", url: "/api/public/v1/dummy/free", headers: { authorization: `Bearer ${liveKey}` } });
     const seen = [];
     for (let i = 0; i < 3; i++) {
