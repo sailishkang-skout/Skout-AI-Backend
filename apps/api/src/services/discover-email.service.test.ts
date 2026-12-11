@@ -15,6 +15,7 @@ import {
 } from "./discover-email.service.js";
 
 const CONFIG = {
+  EMAIL_INTEL_ENABLED: "true",
   EMAIL_INTEL_SERVICE_URL: "http://email-intel.internal",
   EMAIL_INTEL_TIMEOUT_MS: 5000,
   EMAIL_INTEL_DISCOVER_TIMEOUT_MS: 60000,

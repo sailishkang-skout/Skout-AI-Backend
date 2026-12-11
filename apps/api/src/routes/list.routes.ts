@@ -18,6 +18,8 @@ import type { Env } from "../config/env.js";
 import { importListToCrm } from "@skout/crm-bridge";
 import type { ProspectListMember } from "../services/enrichment/types.js";
 import { emitSkoutEvent } from "../services/skout-event.service.js";
+import { isRedisAvailable } from "../lib/redis.js";
+import { enqueueListEnrichJob } from "../workers/list-enrich.queue.js";
 import { createLogger } from "@skout/observability";
 
 const log = createLogger("list.routes");
@@ -219,6 +221,24 @@ export async function listRoutes(app: FastifyInstance) {
     const workspaceId = requireWorkspaceId(request);
     const body = enrichListSchema.parse(request.body ?? {});
     const svc = buildEnrichmentService(app.db, app.config);
+    // With Redis, queue the run and answer at once; the client polls GET /enrichment/batches/:id.
+    // Running it here made every list of more than a handful of members hit the 300s proxy limit.
+    if (app.db && (await isRedisAvailable(app.config))) {
+      const started = await svc.startListEnrichment(workspaceId, id);
+      try {
+        await enqueueListEnrichJob(app.config, {
+          batchId: started.id,
+          workspaceId,
+          listId: id,
+          fields: body.fields,
+        });
+      } catch (err) {
+        log.error("failed to enqueue list enrichment", err, { batchId: started.id });
+        await svc.failListEnrichment(started.id);
+        return reply.status(503).send({ error: "enrich_queue_unavailable" });
+      }
+      return reply.status(202).send({ batchId: started.id, status: started.status, total: started.total });
+    }
     const batch = await svc.enrichList(workspaceId, id, { fields: body.fields });
     if (batch.status === "completed") {
       await emitSkoutEvent(app.db, app.config, {

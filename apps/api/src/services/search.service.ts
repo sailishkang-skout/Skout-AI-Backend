@@ -250,6 +250,38 @@ function deepClaimKey(filters: unknown): string {
   return `deep-fetch:${createHash("sha256").update(JSON.stringify(filters)).digest("hex")}`;
 }
 
+const COMPANY_SIZE_CLAIM_TTL_SECONDS = 30 * 24 * 3600;
+
+/** True the first time a company domain is offered for a size lookup in 30 days (needs Redis). */
+async function claimCompanySizeLookup(env: Env, domain: string): Promise<boolean> {
+  const redis = getRedis(env);
+  if (!redis) return false; // no shared memo: don't risk paying for the same miss on every search
+  try {
+    if (redis.status === "wait") await redis.connect();
+    return (await redis.set(`company-size:tried:${domain}`, "1", "EX", COMPANY_SIZE_CLAIM_TTL_SECONDS, "NX")) === "OK";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Vendor results arrive without a company size (Wiza's search never returns one), so a TAM or a
+ * size filter could not count them until the backfill was rerun. Look their companies up now,
+ * off the request path; the search response does not wait for it.
+ */
+function sizeVendorCompaniesInBackground(env: Env, cfg: OpenSearchConfig, docs: ProspectDocument[]): void {
+  void (async () => {
+    // Loaded lazily: the enrichment module graph imports this file.
+    const [{ createRegistryFromConfig }, { palConfigFromEnv }, { sizeNewCompanies }] = await Promise.all([
+      import("@skout/pal"),
+      import("./enrichment/index.js"),
+      import("./enrichment/company-size-backfill.service.js"),
+    ]);
+    const providers = createRegistryFromConfig(palConfigFromEnv(env)).firmographics;
+    await sizeNewCompanies(cfg, providers, docs, (domain) => claimCompanySizeLookup(env, domain));
+  })().catch((err: unknown) => log.warn("sizing new vendor companies failed", { err }));
+}
+
 /** True for the first caller per search for a week, so one search never creates a second paid list. */
 async function claimDeepFetch(env: Env, key: string): Promise<boolean> {
   const redis = getRedis(env);
@@ -568,6 +600,7 @@ export class SearchService {
           const r = await bulkCreateProspects(cfg, fresh);
           log.info("vendor prospects saved", { ...r, vendors: outcome.attempted, page });
           persisted = true;
+          sizeVendorCompaniesInBackground(this.env, cfg, fresh);
           stored = await lookup(); // now includes the new docs, in stable order
           this.rememberEmails(stored.hits);
           hits = stored.hits;

@@ -540,10 +540,17 @@ export class EnrichmentService {
   }
 
   /** Bulk-enrich every activated member of a list under one batch. */
+  /** Enrich a whole list in this call. Slow (one waterfall per member): HTTP routes queue it instead. */
   async enrichList(workspaceId: string, listId: string, opts: EnrichOptions = {}): Promise<EnrichmentBatch> {
+    const batch = await this.startListEnrichment(workspaceId, listId);
+    return this.runListEnrichment(workspaceId, listId, batch.id, opts);
+  }
+
+  /** Create the "running" batch a client polls; the members are enriched by runListEnrichment. */
+  async startListEnrichment(workspaceId: string, listId: string): Promise<EnrichmentBatch> {
     const memberIds = await this.store.getListMemberIds(workspaceId, listId);
     log.info("list enrichment started", { workspaceId, listId, total: memberIds.length });
-    const batch = await this.store.createBatch({
+    return this.store.createBatch({
       workspaceId,
       listId,
       total: memberIds.length,
@@ -553,7 +560,16 @@ export class EnrichmentService {
       jobIds: [],
       createdAt: new Date().toISOString(),
     });
+  }
 
+  async runListEnrichment(
+    workspaceId: string,
+    listId: string,
+    batchId: string,
+    opts: EnrichOptions = {}
+  ): Promise<EnrichmentBatch> {
+    const memberIds = await this.store.getListMemberIds(workspaceId, listId);
+    const batch = { id: batchId };
     let done = 0;
     let failed = 0;
     for (const prospectId of memberIds) {
@@ -588,13 +604,14 @@ export class EnrichmentService {
       status,
     });
 
-    return (
-      (await this.store.updateBatch(batch.id, {
-        done,
-        failed,
-        status,
-      })) ?? batch
-    );
+    const finished = await this.store.updateBatch(batch.id, { done, failed, status });
+    if (!finished) throw new Error(`enrichment batch ${batch.id} not found`);
+    return finished;
+  }
+
+  /** Mark a batch failed when its work could not even be started (e.g. the queue is down). */
+  async failListEnrichment(batchId: string): Promise<void> {
+    await this.store.updateBatch(batchId, { status: "failed" });
   }
 
   async getBatch(workspaceId: string, batchId: string) {

@@ -1,12 +1,15 @@
 import { isSyntheticCaptureDomain } from "../capture-domains.js";
 import type {
+  CompanyData,
   EmailFindContext,
+  FirmographicsProvider,
   EmailFinder,
   FoundEmail,
   PhoneData,
   PhoneProvider,
 } from "../types.js";
 import { fetchJson } from "./http.js";
+import { approximateCount, bareDomain, normalizeEmployeeRange } from "./revenuebase.js";
 
 /**
  * Wiza — individual reveal (email / phone) for one person, identified by LinkedIn URL or
@@ -150,5 +153,46 @@ export class WizaPhone implements PhoneProvider {
     const { mobile, direct } = firstPhone(d);
     if (!mobile && !direct) return null;
     return { ...(mobile ? { mobile } : {}), ...(direct ? { direct } : {}) };
+  }
+}
+
+/**
+ * Wiza — company lookup by domain: POST /api/company_enrichments {company_domain}.
+ * Answers at once (no polling). 2 API credits per company found; a 404 (not found) is free.
+ */
+export class WizaFirmographics implements FirmographicsProvider {
+  readonly name = "wiza";
+  private readonly baseUrl: string;
+  constructor(
+    private readonly apiKey: string,
+    baseUrl: string = WIZA_BASE_URL,
+    private readonly timeoutMs?: number
+  ) {
+    this.baseUrl = baseUrl.replace(/\/$/, "");
+  }
+
+  async fetchCompany(domain: string, _name?: string): Promise<CompanyData | null> {
+    const key = bareDomain(domain);
+    if (!key || isSyntheticCaptureDomain(key)) return null;
+    const res = await fetch(`${this.baseUrl}/api/company_enrichments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${this.apiKey}` },
+      body: JSON.stringify({ company_domain: key }),
+      signal: AbortSignal.timeout(this.timeoutMs ?? 8000),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText} for ${new URL(this.baseUrl).host}`);
+    const d = (((await res.json()) as Json).data ?? {}) as Json;
+    const employeeRange = normalizeEmployeeRange(str(d.company_size_range));
+    const count = typeof d.company_size === "number" && d.company_size > 0 ? Math.round(d.company_size) : Number(str(d.company_size)) || undefined;
+    const out: CompanyData = {
+      companyName: str(d.company_name) ?? str(d.company),
+      industry: str(d.company_industry),
+      employeeRange,
+      employeeCount: employeeRange ? approximateCount(employeeRange) : count,
+      hqCountry: str(d.company_country) ?? str(d.company_location),
+    };
+    const clean = Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined)) as CompanyData;
+    return Object.keys(clean).length ? clean : null;
   }
 }

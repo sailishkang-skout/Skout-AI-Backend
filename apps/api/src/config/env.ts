@@ -214,6 +214,14 @@ const envSchema = z
     EMAIL_INTEL_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),
     /** Discover runs multiple SMTP checks — allow a longer upstream timeout than verify. */
     EMAIL_INTEL_DISCOVER_TIMEOUT_MS: z.coerce.number().int().positive().default(60000),
+    /**
+     * Master switch for every call to the in-house Email Intelligence service (enrichment
+     * waterfalls, workbooks, list/contact verify, send-eligibility, discover, public API). Off by
+     * default until it has a host that can reach port 25: on GCP every SMTP check hangs to its
+     * timeout (~75s per Find email). While off, the service counts as not configured and callers
+     * use their fallbacks. Set "true" once it is hosted where SMTP works.
+     */
+    EMAIL_INTEL_ENABLED: z.enum(["true", "false"]).optional(),
     /** n8n / external callers of /api/v1/email-intel/* (header x-api-key). */
     EMAIL_INTEL_EXTERNAL_API_KEY: z.string().optional(),
     /**

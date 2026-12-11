@@ -5,6 +5,7 @@ import { ensureClickHouseSchema } from "./lib/clickhouse.js";
 import { buildApp } from "./app.js";
 import { startCrmExportWorker } from "./workers/crm-export.worker.js";
 import { startListScoreWorker } from "./workers/list-score.worker.js";
+import { startListEnrichWorker } from "./workers/list-enrich.worker.js";
 import { startPublicApiJobsWorker } from "./workers/public-api-jobs.worker.js";
 import { startWorkspaceRescoreWorker } from "./workers/workspace-rescore.worker.js";
 import { startSequenceEnrollmentWorker } from "./workers/sequence-enrollment.worker.js";
@@ -103,6 +104,7 @@ async function main() {
   const workerStarters: Array<(c: typeof config) => Promise<() => Promise<void>>> = [
     startCrmExportWorker,
     startListScoreWorker,
+    startListEnrichWorker,
     startPublicApiJobsWorker,
     startWorkspaceRescoreWorker,
     startSequenceEnrollmentWorker,

@@ -19,9 +19,9 @@ export { PeopleDataLabsFirmographics, PDL_BASE_URL } from "./adapters/peopledata
 export { normalizeEmployeeRange, RevenueBaseFirmographics, REVENUEBASE_BASE_URL } from "./adapters/revenuebase.js";
 export { ExploriumFirmographics, EXPLORIUM_BASE_URL } from "./adapters/explorium.js";
 export { CoresignalFirmographics, CORESIGNAL_BASE_URL } from "./adapters/coresignal.js";
-export { DatagmaPhone, DATAGMA_BASE_URL } from "./adapters/datagma.js";
+export { DatagmaEmailFinder, DatagmaFirmographics, DatagmaPhone, DATAGMA_BASE_URL } from "./adapters/datagma.js";
 export { ContactOutPhone, CONTACTOUT_BASE_URL } from "./adapters/contactout.js";
 export { CognismPhone, COGNISM_BASE_URL } from "./adapters/cognism.js";
-export { WizaEmailFinder, WizaPhone, WIZA_BASE_URL } from "./adapters/wiza.js";
+export { WizaEmailFinder, WizaFirmographics, WizaPhone, WIZA_BASE_URL } from "./adapters/wiza.js";
 export * from "./find-rate.js";
 export * from "./find-rate-run.js";

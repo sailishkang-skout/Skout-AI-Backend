@@ -1,6 +1,6 @@
 // cSpell:ignore wiza linkedin
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WizaEmailFinder, WizaPhone } from "./wiza.js";
+import { WizaEmailFinder, WizaFirmographics, WizaPhone } from "./wiza.js";
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 const fast = { pollIntervalMs: 1, maxWaitMs: 200 };
@@ -72,5 +72,29 @@ describe("Wiza reveal", () => {
     const phone = await new WizaPhone("k", "https://wiza.test", undefined, fast).fetchPhone("Ada L", "acme.com", "https://linkedin.com/in/ada");
     expect(phone).toEqual({ mobile: "+1 555 0100", direct: "+1 555 0199" });
     expect(JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body)).enrichment_level).toBe("phone");
+  });
+});
+
+describe("Wiza company lookup", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("posts the bare domain to company_enrichments and reads the size band", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ data: { company_name: "Wiza", company_domain: "wiza.co", company_size: 26, company_size_range: "11-50", company_industry: "Software Development", company_country: "Canada" } }), { status: 200 })
+    );
+    const out = await new WizaFirmographics("key", "https://wiza.test/").fetchCompany("https://www.wiza.co");
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://wiza.test/api/company_enrichments");
+    expect(JSON.parse(String(init.body))).toEqual({ company_domain: "wiza.co" });
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer key");
+    expect(out).toEqual({ companyName: "Wiza", industry: "Software Development", employeeRange: "11-50", employeeCount: 31, hqCountry: "Canada" });
+  });
+
+  it("treats 404 as not found (free) and throws on other errors", async () => {
+    const spy = vi.spyOn(globalThis, "fetch");
+    spy.mockResolvedValueOnce(new Response("{}", { status: 404 }));
+    expect(await new WizaFirmographics("k").fetchCompany("nobody.io")).toBeNull();
+    spy.mockResolvedValueOnce(new Response("{}", { status: 429 }));
+    await expect(new WizaFirmographics("k").fetchCompany("acme.com")).rejects.toThrow("429");
   });
 });

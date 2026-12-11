@@ -411,3 +411,44 @@ describe("EnrichmentService.score inputs, credits and storage", () => {
     );
   });
 });
+
+describe("EnrichmentService list enrichment in two steps (queued bulk enrich)", () => {
+  async function setup() {
+    const store = new MemoryStore();
+    const ws = "ws-list";
+    for (const id of ["p1", "p2", "p3"]) {
+      await store.upsertActivation(ws, id, "c1", { fullName: `Person ${id}`, companyDomain: "acme.com" });
+    }
+    const list = await store.createList(ws, "L", ["p1", "p2", "p3", "gone"]);
+    const svc = new EnrichmentService(store, vi.fn());
+    const enrich = vi
+      .spyOn(svc, "enrichProspect")
+      .mockImplementation(async (_ws, p) => ({ status: p.prospectId === "p3" ? "failed" : "completed" }) as never);
+    return { store, ws, list, svc, enrich };
+  }
+
+  it("start creates a running batch a client can poll, without enriching anyone", async () => {
+    const { store, ws, list, svc, enrich } = await setup();
+    const batch = await svc.startListEnrichment(ws, list.id);
+    expect(batch).toMatchObject({ status: "running", total: 4, done: 0, failed: 0, listId: list.id });
+    expect(enrich).not.toHaveBeenCalled();
+    expect(await store.getBatch(ws, batch.id)).toMatchObject({ status: "running" });
+  });
+
+  it("run enriches every member into that same batch and finishes it", async () => {
+    const { store, ws, list, svc, enrich } = await setup();
+    const batch = await svc.startListEnrichment(ws, list.id);
+    const done = await svc.runListEnrichment(ws, list.id, batch.id, { fields: ["email"] });
+    expect(enrich).toHaveBeenCalledTimes(3);
+    expect(enrich.mock.calls[0][2]).toMatchObject({ batchId: batch.id, trigger: "bulk", fields: ["email"] });
+    expect(done).toMatchObject({ id: batch.id, status: "completed", done: 2, failed: 2 });
+    expect(await store.getBatch(ws, batch.id)).toMatchObject({ status: "completed", done: 2, failed: 2 });
+  });
+
+  it("failListEnrichment marks a batch that never ran as failed", async () => {
+    const { store, ws, list, svc } = await setup();
+    const batch = await svc.startListEnrichment(ws, list.id);
+    await svc.failListEnrichment(batch.id);
+    expect(await store.getBatch(ws, batch.id)).toMatchObject({ status: "failed" });
+  });
+});

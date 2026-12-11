@@ -24,7 +24,7 @@ import type { ProspectSnapshot as ActivateSnapshot } from "./service.js";
 import { applyEnrichmentAutoFill } from "../enrichment-autofill.service.js";
 import { withEmailIntel } from "./email-intel-providers.js";
 import type { AttemptLog } from "@skout/pal";
-import { createProviderCostRecorder, providerCallsFromAttempts } from "../provider-cost.service.js";
+import { createProviderCostRecorder, parseProviderUnitCosts, providerCallsFromAttempts } from "../provider-cost.service.js";
 
 export * from "./types.js";
 export { EnrichmentService, SCORE_CREDIT_COST } from "./service.js";
@@ -64,7 +64,15 @@ export function palConfigFromEnv(config: Env): PalConfig {
     cognismBaseUrl: config.COGNISM_BASE_URL,
     wizaBaseUrl: config.WIZA_BASE_URL,
     requestTimeoutMs: config.ENRICHMENT_REQUEST_TIMEOUT_MS,
+    unitCosts: successCosts(config.PROVIDER_UNIT_COSTS_JSON),
   };
+}
+
+/** What one successful call costs per "provider:operation" (per-call fee + one unit), to order waterfalls cheapest first. */
+function successCosts(raw: string | undefined): Record<string, number> | undefined {
+  const parsed = parseProviderUnitCosts(raw);
+  if (!parsed.size) return undefined;
+  return Object.fromEntries([...parsed].map(([key, c]) => [key, (c.perCall ?? 0) + (c.perUnit ?? 0)]));
 }
 
 const log = createLogger("enrichment.index");

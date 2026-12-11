@@ -8,7 +8,7 @@ vi.mock("@skout/opensearch", async (orig) => ({
 }));
 
 import type { FirmographicsProvider } from "@skout/pal";
-import { backfillCompanySizes } from "./company-size-backfill.service.js";
+import { backfillCompanySizes, sizeNewCompanies } from "./company-size-backfill.service.js";
 
 const cfg = { url: "https://os.test" } as never;
 const provider = (name: string, answers: Record<string, unknown>): FirmographicsProvider & { fetchCompany: ReturnType<typeof vi.fn> } => ({
@@ -33,6 +33,16 @@ beforeEach(() => {
 });
 
 describe("backfillCompanySizes", () => {
+  it("falls back to the next provider when the first knows the company but has no size, and stops at the first size", async () => {
+    os.unsizedCompanyDomains.mockResolvedValue([{ domain: "acme.com", records: 7 }]);
+    const a = provider("revenuebase", { "acme.com": { companyName: "Acme" } });
+    const b = provider("datagma", { "acme.com": { employeeCount: 120 } });
+    const c = provider("wiza", { "acme.com": { employeeRange: "51-200" } });
+    const out = await backfillCompanySizes(cfg, [a, b, c], { limit: 10 });
+    expect(c.fetchCompany).not.toHaveBeenCalled();
+    expect(out).toMatchObject({ enriched: 1, byProvider: { datagma: 1 } });
+  });
+
   it("dry run lists the real domains it would look up and calls no provider", async () => {
     const p = provider("explorium", {});
     const out = await backfillCompanySizes(cfg, [p], { limit: 10, dryRun: true });
@@ -93,5 +103,70 @@ describe("backfillCompanySizes", () => {
 
   it("refuses to run with only stub providers, which invent answers", async () => {
     await expect(backfillCompanySizes(cfg, [provider("stub-firmographics", {})], { limit: 5 })).rejects.toThrow(/no company-data provider/i);
+  });
+});
+
+describe("sizeNewCompanies (vendor results, right after they are indexed)", () => {
+  const doc = (companyDomain: string, size: { employeeCount?: number; employeeBucket?: string } = {}) =>
+    ({ prospectId: companyDomain, companyDomain, ...size }) as never;
+  const claimAll = vi.fn(async () => true);
+
+  beforeEach(() => claimAll.mockClear());
+
+  it("looks up each unsized real company once and writes its size onto the index", async () => {
+    const p = provider("revenuebase", { "acme.com": { employeeRange: "51-200", industry: "Software" } });
+    const out = await sizeNewCompanies(cfg, [p], [doc("Acme.com"), doc("acme.com"), doc("linkedin-capture.local"), doc("initech.example")], claimAll);
+    expect(p.fetchCompany).toHaveBeenCalledTimes(1);
+    expect(p.fetchCompany).toHaveBeenCalledWith("acme.com");
+    expect(os.setCompanyFirmographics).toHaveBeenCalledWith(cfg, "acme.com", { employeeCount: undefined, employeeBucket: "51-200", industry: "Software" });
+    expect(out).toEqual({ looked: 1, sized: 1 });
+  });
+
+  it("skips companies that already arrived with a size", async () => {
+    const p = provider("revenuebase", {});
+    await sizeNewCompanies(cfg, [p], [doc("acme.com", { employeeCount: 40 }), doc("beta.io", { employeeBucket: "11-50" })], claimAll);
+    expect(p.fetchCompany).not.toHaveBeenCalled();
+    expect(claimAll).not.toHaveBeenCalled();
+  });
+
+  it("skips a domain someone already tried (claim lost), so a miss is not paid for on every search", async () => {
+    const p = provider("revenuebase", { "acme.com": { employeeRange: "51-200" } });
+    const claim = vi.fn(async (d: string) => d !== "acme.com");
+    await sizeNewCompanies(cfg, [p], [doc("acme.com"), doc("beta.io")], claim);
+    expect(p.fetchCompany).toHaveBeenCalledTimes(1);
+    expect(p.fetchCompany).toHaveBeenCalledWith("beta.io");
+  });
+
+  it("falls through providers, never trusts a stub, and survives provider errors", async () => {
+    const stub = provider("stub-firmographics", { "acme.com": { employeeCount: 999 } });
+    const a = provider("revenuebase", { "acme.com": new Error("HTTP 500") });
+    const b = provider("explorium", { "acme.com": { employeeCount: 120 } });
+    const out = await sizeNewCompanies(cfg, [stub, a, b], [doc("acme.com")], claimAll);
+    expect(stub.fetchCompany).not.toHaveBeenCalled();
+    expect(os.setCompanyFirmographics).toHaveBeenCalledWith(cfg, "acme.com", { employeeCount: 120, employeeBucket: undefined, industry: undefined });
+    expect(out).toEqual({ looked: 1, sized: 1 });
+  });
+
+  it("falls back to the next provider when the first knows the company but has no size", async () => {
+    const a = provider("revenuebase", { "acme.com": { companyName: "Acme" } });
+    const b = provider("datagma", { "acme.com": { employeeRange: "11-50" } });
+    const c = provider("wiza", { "acme.com": { employeeRange: "51-200" } });
+    const out = await sizeNewCompanies(cfg, [a, b, c], [doc("acme.com")], claimAll);
+    expect(c.fetchCompany).not.toHaveBeenCalled();
+    expect(os.setCompanyFirmographics).toHaveBeenCalledWith(cfg, "acme.com", { employeeCount: undefined, employeeBucket: "11-50", industry: undefined });
+    expect(out).toEqual({ looked: 1, sized: 1 });
+  });
+
+  it("caps how many companies one search can look up", async () => {
+    const p = provider("revenuebase", {});
+    const docs = Array.from({ length: 40 }, (_, i) => doc(`co${i}.com`));
+    await sizeNewCompanies(cfg, [p], docs, claimAll, { max: 5 });
+    expect(p.fetchCompany).toHaveBeenCalledTimes(5);
+  });
+
+  it("does nothing without a live provider", async () => {
+    const out = await sizeNewCompanies(cfg, [provider("stub-x", {})], [doc("acme.com")], claimAll);
+    expect(out).toEqual({ looked: 0, sized: 0 });
+    expect(claimAll).not.toHaveBeenCalled();
   });
 });

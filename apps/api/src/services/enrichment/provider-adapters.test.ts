@@ -9,7 +9,7 @@ import { workbookAdapter } from "./provider-adapters.js";
 const KEYS = ["HUNTER", "MILLIONVERIFIER", "ZEROBOUNCE", "NEVERBOUNCE", "PDL", "REVENUEBASE", "EXPLORIUM", "CORESIGNAL", "DATAGMA", "KASPR", "LUSHA", "CONTACTOUT", "COGNISM", "WIZA"];
 const none = Object.fromEntries(KEYS.map((k) => [`${k}_API_KEY`, undefined]));
 const bare = { ...loadEnv(), ...none, EMAIL_INTEL_SERVICE_URL: undefined } as Env;
-const full = { ...bare, ...Object.fromEntries(KEYS.map((k) => [`${k}_API_KEY`, `platform-${k.toLowerCase()}`])), EMAIL_INTEL_SERVICE_URL: "http://email-intel.test" } as Env;
+const full = { ...bare, ...Object.fromEntries(KEYS.map((k) => [`${k}_API_KEY`, `platform-${k.toLowerCase()}`])), EMAIL_INTEL_ENABLED: "true", EMAIL_INTEL_SERVICE_URL: "http://email-intel.test" } as Env;
 const METHOD = { find_email: "findEmail", verify_email: "verify", find_phone: "fetchPhone", company_data: "fetchCompany" } as const;
 
 describe("workbook provider capabilities (WB2-042, WB2-044)", () => {

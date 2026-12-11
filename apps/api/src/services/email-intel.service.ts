@@ -136,13 +136,17 @@ export interface EmailIntelWarmupStatusResult {
   [key: string]: unknown;
 }
 
-function baseUrl(config: Pick<Env, "EMAIL_INTEL_SERVICE_URL">): string | null {
+type EmailIntelSwitch = Pick<Env, "EMAIL_INTEL_SERVICE_URL"> & { EMAIL_INTEL_ENABLED?: Env["EMAIL_INTEL_ENABLED"] };
+
+/** null when the service is switched off (EMAIL_INTEL_ENABLED is not "true") or has no URL. */
+function baseUrl(config: EmailIntelSwitch): string | null {
+  if (config.EMAIL_INTEL_ENABLED !== "true") return null;
   const url = config.EMAIL_INTEL_SERVICE_URL?.trim();
   if (!url) return null;
   return url.replace(/\/$/, "");
 }
 
-export function isEmailIntelConfigured(config: Pick<Env, "EMAIL_INTEL_SERVICE_URL">): boolean {
+export function isEmailIntelConfigured(config: EmailIntelSwitch): boolean {
   return baseUrl(config) !== null;
 }
 

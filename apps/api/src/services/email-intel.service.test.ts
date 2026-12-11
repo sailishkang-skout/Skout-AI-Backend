@@ -1,11 +1,25 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkSendEligibility, getWarmupStatus, startWarmup } from "./email-intel.service.js";
+import { checkSendEligibility, getWarmupStatus, isEmailIntelConfigured, startWarmup } from "./email-intel.service.js";
 
-const CONFIGURED = { EMAIL_INTEL_SERVICE_URL: "http://email-intel.internal", EMAIL_INTEL_TIMEOUT_MS: 5000, EMAIL_INTEL_DISCOVER_TIMEOUT_MS: 60000 };
+const CONFIGURED = { EMAIL_INTEL_ENABLED: "true" as const, EMAIL_INTEL_SERVICE_URL: "http://email-intel.internal", EMAIL_INTEL_TIMEOUT_MS: 5000, EMAIL_INTEL_DISCOVER_TIMEOUT_MS: 60000 };
 const UNCONFIGURED = { EMAIL_INTEL_SERVICE_URL: undefined, EMAIL_INTEL_TIMEOUT_MS: 5000, EMAIL_INTEL_DISCOVER_TIMEOUT_MS: 60000 };
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe("EMAIL_INTEL_ENABLED switch", () => {
+  it("treats the service as not configured, and calls nothing, unless switched on", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    for (const flag of [undefined, "false" as const]) {
+      const off = { ...CONFIGURED, EMAIL_INTEL_ENABLED: flag };
+      expect(isEmailIntelConfigured(off)).toBe(false);
+      expect(await checkSendEligibility(off, "ada@acme.com")).toMatchObject({ allowed: true, decision: "NOT_CONFIGURED" });
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(isEmailIntelConfigured(CONFIGURED)).toBe(true);
+    fetchSpy.mockRestore();
+  });
 });
 
 describe("checkSendEligibility", () => {
