@@ -100,11 +100,14 @@ maybe("COPS-10 workflow triggers (Postgres)", () => {
   it("a schedule starts one run per slot, however often the sweep runs", async () => {
     const f = await setup({ kind: "schedule", everyMinutes: 15 });
     await sql`update automation_versions set published_at = now() - interval '1 day' where automation_id = ${f.automationId}`;
-    const now = new Date();
+    // Pinned to the start of a 15-minute slot. With a real clock, a run in the last second of a slot
+    // put the second call in the next slot, which then swallowed the third call's slot and failed the
+    // assertion below: a flake of about one second in every 900. The guarantee itself is a unique
+    // index on (automation_id, idempotency_key), not timing, so pinning loses no coverage.
+    const now = new Date(Math.floor(Date.now() / 900_000) * 900_000);
     const a = await runScheduledWorkflows(db, now, { tenantIds: [f.workspaceId] });
     const b = await runScheduledWorkflows(db, new Date(now.getTime() + 1000), { tenantIds: [f.workspaceId] });
-    const sameSlot = Math.floor(now.getTime() / 900_000) === Math.floor((now.getTime() + 1000) / 900_000);
-    expect(a.length + b.length).toBe(sameSlot ? 1 : 2);
+    expect(a.length + b.length).toBe(1);
     const next = await runScheduledWorkflows(db, new Date(now.getTime() + 15 * 60_000), { tenantIds: [f.workspaceId] });
     expect(next).toHaveLength(1);
     expect((await runsOf(f.automationId)).every((r: { trigger_type: string }) => r.trigger_type === "schedule")).toBe(true);
