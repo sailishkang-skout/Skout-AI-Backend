@@ -249,3 +249,77 @@ describe("vendor company size", () => {
     expect(toProspectDocument(people[0]!)).toMatchObject({ employeeBucket: "51-200" });
   });
 });
+
+describe("Wiza location (it takes 'city, state, country', 'state, country' or 'country')", () => {
+  const wizaWith = (profiles: Array<Record<string, unknown>>, total = profiles.length) =>
+    vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ data: { total, profiles } }), { status: 200 }));
+  const wizaOnly = env({ CONTACTOUT_API_KEY: undefined });
+  const sentLocation = (fetchMock: ReturnType<typeof wizaWith>) =>
+    JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)).filters.location;
+
+  it("sends a full city, a state with its country, or a country, as Wiza documents", () => {
+    expect(buildWizaFilters({ city: "Bengaluru", state: "Karnataka", country: "India" }).location).toEqual([
+      { v: "Bengaluru, Karnataka, India", b: "city", s: "i" },
+    ]);
+    expect(buildWizaFilters({ state: "Karnataka", country: "India" }).location).toEqual([{ v: "Karnataka, India", b: "state", s: "i" }]);
+    expect(buildWizaFilters({ country: "India" }).location).toEqual([{ v: "India", b: "country", s: "i" }]);
+  });
+
+  it("never sends a city or state Wiza would reject: it widens to what it can name", () => {
+    // A city without its state cannot be written as 'city, state, country' (Wiza answers 400).
+    expect(buildWizaFilters({ city: "Bengaluru", country: "India", jobTitle: "Engineer" }).location).toEqual([
+      { v: "India", b: "country", s: "i" },
+    ]);
+    expect(buildWizaFilters({ city: "Bengaluru", state: "Karnataka", jobTitle: "Engineer" }).location).toBeUndefined();
+    expect(buildWizaFilters({ state: "Karnataka", jobTitle: "Engineer" }).location).toBeUndefined();
+    expect(buildWizaFilters({ city: "Bengaluru", jobTitle: "Engineer" }).location).toBeUndefined();
+  });
+
+  it("keeps only the people in the city that was asked for when it had to widen", async () => {
+    const fetchMock = wizaWith(
+      [
+        { full_name: "In Bengaluru", location_name: "Bengaluru, Karnataka, India" },
+        { full_name: "In Pune", location_name: "Pune, Maharashtra, India" },
+        { full_name: "No location" },
+      ],
+      120
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await searchVendors(wizaOnly, { jobTitle: "Software Engineer", companyName: "TCS", country: "India", city: "bengaluru" }, 25);
+    expect(sentLocation(fetchMock)).toEqual([{ v: "India", b: "country", s: "i" }]);
+    expect(out.people.map((p) => p.fullName)).toEqual(["In Bengaluru"]);
+    // Wiza's 120 counts all of India; only what was kept can be promised.
+    expect(out.total).toBe(1);
+    expect(out.failed).toEqual([]);
+  });
+
+  it("keeps only the people in the state that was asked for when no country was given", async () => {
+    const fetchMock = wizaWith([
+      { full_name: "Karnataka", location_name: "Mysuru, Karnataka, India" },
+      { full_name: "Texas", location_name: "Austin, Texas, United States" },
+    ]);
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await searchVendors(wizaOnly, { jobTitle: "Engineer", state: "Karnataka" }, 25);
+    expect(sentLocation(fetchMock)).toBeUndefined();
+    expect(out.people.map((p) => p.fullName)).toEqual(["Karnataka"]);
+  });
+
+  it("does not filter again when Wiza was given the exact place", async () => {
+    vi.stubGlobal("fetch", wizaWith([{ full_name: "Kept", location_name: "Greater Bengaluru Area" }], 40));
+    const out = await searchVendors(wizaOnly, { jobTitle: "Engineer", city: "Bengaluru", state: "Karnataka", country: "India" }, 25);
+    expect(out.people.map((p) => p.fullName)).toEqual(["Kept"]);
+    expect(out.total).toBe(30);
+  });
+});
+
+describe("location on the stored search document", () => {
+  it("keeps the state of a 'city, state, country' location, so state filters can find the person", () => {
+    const doc = toProspectDocument({ vendor: "wiza", fullName: "A", location: "Bengaluru, Karnataka, India" });
+    expect(doc).toMatchObject({ city: "Bengaluru", state: "Karnataka", country: "India" });
+  });
+
+  it("names no state for a 'city, country' or a country-only location", () => {
+    expect(toProspectDocument({ vendor: "wiza", fullName: "A", location: "Singapore, Singapore" }).state).toBeUndefined();
+    expect(toProspectDocument({ vendor: "wiza", fullName: "A", location: "India" }).state).toBeUndefined();
+  });
+});

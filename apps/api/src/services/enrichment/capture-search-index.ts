@@ -104,6 +104,8 @@ export function capturedPersonDocument(
     previousCompany: names(snapshot.previousCompanies, "name")?.join(", "),
     location,
     city: parts.length > 1 ? parts[0] : undefined,
+    // "City, State, Country": the middle part is the state, so state filters can find the person.
+    state: parts.length === 3 ? parts[1] : undefined,
     country: str(snapshot.locationCountry) ?? (parts.length > 1 ? parts[parts.length - 1] : undefined),
     skills: names(snapshot.skills, "name"),
     schools: names(snapshot.educations, "school"),

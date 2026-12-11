@@ -608,7 +608,8 @@ export function buildSearchQuery(filters: SearchFilters, page = 1, pageSize = 25
   const wantedSeniorities = [...new Set([...(filters.seniority ? [filters.seniority] : []), ...(filters.seniorities ?? [])])];
   if (wantedSeniorities.length) filter.push(seniorityClause(wantedSeniorities));
   if (filters.employeeBuckets?.length) filter.push({ terms: { "employeeBucket.keyword": filters.employeeBuckets } });
-  if (filters.state?.trim()) filter.push({ term: { state: filters.state.trim() } });
+  // Case-insensitive: vendors write "Karnataka", people type "karnataka".
+  if (filters.state?.trim()) filter.push({ term: { state: { value: filters.state.trim(), case_insensitive: true } } });
   if (filters.city?.trim())  filter.push({ match: { city: filters.city.trim() } });
   if (filters.minEmployees != null || filters.maxEmployees != null) {
     filter.push(employeeSizeClause(filters.minEmployees, filters.maxEmployees));

@@ -190,10 +190,10 @@ describe("buildSearchQuery", () => {
       expect(bool.filter).toContainEqual({ term: { country: "US" } });
     });
 
-    it("adds term filter for state", () => {
+    it("adds a term filter for state that ignores case (vendors write 'Karnataka', people type 'karnataka')", () => {
       const q = buildSearchQuery({ state: "CA" });
       const bool = q.query.bool as { filter?: object[] };
-      expect(bool.filter).toContainEqual({ term: { state: "CA" } });
+      expect(bool.filter).toContainEqual({ term: { state: { value: "CA", case_insensitive: true } } });
     });
 
     it("adds match filter for city", () => {
