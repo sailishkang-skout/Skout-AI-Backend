@@ -312,37 +312,6 @@ describe("Wiza location (it takes 'city, state, country', 'state, country' or 'c
   });
 });
 
-describe("vendor failures say whether trying again can help", () => {
-  const failWith = (res: () => Response | Promise<Response>) => vi.fn(async (_url: string) => res());
-  const wizaOnly = env({ CONTACTOUT_API_KEY: undefined });
-
-  it("a rejected request (400) or a refused key (401/403) is not worth retrying", async () => {
-    for (const status of [400, 401, 403, 422]) {
-      vi.stubGlobal("fetch", failWith(() => new Response("bad", { status })));
-      const out = await searchVendors(wizaOnly, { jobTitle: "CTO" }, 25);
-      expect(out.failed).toEqual([{ vendor: "wiza", error: expect.stringContaining(`HTTP ${status}`), retryable: false }]);
-    }
-  });
-
-  it("an outage, a rate limit or a network error is", async () => {
-    for (const status of [429, 500, 503]) {
-      vi.stubGlobal("fetch", failWith(() => new Response("down", { status })));
-      expect((await searchVendors(wizaOnly, { jobTitle: "CTO" }, 25)).failed[0]).toMatchObject({ retryable: true });
-    }
-    vi.stubGlobal("fetch", failWith(() => Promise.reject(new TypeError("fetch failed"))));
-    expect((await searchVendors(wizaOnly, { jobTitle: "CTO" }, 25)).failed[0]).toMatchObject({ retryable: true });
-  });
-
-  it("a sample-only ContactOut key is not", async () => {
-    vi.stubGlobal(
-      "fetch",
-      failWith(() => new Response(JSON.stringify({ message: "This is a sample response", profiles: {} }), { status: 200 }))
-    );
-    const out = await searchVendors(env({ WIZA_API_KEY: undefined }), { jobTitle: "CTO" }, 25);
-    expect(out.failed[0]).toMatchObject({ vendor: "contactout", retryable: false });
-  });
-});
-
 describe("location on the stored search document", () => {
   it("keeps the state of a 'city, state, country' location, so state filters can find the person", () => {
     const doc = toProspectDocument({ vendor: "wiza", fullName: "A", location: "Bengaluru, Karnataka, India" });

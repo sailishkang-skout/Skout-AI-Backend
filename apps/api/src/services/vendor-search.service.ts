@@ -53,26 +53,8 @@ export interface VendorSearchOutcome {
   total?: number;
   /** Vendors that were attempted, and which of them errored. */
   attempted: VendorName[];
-  /**
-   * `retryable` is false when sending the same search again cannot help: the vendor rejected the
-   * request (4xx other than 429) or our key cannot serve real results.
-   */
-  failed: { vendor: VendorName; error: string; retryable: boolean }[];
+  failed: { vendor: VendorName; error: string }[];
 }
-
-/** A vendor call that failed, and whether sending the same request again could succeed. */
-export class VendorCallError extends Error {
-  constructor(
-    message: string,
-    readonly retryable: boolean
-  ) {
-    super(message);
-    this.name = "VendorCallError";
-  }
-}
-
-/** Timeouts, network errors and anything unrecognised count as worth retrying. */
-const isRetryable = (err: unknown): boolean => !(err instanceof VendorCallError) || err.retryable;
 
 type Json = Record<string, unknown>;
 
@@ -96,11 +78,7 @@ export function enabledVendors(env: Env): VendorName[] {
 
 async function http<T>(url: string, init: RequestInit): Promise<T> {
   const res = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  if (!res.ok) {
-    // 429 and 5xx are passing; any other 4xx means this exact request will keep failing.
-    const retryable = res.status === 429 || res.status >= 500;
-    throw new VendorCallError(`HTTP ${res.status} ${res.statusText} from ${new URL(url).host}`, retryable);
-  }
+  if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText} from ${new URL(url).host}`);
   return (await res.json()) as T;
 }
 
@@ -427,10 +405,7 @@ async function searchContactOut(env: Env, f: SearchFilters, size: number, page: 
   );
   // A sample-only key returns fabricated people with this message — never accept or store them.
   if (/sample response/i.test(body.message ?? "")) {
-    throw new VendorCallError(
-      "ContactOut key is sample-only (returns fake profiles); upgrade the plan or use a full-access key",
-      false
-    );
+    throw new Error("ContactOut key is sample-only (returns fake profiles); upgrade the plan or use a full-access key");
   }
   // Documented as an object keyed by LinkedIn URL; tolerate an array too.
   const entries: [string | undefined, Json][] = Array.isArray(body.profiles)
@@ -537,7 +512,7 @@ export async function searchVendors(
     } else {
       const error = r.reason instanceof Error ? r.reason.message : String(r.reason);
       log.error("vendor search failed", r.reason, { vendor });
-      failed.push({ vendor, error, retryable: isRetryable(r.reason) });
+      failed.push({ vendor, error });
     }
   });
   return { people: mergePeople(people), total, attempted, failed };
