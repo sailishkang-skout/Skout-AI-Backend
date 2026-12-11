@@ -405,6 +405,55 @@ describe.skipIf(!hasDatabase)("Workbooks V2 runs", () => {
     });
   });
 
+  /**
+   * Why "Running columns is not available yet" is what a live workspace sees (WB2-030): on a deployed server
+   * `NODE_ENV` is production, and until `WORKBOOK_CREDIT_HOLDS=shared` is set there are no reservations, so a run is
+   * refused before anything starts. Setting it is the billing owner's decision; this pins both sides of it.
+   */
+  describe("the production switch for runs that spend Data Credits", () => {
+    const asDeployed = (holds?: "shared") => ({ ...config, NODE_ENV: "production" as const, WORKBOOK_CREDIT_HOLDS: holds });
+
+    it("refuses a run where the switch is off, charging nothing and leaving the rows alone", async () => {
+      const u = await user();
+      const b = await book(u, ["Ada", "Bo"]);
+      const deployed = asDeployed();
+      expect(workbookCreditHolds(db, deployed.NODE_ENV, deployed.WORKBOOK_CREDIT_HOLDS)).toBeNull();
+
+      const seen = await preview(u, b);
+      // The preview still works, which is why a person only meets this after setting the run up.
+      expect(seen.rows).toMatchObject({ toRun: 2 });
+      const holds = workbookCreditHolds(db, deployed.NODE_ENV, deployed.WORKBOOK_CREDIT_HOLDS);
+      await expect(
+        startRun(db, deployed, { queue, holds }, { workspaceId: u.workspaceId, userId: u.userId }, b.id, { columnId: b.column, scope: "all", previewToken: seen.previewToken })
+      ).rejects.toMatchObject({ code: "RUNS_UNAVAILABLE", statusCode: 503 });
+      expect((await cellsOf(b)).filter(Boolean)).toEqual([]);
+      expect(await ledger(u)).toHaveLength(0);
+      expect(await db.select().from(workbookRuns).where(eq(workbookRuns.workbookId, b.id))).toHaveLength(0);
+    });
+
+    it("runs for real once the switch is on: cells filled, each found value charged once", async () => {
+      const u = await user();
+      const b = await book(u, ["Ada", "Miss", "Bo"]);
+      const deployed = asDeployed("shared");
+      const holds = workbookCreditHolds(db, deployed.NODE_ENV, deployed.WORKBOOK_CREDIT_HOLDS);
+      expect(holds).not.toBeNull();
+
+      const before = await balance(u);
+      const seen = await preview(u, b);
+      const run = await startRun(db, deployed, { queue, holds }, { workspaceId: u.workspaceId, userId: u.userId }, b.id, { columnId: b.column, scope: "all", previewToken: seen.previewToken });
+      expect(await work(u, run.id, engine({ config: deployed, holds: holds! }))).toEqual({ state: "completed" });
+
+      // The data itself, not just the answer: two values found and stored, one miss, nothing left reserved.
+      const cells = await cellsOf(b);
+      expect(cells.map((c) => c!.state)).toEqual(["found", "not_found", "found"]);
+      expect([cells[0]!.value, cells[2]!.value]).toEqual([phoneFor("Ada"), phoneFor("Bo")]);
+      expect(await runOf(u, b, run.id)).toMatchObject({ status: "completed", counts: { found: 2, notFound: 1, error: 0 } });
+      await expectChargedOnce(u, b);
+      expect(await balance(u)).toBe(before - 20);
+      expect(await holds!.openHolds()).toEqual([]);
+    });
+  });
+
   // ── Running (WB2-050) ──────────────────────────────────────────────────────
 
   describe("processing", () => {

@@ -486,7 +486,8 @@ reached, sets `truncated` and reads no further. Nothing runs on new rows, and no
 
 | Code | Meaning |
 | --- | --- |
-| `CRM_NOT_AVAILABLE` (422, or 403 without the CRM feature) | No connector, or CRM not in the plan |
+| `CRM_NOT_AVAILABLE` (403) | CRM is not in the workspace's plan |
+| `CRM_OBJECT_UNAVAILABLE` (422) | No connector for that provider, or a record type this server cannot handle yet (HubSpot companies). Neither a plan change nor reconnecting helps |
 | `CRM_NOT_CONNECTED`, `CRM_RECONNECT_REQUIRED`, `CRM_SCOPE_MISSING` (409) | Connect, reconnect, or grant access |
 | `CRM_ACCOUNT_CHANGED` (409) | A different account is connected than the preview read |
 | `CRM_UNKNOWN_FIELD`, `CRM_UNKNOWN_VIEW`, `CRM_INVALID_FILTER`, `CRM_QUERY_REJECTED` (422) | The selection can't be used |

@@ -248,8 +248,8 @@ describe.skipIf(!hasDatabase)("COPS early access routes", () => {
     const status = async () => (await call(email, "GET", "/workbooks-v2/status")).statusCode;
     const limit = async () => (await call(email, "POST", "/workbooks-v2", { name: "Limit" })).json().data.rowLimit;
     expect(await status()).toBe(200);
-    // Through the beta alone, a workbook holds 10,000 rows.
-    expect(await limit()).toBe(10_000);
+    // Through the beta alone, a workbook still holds the full 100,000 rows (PRD decision D9).
+    expect(await limit()).toBe(100_000);
 
     // The rollback in the runbook: switching it off takes the beta away too, at once, here and in running work.
     expect((await call(OPS, "PUT", path, { features: { workbooks_v2: false } })).json().data.features.workbooks_v2).toBe(false);
@@ -269,7 +269,7 @@ describe.skipIf(!hasDatabase)("COPS early access routes", () => {
     await call(OPS, "PUT", path, { features: { workbooks_v2: false, sequences: true } });
     expect(await workbooksV2Access(db, workspaceId)).toBeNull();
 
-    // Granted by itself: the full limit.
+    // Granted by itself: the same limit. How a workspace came to have V2 does not change what a workbook holds.
     expect((await call(OPS, "PUT", path, { features: { workbooks_v2: true } })).statusCode).toBe(200);
     expect(await limit()).toBe(100_000);
   });

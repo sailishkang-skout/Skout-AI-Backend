@@ -74,3 +74,15 @@ test("a disk report that fails does not stop a deploy, and a prune that keeps fa
   assert.doesNotMatch(healthy.stdout, /::warning::/);
   assert.notEqual(run("return 1").status, 0);
 });
+
+test("Workbooks runs spend Data Credits only where the variable says exactly 'shared'", () => {
+  assert.match(workflow, /WORKBOOK_CREDIT_HOLDS: \$\{\{ vars\.WORKBOOK_CREDIT_HOLDS \}\}/);
+  assert.match(workflow, /if \[ "\$WORKBOOK_CREDIT_HOLDS" = shared \]; then echo 'WORKBOOK_CREDIT_HOLDS=shared' >> deploy\/hetzner\/env\/api\.env; fi/);
+});
+
+test("HubSpot company scopes are asked for only where the variable says exactly 'true'", () => {
+  for (const name of ["HUBSPOT_COMPANY_SCOPES", "HUBSPOT_COMPANY_WRITE_SCOPES"]) {
+    assert.match(workflow, new RegExp(`${name}: \\$\\{\\{ vars\\.${name} \\}\\}`));
+    assert.match(workflow, new RegExp(`if \\[ "\\$${name}" = true \\]; then echo '${name}=true' >> deploy/hetzner/env/api\\.env; fi`));
+  }
+});

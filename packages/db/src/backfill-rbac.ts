@@ -77,6 +77,8 @@ const SYSTEM_ROLES: Array<{ key: string; name: string; description: string; perm
     permissionKeys: PERMISSION_CATALOG.filter((p) => p.key !== "billing:manage" && p.key !== "ops:access").map((p) => p.key),
   },
   { key: "ops_access", name: "Ops access", description: "Can use the CustomerOps portal. Internal Skout workspace only.", permissionKeys: ["ops:access"] },
+  // Granted per member by an Owner or Admin, beside the member's own role (PRD WB-2).
+  { key: "enrichment_runner", name: "Can run enrichment", description: "Run workbook columns and push workbook data to a CRM. Spends Data Credits.", permissionKeys: ["enrichment.run"] },
   {
     key: "member",
     name: "Member",

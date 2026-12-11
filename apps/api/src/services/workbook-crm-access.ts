@@ -8,7 +8,7 @@ import { crmProviderLabel } from "./crm-alerts.service.js";
 import { markConnectionNeedsReauth } from "./crm-auth-lifecycle.service.js";
 import { ensureFreshTokens } from "./crm-export.runner.js";
 import { createHubSpotCredentialsStore } from "./hubspot-credentials.store.js";
-import { CrmSourceError, type CrmRecordSource } from "./crm-record-source.js";
+import { CrmSourceError, type CrmObject, type CrmRecordSource } from "./crm-record-source.js";
 import { apolloContactSource } from "./import-adapters/apollo.adapter.js";
 import { pipedriveRecordSource } from "./import-adapters/pipedrive.source.js";
 import { PipedriveApiError, pipedriveAccount } from "./pipedrive.client.js";
@@ -32,6 +32,11 @@ export interface CrmSession {
 export interface CrmAccess {
   /** The record source of a provider, or null when records cannot be read from it. */
   source(provider: string): CrmRecordSource | null;
+  /**
+   * What this server can actually import from the provider. Narrower than the source's own list where the server does
+   * not ask the CRM for permission to read a kind of record, so a person is never offered one that would always fail.
+   */
+  objects(provider: string): readonly CrmObject[];
   label(provider: string): string;
   status(workspaceId: string, provider: string): Promise<CrmConnectionStatus>;
   /** Throws `CrmSourceError`. */
@@ -77,6 +82,7 @@ function apolloAccess(db: Db, config: Env): CrmAccess {
   };
   return {
     source: () => apolloContactSource,
+    objects: () => apolloContactSource.objects,
     label: () => "Apollo",
     status,
     // A rejected key is reported where it is used; the saved key is the workspace's to change.
@@ -98,6 +104,7 @@ function pipedriveAccess(db: Db, config: Env): CrmAccess {
   const connection = (workspaceId: string) => createIntegrationService(db, config).getProviderConnection(workspaceId, "pipedrive");
   return {
     source: () => pipedriveRecordSource,
+    objects: () => pipedriveRecordSource.objects,
     label: () => "Pipedrive",
     async status(workspaceId) {
       const found = await connection(workspaceId);
@@ -138,6 +145,7 @@ export function crmAccess(db: Db, config: Env): CrmAccess {
   const of = (provider: string) => (provider === "apollo" ? apollo : provider === "pipedrive" ? pipedrive : crm);
   return {
     source: (provider) => of(provider).source(provider),
+    objects: (provider) => of(provider).objects(provider),
     label: (provider) => of(provider).label(provider),
     status: (workspaceId, provider) => of(provider).status(workspaceId, provider),
     open: (workspaceId, provider) => of(provider).open(workspaceId, provider),
@@ -165,6 +173,17 @@ function connectorAccess(db: Db, config: Env): CrmAccess {
 
   return {
     source,
+    /**
+     * HubSpot only hands over companies when the connection was made asking for `crm.objects.companies.read`, which
+     * this server does only with HUBSPOT_COMPANY_SCOPES=true (the HubSpot app has to list it first). Without that,
+     * companies are not offered at all, rather than offered and then refused by HubSpot as a missing permission.
+     */
+    objects: (provider) => {
+      const records = source(provider);
+      if (!records) return [];
+      if (provider === "hubspot" && config.HUBSPOT_COMPANY_SCOPES !== "true") return records.objects.filter((o) => o !== "company");
+      return records.objects;
+    },
     label: (provider) => getCrmConnector(provider)?.label ?? crmProviderLabel(provider),
     status,
     expired,

@@ -48,7 +48,7 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRUD routes", () => {
   }
 
   /** A stub user with their own workspace, Workbooks V2 switched on unless `flag` is false. */
-  async function user(opts: { flag?: boolean } = {}): Promise<User> {
+  async function user(opts: { flag?: boolean; betaOnly?: boolean } = {}): Promise<User> {
     n += 1;
     const email = `wb2-crud-${suffix}-${n}@test.com`;
     const ip = `10.${Math.floor(n / 250)}.${n % 250}.7`;
@@ -56,7 +56,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRUD routes", () => {
     const [u] = await db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.email, email));
     const [m] = await db.select().from(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, u!.id));
     await db.update(schema.workspaces).set({ accessStatus: "active" }).where(eq(schema.workspaces.id, m!.workspaceId));
-    if (opts.flag !== false) await setEntitlement(m!.workspaceId, "feature.workbooks_v2", true);
+    // betaOnly: no entitlement either way, so V2 comes from the open beta alone.
+    if (opts.betaOnly) void 0;
+    else if (opts.flag !== false) await setEntitlement(m!.workspaceId, "feature.workbooks_v2", true);
     else await switchWorkbooksV2Off(db, m!.workspaceId);
     return { email, userId: u!.id, workspaceId: m!.workspaceId, ip, headers: { "x-stub-user-email": email } };
   }
@@ -161,6 +163,13 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRUD routes", () => {
       expect(row).toMatchObject({ workspaceId: u.workspaceId, createdBy: u.userId, rowLimit: 100_000, deletedAt: null });
       expect((await call(u, "GET", `/${data.id}`)).statusCode).toBe(200);
       expect((await call(u, "GET", "")).json().data.map((w: { id: string }) => w.id)).toEqual([data.id]);
+    });
+
+    it("gives a workspace that has V2 only through the open beta the full 100,000 rows (PRD D9)", async () => {
+      const u = await user({ betaOnly: true });
+      const { data } = (await call(u, "POST", "", { name: "beta rows" })).json();
+      expect((await stored(data.id))!.rowLimit).toBe(100_000);
+      expect((await call(u, "GET", `/${data.id}`)).json().data.rowLimit).toBe(100_000);
     });
 
     it("stores the workspace's configured row limit", async () => {

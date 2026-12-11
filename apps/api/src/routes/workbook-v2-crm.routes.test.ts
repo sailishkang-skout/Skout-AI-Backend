@@ -71,6 +71,8 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRM import", () => {
     EXPORTS_BUCKET: undefined,
     HUBSPOT_CLIENT_ID: "client-id",
     HUBSPOT_CLIENT_SECRET: "client-secret",
+    // This server's HubSpot app lists the company scopes, so companies are offered and the portal may grant them.
+    HUBSPOT_COMPANY_SCOPES: "true" as const,
     CRM_CREDENTIALS_BACKEND: "inline" as const,
     CRM_CREDENTIALS_LOCAL: false,
     INTEGRATION_ENCRYPTION_KEY: "test-integration-key-0123456789",
@@ -362,6 +364,30 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRM import", () => {
       expect((await connection(u)).status).toBe("connected");
     });
 
+    it("offers no companies, and never says to reconnect, where this server does not ask HubSpot for them", async () => {
+      const u = await user();
+      const b = await workbook(u);
+      companies(2);
+      // A server whose HubSpot app does not list the company scopes: asking for them would break every connection.
+      const quiet = await buildApp({ ...config, HUBSPOT_COMPANY_SCOPES: undefined });
+      try {
+        const send = (path: string) => quiet.inject({ method: "GET", url: `${URL_BASE}/${b.id}${path}`, headers: u.headers, remoteAddress: u.ip });
+        expect((await send("/crm-sources")).json().data[0]).toMatchObject({ provider: "hubspot", status: "connected", objects: ["contact"] });
+
+        const refusal = await send("/crm-sources/hubspot/company");
+        expect(refusal.statusCode, refusal.body).toBe(422);
+        expect(refusal.json().code).toBe("CRM_OBJECT_UNAVAILABLE");
+        // Reconnecting cannot help, so it must not be suggested.
+        expect(refusal.json().message).toContain("isn't available yet");
+        expect(refusal.body).not.toContain("Reconnect");
+        // Contacts are untouched, and nothing was asked of HubSpot for the refused object.
+        expect((await send("/crm-sources/hubspot/contact")).statusCode).toBe(200);
+        expect(hubspot.calls.filter((c) => c.path.includes("companies"))).toEqual([]);
+      } finally {
+        await quiet.close();
+      }
+    });
+
     it("asks for permission to read companies only once the HubSpot app offers it", () => {
       const params = { clientId: "c", redirectUri: "https://x.test/cb", state: "s" };
       expect(new URL(buildHubSpotAuthorizeUrl(params)).searchParams.get("optional_scope")).toBeNull();
@@ -373,9 +399,9 @@ describe.skipIf(!hasDatabase)("Workbooks V2 CRM import", () => {
     it.each(["salesforce"])("offers nothing from %s, which has no connector", async (provider) => {
       const u = await user();
       const b = await workbook(u);
-      const answer = await refused(call(u, "GET", `/${b.id}/crm-sources/${provider}/contact`), 422, "CRM_NOT_AVAILABLE");
+      const answer = await refused(call(u, "GET", `/${b.id}/crm-sources/${provider}/contact`), 422, "CRM_OBJECT_UNAVAILABLE");
       expect(answer.message).toContain("isn't available yet");
-      await refused(preview(u, b.id, { provider }), 422, "CRM_NOT_AVAILABLE");
+      await refused(preview(u, b.id, { provider }), 422, "CRM_OBJECT_UNAVAILABLE");
       expect(hubspot.calls).toEqual([]);
     });
 

@@ -12,6 +12,8 @@ Sources: `workbook-prd.docx` and `workbook-tasks.docx` (read in full), backend `
 
 **Everything is local.** Nothing was deployed or enabled for a workspace. No paid provider or real CRM was called; Pipedrive and HubSpot pushes were tested against stand-ins.
 
+> **Read [`workbooks-v2-live-verification.md`](workbooks-v2-live-verification.md) first (10 December).** Workbooks is deployed to every workspace, deleting rows and columns now has a way to reach it, and the customer-facing "V2" and "beta" names are gone. Running a column that spends Data Credits is still refused in production until the billing owner switches it on.
+
 ## Verification pass, 7 December
 
 **Since this report was written**, backend #380, #381, #382, #384–#387 and #389 and frontend #208 and #210–#214 have been merged into `develop`. Sections 2 to 6 below describe 4 December; read "open" and "not merged" there accordingly. Nothing has been deployed: staging deploys fail on a missing secret (`API_KEY_ENCRYPTION_KEY`).
@@ -239,3 +241,40 @@ The 70 tasks of `workbook-tasks.docx`. Unchanged rows keep the audit's evidence 
 | Frontend, Pipedrive | Full suite: 175 files, 1,636 tests passed. Type check and lint passed |
 | Shared formula engine | Byte-identical in both repos; 128 backend and 118 frontend vector tests pass |
 | Not run | Any real provider, CRM or Google account; any deployment; a browser pass of the changed forms |
+
+## Update, 11 December: document audit, unactionable instructions, and the beta row limit
+
+A pass over `workbook-prd.docx` and `workbook-tasks.docx` against the code. Two agents covered WB2-050 to WB2-116; the
+agent for **WB2-010 to WB2-048 died on a usage limit and produced nothing, so that range is not audited** and nothing
+here claims it is. Every finding below was checked against the code by hand before it was acted on.
+
+### Fixed
+
+| Finding | Evidence | Fix |
+|---|---|---|
+| Decision **D9** promises "100,000+ rows per workbook"; the live cap was 10,000 | `getWorkspaceRowLimit` gave the open beta its own smaller limit, and `workbooksV2Access` returns `beta` for every workspace without the explicit `workbooks.v2` grant — so once the beta opened to everyone, nearly every workspace sat 10x under D9 | The beta limit is gone: every workspace gets the 100,000 default unless `workbooks.row_limit` says otherwise. New test asserts 100,000 for a beta-only workspace (fails with 10,000 on the old code) |
+| Three CRM errors sent people to "Settings → CRM sync" | No such entry in `allNavGroups`; the page is Connections → Integrations | Messages name Settings → Integrations |
+| The Sheets error sent people to "Settings → Google Sheets" | Not a nav entry either — only a subpage of Integrations (`nav-config.ts`) | "Check the Google Sheets connection in Settings → Integrations" |
+| `CRM_PROVIDER_UNAVAILABLE` said "Choose HubSpot instead" | Drops Pipedrive, which works, and contradicted the API's own message, "HubSpot and Pipedrive are supported" | "Choose HubSpot or Pipedrive instead." |
+| The HubSpot-company refusals this pass added reused `CRM_NOT_AVAILABLE` | That code's next step is "Ask a workspace owner to check the plan in Settings → Workspace", which is appended to the message — a plan change cannot help | Their own code, `CRM_OBJECT_UNAVAILABLE` 422, whose next step is "Choose contacts instead." A test asserts the message mentions neither the plan, the connection, nor Settings |
+| Nothing stopped the next such message | — | A test reads the error module and fails if any message names a settings page absent from the nav. Verified: restoring "CRM sync" fails it |
+
+### Verified and deliberately left alone
+
+- **Salesforce in the `CRM_PROVIDERS` enum.** A push column naming Salesforce can be saved through the API. The UI never
+  offers it and the run fails with a clear 422 naming the supported providers; the enum also parses stored configs, so
+  narrowing it carries risk for no user-visible gain.
+- **No screen to raise a monthly credit limit** (API only, WB2-033 tasked no screen). `CREDIT_LIMIT_REACHED` can only fire
+  where someone already used that API: `assertWithinWorkbookLimits` skips any scope with no row (`limit === undefined`),
+  so there is no default limit for a customer to hit unawares.
+- **The SSE `/events` route has no caller.** No `EventSource` anywhere in the frontend; the grid polls. Dead code, not a
+  defect a customer can see.
+
+### Open, needing someone else
+
+- **Nightly reconciliation may never have run.** `credit-reconciliation.worker.ts` schedules `15 3 * * *` — 03:15 UTC,
+  08:45 IST — outside the hours the staging API was observed running. Whether the missed run fires late depends on the
+  BullMQ delayed job surviving in Redis. **Not verified in production**, and the WB2-111 gate wants consecutive clean
+  days. One check from an owner account settles it.
+- **`WORKBOOKS_V2_GA_DATE` is never written by the Hetzner deploy.** `env.ts` reads it; only the AWS CDK config sets it,
+  and that path is not what deploys this server — the same gap `WORKBOOK_CREDIT_HOLDS` had. MIG-4 stays blocked on it.

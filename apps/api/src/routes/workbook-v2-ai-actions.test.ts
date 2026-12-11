@@ -1002,6 +1002,14 @@ describe.skipIf(!hasDatabase)("Workbooks V2 AI, formulas and actions", () => {
       expect(target.json().data).toMatchObject({ provider: "hubspot", object: "contact", requiredFields: [["email"]], fields: expect.arrayContaining([{ name: "email", label: "EMAIL", type: "string" }]) });
       expect(target.body).not.toMatch(/hs_object_id|hubspot-secret-token/);
       expect((await call(u, "GET", `/${b.id}/crm-targets/salesforce/contact`)).json().code).toBe("CRM_PROVIDER_UNAVAILABLE");
+      // This server does not ask HubSpot for permission to write companies, so a company push is refused while the
+      // column is set up, not by HubSpot in the middle of a run. Reconnecting cannot help, so it is not suggested.
+      const companies = await call(u, "GET", `/${b.id}/crm-targets/hubspot/company`);
+      expect(companies.statusCode, companies.body).toBe(422);
+      // Its own code, not the plan gate's CRM_NOT_AVAILABLE: the app must not tell anyone to go and check the plan.
+      expect(companies.json()).toMatchObject({ code: "CRM_OBJECT_UNAVAILABLE" });
+      expect(companies.json().message).toContain("isn't available yet");
+      expect(companies.body).not.toContain("Reconnect");
       expect(writes()).toEqual([]);
     });
 

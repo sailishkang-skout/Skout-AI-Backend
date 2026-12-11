@@ -173,6 +173,14 @@ jobs:
           ENV_WARMUP_TOOL_POLICY: ${{ secrets.ENV_WARMUP_TOOL_POLICY }}
           # Security review F-6: encrypts the stored copy of each public API key. Its own secret, never in ENV_API.
           API_KEY_ENCRYPTION_KEY: ${{ secrets.API_KEY_ENCRYPTION_KEY }}
+          # Lets Workbooks runs reserve and spend Data Credits. Off unless this says exactly "shared", which is the
+          # billing owner's decision (docs/api/workbooks-v2-billing.md, "Before production"). Without it every run is
+          # refused with RUNS_UNAVAILABLE.
+          WORKBOOK_CREDIT_HOLDS: ${{ vars.WORKBOOK_CREDIT_HOLDS }}
+          # Asks HubSpot to let Workbooks read (and push) companies. Set either only after the HubSpot app itself
+          # lists the matching optional scopes, or HubSpot refuses the whole connection (WB2-023, WB2-064).
+          HUBSPOT_COMPANY_SCOPES: ${{ vars.HUBSPOT_COMPANY_SCOPES }}
+          HUBSPOT_COMPANY_WRITE_SCOPES: ${{ vars.HUBSPOT_COMPANY_WRITE_SCOPES }}
         run: |
           set -euo pipefail
           umask 077
@@ -184,6 +192,9 @@ jobs:
           write api "$ENV_API"
           [ -n "$API_KEY_ENCRYPTION_KEY" ] || { echo "secret API_KEY_ENCRYPTION_KEY is empty or missing" >&2; exit 1; }
           printf 'API_KEY_ENCRYPTION_KEY=%s\n' "$API_KEY_ENCRYPTION_KEY" >> deploy/hetzner/env/api.env
+          if [ "$WORKBOOK_CREDIT_HOLDS" = shared ]; then echo 'WORKBOOK_CREDIT_HOLDS=shared' >> deploy/hetzner/env/api.env; fi
+          if [ "$HUBSPOT_COMPANY_SCOPES" = true ]; then echo 'HUBSPOT_COMPANY_SCOPES=true' >> deploy/hetzner/env/api.env; fi
+          if [ "$HUBSPOT_COMPANY_WRITE_SCOPES" = true ]; then echo 'HUBSPOT_COMPANY_WRITE_SCOPES=true' >> deploy/hetzner/env/api.env; fi
           write crm "$ENV_CRM"
           write ai "$ENV_AI"
           write web "$ENV_WEB"
